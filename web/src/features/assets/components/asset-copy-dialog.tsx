@@ -72,6 +72,7 @@ import {
   listAssetGroupsPage,
 } from '../api'
 import { assertAssetSuccess, assetErrorMessage } from '../asset-utils'
+import { invalidateAssetViews } from '../lib/asset-queries'
 import type { AssetCopyInput, AssetCopyResult, AssetGroup } from '../types'
 import { AssetCopyUserSelect } from './asset-copy-user-select'
 import { AssetGroupSelect } from './asset-group-select'
@@ -107,12 +108,7 @@ export function AssetCopyDialog(props: {
     },
   })
   const result = receipt.data ?? submitted
-  const refreshLibrary = () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['asset-library', 'groups'] }),
-      queryClient.invalidateQueries({ queryKey: ['asset-library', 'assets'] }),
-      queryClient.invalidateQueries({ queryKey: ['asset-library', 'owners'] }),
-    ])
+  const refreshLibrary = () => invalidateAssetViews(queryClient)
 
   const selectAll = useMutation({
     mutationFn: async (ownerUserId: number) => {

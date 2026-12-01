@@ -80,7 +80,7 @@ func CopyAssetGroups(operatorID int, input AssetCopyInput) (*AssetCopyResult, er
 		return assetCopyResult(existing)
 	}
 	err = model.DB.Transaction(func(tx *gorm.DB) error {
-		if err := model.CheckAssetCopyUsers(tx, input.SourceUserID, input.TargetUserID, operatorID); err != nil {
+		if err := model.CheckAssetCopyUsers(tx, input.SourceUserID, input.TargetUserID, operatorID, true); err != nil {
 			return err
 		}
 		channelIDs, err := enabledChannelIDs(tx)

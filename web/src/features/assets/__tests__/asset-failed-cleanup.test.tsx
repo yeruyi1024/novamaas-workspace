@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { useAuthStore } from '@/stores/auth-store'
@@ -72,7 +73,9 @@ vi.mock('@/features/webhooks/api', async (importOriginal) => {
     }),
   }
 })
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock('sonner', () => ({
+  toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+}))
 
 let queryClient: QueryClient
 const failedAsset: MediaAsset = {
@@ -127,7 +130,10 @@ beforeEach(() => {
     created_at: 1,
     updated_at: 1,
   }
-  vi.mocked(listAssetGroups).mockResolvedValue({ success: true, data: [group] })
+  vi.mocked(listAssetGroups).mockResolvedValue({
+    success: true,
+    data: [group],
+  })
   vi.mocked(listAssetGroupsPage).mockResolvedValue({
     success: true,
     data: { items: [group], total: 1, page: 1, page_size: 1 },
@@ -184,8 +190,13 @@ test('failed assets in the scope are cleared in one confirmed step', async () =>
 })
 
 test("an administrator clearing every user's failed assets must acknowledge the scope", async () => {
-  useAuthStore.getState().auth.setUser({ id: 99, username: 'admin', role: 100 })
+  useAuthStore.getState().auth.setUser({ id: 99, username: 'admin', role: 10 })
   mockFailedCount(5)
+  // Assets of owners this administrator may not manage are skipped, not fatal.
+  vi.mocked(deleteMediaAssetsByFilter).mockResolvedValue({
+    success: true,
+    data: { deleted_count: 4, skipped_count: 1, owner_user_ids: [1] },
+  })
   renderLibrary()
   const user = userEvent.setup()
   await user.click(
@@ -207,6 +218,40 @@ test("an administrator clearing every user's failed assets must acknowledge the 
       expect.objectContaining({ scope: 'all', status: 'unavailable' })
     )
   )
+  await waitFor(() =>
+    expect(toast.warning).toHaveBeenCalledWith(
+      '1 assets of users with an equal or higher role were skipped.'
+    )
+  )
+})
+
+test('when every failed asset belongs to a higher-role user, only the skip warning shows', async () => {
+  useAuthStore.getState().auth.setUser({ id: 99, username: 'admin', role: 10 })
+  mockFailedCount(2)
+  vi.mocked(deleteMediaAssetsByFilter).mockResolvedValue({
+    success: true,
+    data: { deleted_count: 0, skipped_count: 2, owner_user_ids: [] },
+  })
+  renderLibrary()
+  const user = userEvent.setup()
+  await user.click(
+    await screen.findByRole('button', { name: 'Clear failed assets' })
+  )
+  const dialog = await screen.findByRole('alertdialog', {
+    name: 'Clear 2 failed assets?',
+  })
+  await user.click(
+    within(dialog).getByRole('checkbox', {
+      name: 'I confirm clearing failed assets of all users in this view.',
+    })
+  )
+  await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+  await waitFor(() =>
+    expect(toast.warning).toHaveBeenCalledWith(
+      '2 assets of users with an equal or higher role were skipped.'
+    )
+  )
+  expect(toast.success).not.toHaveBeenCalled()
 })
 
 test('viewing failed assets from a type tab drops the type filter so the list matches the count', async () => {

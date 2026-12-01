@@ -89,7 +89,8 @@ func TestClearLibraryFailuresDeletesUnusableAssetsAndKeepsUsableOnes(t *testing.
 
 	result, err := ClearLibraryFailures(cleared.ID, 7)
 	require.NoError(t, err)
-	assert.Equal(t, LibraryFailureCleanup{DeletedAssets: 2, DismissedReplicas: 2}, *result)
+	assert.Equal(t, LibraryFailureCleanup{DeletedAssets: 2, DismissedReplicas: 2, KeptReplicas: 1}, *result,
+		"the failure of an asset still syncing on another account is reported as kept")
 
 	for _, asset := range []model.MediaAsset{failedEverywhere, rejected} {
 		require.NoError(t, db.First(&asset, asset.ID).Error)
@@ -248,7 +249,10 @@ func TestClearingAWorkingAccountRespectsOtherAccountsAndLeases(t *testing.T) {
 
 	result, err := ClearLibraryFailures(working.ID, 7)
 	require.NoError(t, err)
-	assert.Equal(t, LibraryFailureCleanup{DeletedAssets: 1}, *result)
+	assert.Equal(t, LibraryFailureCleanup{DeletedAssets: 1, DismissedReplicas: 1}, *result)
+	var cleared model.AssetReplica
+	require.NoError(t, db.Where("asset_id = ? AND library_id = ?", waitingForResume.ID, working.ID).First(&cleared).Error)
+	assert.Equal(t, model.AssetReplicaStatusDeleted, cleared.Status, "the working account's failure is cleared even though the asset waits on a paused account")
 	for publicID, want := range map[string]string{
 		"waiting-for-resume": model.AssetStatusProcessing, // its upload stays paused on the other account (#89)
 		"rejected-by-review": model.AssetStatusDeleted,    // review rejection makes it unusable everywhere
@@ -277,7 +281,69 @@ func TestDeletionStartedByAFailedUploadGetsAFullRetryBudget(t *testing.T) {
 
 func TestClearingSkipsCopiesRemovedMeanwhile(t *testing.T) {
 	setupAssetLibraryTestDB(t)
-	dropped, deleted, err := model.ClearAssetReplicaFailure(987654, 1, nil)
+	outcome, err := model.ClearAssetReplicaFailure(987654, 1, nil)
 	require.NoError(t, err, "a copy that no longer exists is not an error")
-	assert.False(t, dropped || deleted)
+	assert.Equal(t, model.ReplicaFailureNotCleared, outcome)
+}
+
+// An asset whose last unfinished copy goes away with its resource account must
+// turn failed, or it stays "processing" forever where no cleanup can see it.
+func TestDeletingAnAccountFailsAssetsNoCopyCanFinish(t *testing.T) {
+	db := setupAssetLibraryTestDB(t)
+	failedHere := newClearAccount(t, db, "account that rejected the upload", 0, false)
+	removed := newClearAccount(t, db, "account being deleted", 0, false)
+	paused := newClearAccount(t, db, "paused account", 0, true)
+	f := newClearFixture(t, db, 7)
+
+	stranded := f.asset("stranded", model.AssetStatusProcessing)
+	f.copy(stranded, failedHere, model.AssetReplica{Status: model.AssetReplicaStatusFailed})
+	f.copy(stranded, removed, model.AssetReplica{Status: model.AssetReplicaStatusProcessing, UpstreamAssetID: "up-stranded", NextSyncAt: 4102444800})
+	stillWaiting := f.asset("still-waiting", model.AssetStatusProcessing)
+	f.copy(stillWaiting, failedHere, model.AssetReplica{Status: model.AssetReplicaStatusFailed})
+	f.copy(stillWaiting, removed, model.AssetReplica{Status: model.AssetReplicaStatusPending})
+	f.copy(stillWaiting, paused, model.AssetReplica{Status: model.AssetReplicaStatusPending, NextSyncAt: 1})
+
+	require.NoError(t, model.RequestAssetLibraryDeletion(removed.ID))
+	for publicID, want := range map[string]string{
+		"stranded":      model.AssetStatusSyncFailed, // the copy left is being deleted with its account
+		"still-waiting": model.AssetStatusProcessing, // a paused account may still upload it
+	} {
+		var asset model.MediaAsset
+		require.NoError(t, db.Where("public_id = ?", publicID).First(&asset).Error)
+		assert.Equal(t, want, asset.Status, publicID)
+	}
+}
+
+// Clearing an account's failures leaves assets of owners who outrank the
+// operator in place and reports them, but an operator who is no longer an
+// enabled administrator is refused outright.
+func TestClearingFailuresChecksTheOperator(t *testing.T) {
+	db := setupAssetLibraryTestDB(t)
+	for _, user := range []model.User{
+		{Id: 60, Username: "plain-admin", AffCode: "plain-admin", Status: common.UserStatusEnabled, Role: common.RoleAdminUser},
+		{Id: 61, Username: "peer-admin", AffCode: "peer-admin", Status: common.UserStatusEnabled, Role: common.RoleAdminUser},
+		{Id: 42, Username: "member", AffCode: "member", Status: common.UserStatusEnabled, Role: common.RoleCommonUser},
+	} {
+		require.NoError(t, db.Create(&user).Error)
+	}
+	account := newClearAccount(t, db, "account", 0, false)
+	peerAsset := newClearFixture(t, db, 61).asset("peer-rejected", model.AssetStatusUnavailable)
+	memberAsset := newClearFixture(t, db, 42).asset("member-rejected", model.AssetStatusUnavailable)
+	for _, asset := range []model.MediaAsset{peerAsset, memberAsset} {
+		require.NoError(t, db.Create(&model.AssetReplica{AssetID: asset.ID, LibraryID: &account.ID, Operation: model.AssetReplicaOperationSync, Status: model.AssetReplicaStatusRejected}).Error)
+	}
+
+	require.NoError(t, db.Model(&model.User{Id: 60}).Update("status", common.UserStatusDisabled).Error)
+	_, err := ClearLibraryFailures(account.ID, 60)
+	require.ErrorIs(t, err, model.ErrAssetCopyPermissionDenied)
+
+	require.NoError(t, db.Model(&model.User{Id: 60}).Update("status", common.UserStatusEnabled).Error)
+	result, err := ClearLibraryFailures(account.ID, 60)
+	require.NoError(t, err)
+	assert.Equal(t, LibraryFailureCleanup{DeletedAssets: 1, KeptReplicas: 1}, *result)
+	for asset, want := range map[int64]string{peerAsset.ID: model.AssetStatusUnavailable, memberAsset.ID: model.AssetStatusDeleted} {
+		var current model.MediaAsset
+		require.NoError(t, db.First(&current, asset).Error)
+		assert.Equal(t, want, current.Status, current.PublicID)
+	}
 }

@@ -65,17 +65,8 @@ func PurgeUserAssets(c *gin.Context) {
 		assetLibraryError(c, &assetService.RequestError{StatusCode: http.StatusBadRequest, Err: errors.New("invalid user ID")})
 		return
 	}
-	if c.GetInt("role") != common.RoleRootUser {
-		var user model.User
-		if err := model.DB.Select("id", "role").First(&user, targetUserID).Error; err != nil {
-			assetLibraryError(c, err)
-			return
-		}
-		if !canManageTargetRole(c.GetInt("role"), user.Role) {
-			c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "cannot manage assets of users with an equal or higher role"})
-			return
-		}
-	}
+	// The purge checks the role boundary itself, including for deleted users
+	// whose leftover assets still need clearing.
 	result, err := assetService.PurgeUserAssets(targetUserID, c.GetInt("id"))
 	if result != nil && (err == nil || result.DeletedAssetCount > 0 || result.DeletedGroupCount > 0) {
 		auditData := map[string]interface{}{
@@ -105,8 +96,9 @@ func requireAssetCopyUsers(c *gin.Context, sourceID, targetID int) bool {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "select two different users"})
 		return false
 	}
+	// A deleted user keeps its role here so its copies can still be cleaned up.
 	var users []model.User
-	if err := model.DB.Select("id", "role").Where("id IN ?", []int{sourceID, targetID}).Find(&users).Error; err != nil {
+	if err := model.DB.Unscoped().Select("id", "role").Where("id IN ?", []int{sourceID, targetID}).Find(&users).Error; err != nil {
 		assetLibraryError(c, err)
 		return false
 	}

@@ -524,18 +524,35 @@ func FinishAssetReplica(id int64, lockedBy string, status string, progress int, 
 		if err := tx.Model(replica).Updates(updates).Error; err != nil {
 			return err
 		}
-		if status == AssetReplicaStatusFailed && nextSyncAt == 0 && asset.Status == AssetStatusProcessing && !deletion {
-			var remaining int64
-			if err := tx.Model(&AssetReplica{}).Where("asset_id = ? AND status NOT IN ? AND NOT (status = ? AND next_sync_at = 0)", asset.ID,
-				[]string{AssetReplicaStatusDeleted, AssetReplicaStatusRejected}, AssetReplicaStatusFailed).Count(&remaining).Error; err != nil {
-				return err
-			}
-			if remaining == 0 {
-				return tx.Model(asset).Updates(map[string]any{"status": AssetStatusSyncFailed, "updated_at": now}).Error
-			}
+		if status == AssetReplicaStatusFailed && nextSyncAt == 0 && !deletion {
+			return failAssetIfNoCopyCanFinish(tx, asset, now)
 		}
 		return nil
-	})
+	}, AssetDeletionTxOptions()) // the sibling count must see copies settled meanwhile
+}
+
+// failAssetIfNoCopyCanFinish marks a processing asset as failed once none of
+// its copies can still finish synchronizing, so it can be retried or cleared.
+// Copies being deleted (for example with their resource account) no longer
+// count, while copies paused on a disabled account still do. The caller holds
+// the asset's lock, which every copy update takes first, and must run with
+// AssetDeletionTxOptions so this unlocked count sees copies settled while it
+// waited for that lock rather than an older snapshot.
+func failAssetIfNoCopyCanFinish(tx *gorm.DB, asset *MediaAsset, now int64) error {
+	if asset.Status != AssetStatusProcessing {
+		return nil
+	}
+	var remaining int64
+	if err := tx.Model(&AssetReplica{}).Where("asset_id = ? AND operation = ? AND status NOT IN ? AND NOT (status = ? AND next_sync_at = 0)",
+		asset.ID, AssetReplicaOperationSync, []string{AssetReplicaStatusDeleted, AssetReplicaStatusDeleting, AssetReplicaStatusRejected},
+		AssetReplicaStatusFailed).Count(&remaining).Error; err != nil {
+		return err
+	}
+	if remaining > 0 {
+		return nil
+	}
+	asset.Status = AssetStatusSyncFailed
+	return tx.Model(asset).Updates(map[string]any{"status": AssetStatusSyncFailed, "updated_at": now}).Error
 }
 
 // ActivateAssetReplicaWithTx marks an upstream replica usable and promotes a

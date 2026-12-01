@@ -692,3 +692,40 @@ func TestAssetCopyPreservesPublicIDsAcrossTenantsAndRejectsActiveDuplicates(t *t
 	require.Len(t, recopied.Groups, 1)
 	assert.Equal(t, input.GroupIDs[0], recopied.Groups[0].ID)
 }
+
+// Disabling or deleting the users of a finished copy must not strand its
+// sources: an administrator can still delete them, and a deleted user's
+// leftovers can still be purged by an administrator who outranks it.
+func TestCopySourcesAndLeftoversClearAfterUsersAreDisabledOrDeleted(t *testing.T) {
+	db, input, originals := setupAssetCopy(t, model.AssetStatusReady)
+	result, err := CopyAssetGroups(100, input)
+	require.NoError(t, err)
+	markCopiesReady(t, db)
+	target := model.User{Id: input.TargetUserID}
+	require.NoError(t, db.Model(&target).Update("status", common.UserStatusDisabled).Error)
+
+	// A disabled or deleted target can no longer receive copies.
+	again := input
+	again.RequestID = "copy-request-test-again"
+	_, err = CopyAssetGroups(100, again)
+	require.ErrorContains(t, err, "target user is disabled")
+	require.NoError(t, db.Model(&target).Update("status", common.UserStatusEnabled).Error)
+	require.NoError(t, db.Delete(&target).Error)
+	again.RequestID = "copy-request-test-deleted"
+	_, err = CopyAssetGroups(100, again)
+	require.ErrorContains(t, err, "target user is disabled", "a deleted target counts as disabled")
+
+	// Its finished copy's sources can still be deleted, after the source user
+	// is deleted too.
+	require.NoError(t, db.Delete(&model.User{Id: input.SourceUserID}).Error)
+	_, err = DeleteCopiedSources(result.ID, 100)
+	require.NoError(t, err)
+	_, err = model.FindMediaAsset(originals[0].PublicID, input.SourceUserID, false)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound, "the deleted source user's original is removed")
+
+	admin := model.User{Id: 101, Username: "plain-admin", AffCode: "plain-admin", Role: common.RoleAdminUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&admin).Error)
+	purged, err := PurgeUserAssets(input.TargetUserID, admin.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 1, purged.DeletedAssetCount, "the deleted target's copy is purged")
+}

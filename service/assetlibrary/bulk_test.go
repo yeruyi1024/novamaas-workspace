@@ -135,13 +135,30 @@ func TestDeleteAssetsBatchAtomicityBoundsAndTenantScope(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, requestError.HTTPStatusCode())
 	}
 
-	_, err := DeleteAssets([]AssetRef{{ID: "asset-clip"}, {ID: "asset-missing"}}, 42, false)
-	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	// A batch with one asset the operator may not delete deletes nothing.
+	plainAdmin := model.User{Id: 60, Username: "plain-admin", AffCode: "plain-admin", Status: common.UserStatusEnabled, Role: common.RoleAdminUser}
+	require.NoError(t, db.Create(&plainAdmin).Error)
+	seedBulkAssets(t, db, []bulkAssetSeed{{"asset-root", 1, 0, model.AssetTypeImage, model.AssetStatusReady}})
+	_, err := DeleteAssets([]AssetRef{{ID: "asset-clip", OwnerUserID: 42}, {ID: "asset-root", OwnerUserID: 1}}, plainAdmin.Id, true)
+	require.ErrorIs(t, err, model.ErrAssetCopyPermissionDenied)
 	assert.Equal(t, model.AssetStatusReady, assetStatus(t, db, 42, "asset-clip"))
 
-	deleted, err := DeleteAssets([]AssetRef{{ID: "asset-clip"}, {ID: "asset-photo", OwnerUserID: 43}}, 42, false)
+	// An administrator naming a public ID several owners share must say whose.
+	_, err = DeleteAssets([]AssetRef{{ID: "asset-photo"}}, 1, true)
+	require.ErrorIs(t, err, model.ErrAssetAmbiguousPublicID)
+	assert.Equal(t, model.AssetStatusReady, assetStatus(t, db, 42, "asset-photo"))
+
+	// A selection from a stale list still deletes the rest: references already
+	// deleted or never existing are skipped.
+	deleted, err := DeleteAssets([]AssetRef{{ID: "asset-clip"}, {ID: "asset-removed"}, {ID: "asset-missing"}}, 42, false)
 	require.NoError(t, err)
-	assert.Len(t, deleted, 2)
+	assert.Equal(t, []AssetRef{{ID: "asset-clip", OwnerUserID: 42}}, deleted)
+	assert.Equal(t, model.AssetStatusDeleted, assetStatus(t, db, 42, "asset-clip"))
+
+	// A member's own selection never reaches another owner's asset.
+	deleted, err = DeleteAssets([]AssetRef{{ID: "asset-clip"}, {ID: "asset-photo", OwnerUserID: 43}}, 42, false)
+	require.NoError(t, err)
+	assert.Equal(t, []AssetRef{{ID: "asset-photo", OwnerUserID: 42}}, deleted)
 	assert.Equal(t, model.AssetStatusDeleted, assetStatus(t, db, 42, "asset-photo"))
 	assert.Equal(t, model.AssetStatusReady, assetStatus(t, db, 43, "asset-photo"))
 
@@ -210,6 +227,59 @@ func TestDeleteAssetsByFilterAndStatusLockGuard(t *testing.T) {
 	_, err = DeleteAssetsByFilter(AssetListInput{IncludeAllOwners: true, TargetOwnerUserID: 1}, nil, admin.Id, true)
 	require.ErrorIs(t, err, model.ErrAssetCopyPermissionDenied)
 	assert.Equal(t, model.AssetStatusReady, assetStatus(t, db, 1, "root-filter-asset"))
+}
+
+// Users deleted before deletion purged their assets keep failed assets in the
+// admin view; neither they nor an owner the admin may not manage block
+// clearing failed assets across all users.
+func TestDeleteAssetsByFilterClearsFailedAssetsOfDeletedOwners(t *testing.T) {
+	db, _, _, _ := setupBulkAssetLibrary(t)
+	admin := model.User{Id: 60, Username: "admin-filter", AffCode: "admin-filter", Status: common.UserStatusEnabled, Role: common.RoleAdminUser}
+	deletedUser := model.User{Id: 70, Username: "deleted-user", AffCode: "deleted-user", Status: common.UserStatusDisabled, Role: common.RoleCommonUser}
+	deletedAdmin := model.User{Id: 71, Username: "deleted-admin", AffCode: "deleted-admin", Status: common.UserStatusDisabled, Role: common.RoleAdminUser}
+	for _, user := range []*model.User{&admin, &deletedUser, &deletedAdmin} {
+		require.NoError(t, db.Create(user).Error)
+	}
+	require.NoError(t, db.Delete(&deletedUser).Error)
+	require.NoError(t, db.Delete(&deletedAdmin).Error)
+	seedBulkAssets(t, db, []bulkAssetSeed{
+		{"asset-deleted-owner", 70, 0, model.AssetTypeImage, model.AssetStatusUnavailable},
+		{"asset-removed-owner", 72, 0, model.AssetTypeVideo, model.AssetStatusSyncFailed},
+		{"asset-deleted-admin", 71, 0, model.AssetTypeImage, model.AssetStatusUnavailable},
+	})
+	failed := []string{model.AssetStatusUnavailable, model.AssetStatusSyncFailed}
+
+	// A deleted admin keeps its role: a peer admin may not clear its assets.
+	_, err := DeleteAssetsByFilter(AssetListInput{IncludeAllOwners: true, TargetOwnerUserID: 71, Statuses: failed}, nil, admin.Id, true)
+	require.ErrorIs(t, err, model.ErrAssetCopyPermissionDenied)
+
+	// An operator who is no longer an administrator is refused, not told that
+	// everyone else's assets were skipped.
+	require.NoError(t, db.Model(&admin).Update("role", common.RoleCommonUser).Error)
+	_, err = DeleteAssetsByFilter(AssetListInput{IncludeAllOwners: true, Statuses: failed}, nil, admin.Id, true)
+	require.ErrorIs(t, err, model.ErrAssetCopyPermissionDenied)
+	assert.Equal(t, model.AssetStatusUnavailable, assetStatus(t, db, 70, "asset-deleted-owner"))
+	require.NoError(t, db.Model(&admin).Update("role", common.RoleAdminUser).Error)
+
+	// Across all users, the peer admin's asset is skipped instead of blocking the rest.
+	res, err := DeleteAssetsByFilter(AssetListInput{IncludeAllOwners: true, Statuses: failed}, nil, admin.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, 4, res.DeletedCount)
+	assert.Equal(t, 1, res.SkippedCount)
+	assert.ElementsMatch(t, []int{42, 70, 72}, res.OwnerUserIDs)
+	assert.Equal(t, model.AssetStatusUnavailable, assetStatus(t, db, 71, "asset-deleted-admin"))
+
+	res, err = DeleteAssetsByFilter(AssetListInput{IncludeAllOwners: true, Statuses: failed}, nil, 1, true)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.DeletedCount)
+	assert.Zero(t, res.SkippedCount)
+	for _, asset := range []struct {
+		owner    int
+		publicID string
+	}{{70, "asset-deleted-owner"}, {72, "asset-removed-owner"}, {71, "asset-deleted-admin"}, {42, "asset-rejected"}, {42, "asset-sync-failed"}} {
+		assert.Equal(t, model.AssetStatusDeleted, assetStatus(t, db, asset.owner, asset.publicID), asset.publicID)
+	}
+	assert.Equal(t, model.AssetStatusReady, assetStatus(t, db, 42, "asset-photo"))
 }
 
 func TestInlineThumbnailsAndBatchPreviewFallback(t *testing.T) {

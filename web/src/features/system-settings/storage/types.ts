@@ -76,6 +76,8 @@ export type StoragePolicyInput = Omit<
 export type AssetLibraryFailureCleanup = {
   deleted_assets: number
   dismissed_replicas: number
+  /** Failures left in place: still syncing elsewhere, or a higher-role owner. */
+  kept_replicas?: number
 }
 
 export type StorageAPIResponse<T = undefined> = {

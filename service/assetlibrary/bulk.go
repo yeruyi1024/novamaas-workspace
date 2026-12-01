@@ -32,7 +32,9 @@ type AssetPreviewView struct {
 }
 
 type AssetFilterDeleteResult struct {
-	DeletedCount int   `json:"deleted_count"`
+	DeletedCount int `json:"deleted_count"`
+	// SkippedCount counts matching assets of owners the operator may not manage.
+	SkippedCount int   `json:"skipped_count"`
 	OwnerUserIDs []int `json:"owner_user_ids"`
 }
 
@@ -60,8 +62,10 @@ func validateAssetRefs(refs []AssetRef) error {
 // resolveAssetRefs finds referenced assets in a single batched query using the
 // same ownership rules as single-asset requests: non-admins only ever see their
 // own assets. When skipMissing is true, concurrently deleted or missing entries
-// are skipped so a batch preview still renders the remaining items.
-func resolveAssetRefs(refs []AssetRef, operatorID int, isAdmin bool, skipMissing bool) ([]*model.MediaAsset, error) {
+// are skipped so a batch still covers the remaining items. When skipAmbiguous
+// is true, a public ID shared by several owners without an owner given is
+// skipped too; otherwise it fails with ErrAssetAmbiguousPublicID.
+func resolveAssetRefs(refs []AssetRef, operatorID int, isAdmin bool, skipMissing bool, skipAmbiguous bool) ([]*model.MediaAsset, error) {
 	publicIDs := make([]string, 0, len(refs))
 	idSeen := make(map[string]bool, len(refs))
 	for _, ref := range refs {
@@ -100,7 +104,7 @@ func resolveAssetRefs(refs []AssetRef, operatorID int, isAdmin bool, skipMissing
 		} else {
 			matches := byPublicID[ref.ID]
 			if len(matches) > 1 {
-				if skipMissing {
+				if skipAmbiguous {
 					continue
 				}
 				return nil, model.ErrAssetAmbiguousPublicID
@@ -124,14 +128,16 @@ func resolveAssetRefs(refs []AssetRef, operatorID int, isAdmin bool, skipMissing
 	return assets, nil
 }
 
-// DeleteAssets deletes every referenced asset or none of them. Assets are
-// locked in ascending ID order, matching the user purge, to avoid deadlocks.
-// Returns the resolved refs that were deleted.
+// DeleteAssets deletes every referenced asset the operator may delete, or none
+// of them when one is not permitted. References that are already deleted or
+// gone are skipped, so a selection made from a stale list still deletes the
+// rest. Assets are locked in ascending ID order, matching the user purge, to
+// avoid deadlocks. Returns the resolved refs that were deleted.
 func DeleteAssets(refs []AssetRef, operatorID int, isAdmin bool) ([]AssetRef, error) {
 	if err := validateAssetRefs(refs); err != nil {
 		return nil, err
 	}
-	assets, err := resolveAssetRefs(refs, operatorID, isAdmin, false)
+	assets, err := resolveAssetRefs(refs, operatorID, isAdmin, true, false)
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +193,7 @@ func DeleteAssetsByFilter(input AssetListInput, exclude []AssetRef, operatorID i
 	}
 	var excludedIDs []int64
 	if len(exclude) > 0 {
-		excludedAssets, err := resolveAssetRefs(exclude, operatorID, isAdmin, true)
+		excludedAssets, err := resolveAssetRefs(exclude, operatorID, isAdmin, true, true)
 		if err != nil {
 			return nil, err
 		}
@@ -207,13 +213,30 @@ func DeleteAssetsByFilter(input AssetListInput, exclude []AssetRef, operatorID i
 	if err := baseQuery.Session(&gorm.Session{}).Distinct("owner_user_id").Pluck("owner_user_id", &candidateOwners).Error; err != nil {
 		return nil, err
 	}
+	// Across all users, assets of owners this administrator may not manage
+	// (root or peer administrators) are skipped instead of blocking the rest.
+	acrossOwners := input.IncludeAllOwners && input.TargetOwnerUserID <= 0
+	var deniedOwners []int
 	for _, ownerID := range candidateOwners {
-		if err := model.CheckUserAssetPurgePermission(model.DB, ownerID, operatorID); err != nil {
+		err := model.CheckUserAssetPurgePermission(model.DB, ownerID, operatorID)
+		if acrossOwners && errors.Is(err, model.ErrAssetOwnerOutranksOperator) {
+			deniedOwners = append(deniedOwners, ownerID)
+			continue
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
 
 	result := &AssetFilterDeleteResult{OwnerUserIDs: make([]int, 0, len(candidateOwners))}
+	if len(deniedOwners) > 0 {
+		var skipped int64
+		if err := baseQuery.Session(&gorm.Session{}).Where("owner_user_id IN ?", deniedOwners).Count(&skipped).Error; err != nil {
+			return nil, err
+		}
+		result.SkippedCount = int(skipped)
+		input.ExcludeOwnerUserIDs = append(input.ExcludeOwnerUserIDs, deniedOwners...)
+	}
 	ownerSeen := make(map[int]bool, len(candidateOwners))
 	lastID := int64(0)
 	for {
@@ -284,7 +307,7 @@ func PreviewThumbnails(ctx context.Context, refs []AssetRef, operatorID int, isA
 	if err := validateAssetRefs(refs); err != nil {
 		return nil, err
 	}
-	assets, err := resolveAssetRefs(refs, operatorID, isAdmin, true)
+	assets, err := resolveAssetRefs(refs, operatorID, isAdmin, true, true)
 	if err != nil {
 		return nil, err
 	}

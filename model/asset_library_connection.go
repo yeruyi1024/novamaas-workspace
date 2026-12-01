@@ -338,7 +338,7 @@ func RequestAssetLibraryDeletion(libraryID int) error {
 			return err
 		}
 		for _, id := range ids {
-			_, replica, err := lockAssetReplica(tx, id)
+			asset, replica, err := lockAssetReplica(tx, id)
 			if err != nil {
 				return err
 			}
@@ -354,9 +354,12 @@ func RequestAssetLibraryDeletion(libraryID int) error {
 			if err := tx.Model(replica).Updates(updates).Error; err != nil {
 				return err
 			}
+			if err := failAssetIfNoCopyCanFinish(tx, asset, now); err != nil {
+				return err
+			}
 		}
 		return nil
-	})
+	}, AssetDeletionTxOptions())
 }
 
 // FinalizeAssetLibraryDeletion keeps credentials until every upstream deletion
