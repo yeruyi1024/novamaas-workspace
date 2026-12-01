@@ -201,10 +201,12 @@ func MigrateAssetCopyReferences(db *gorm.DB) error {
 
 // CheckAssetCopyUsers rereads roles and statuses inside the copy transaction
 // without row locks. Locking user rows would stall quota updates for the
-// source, target and operator until a large copy commits.
-func CheckAssetCopyUsers(tx *gorm.DB, sourceID, targetID, operatorID int) error {
+// source, target and operator until a large copy commits. Deleted users keep
+// their roles for this check. Only receiving copies needs an enabled target;
+// cleaning up a copy's sources works after the target is disabled or deleted.
+func CheckAssetCopyUsers(tx *gorm.DB, sourceID, targetID, operatorID int, receiving bool) error {
 	var users []User
-	err := tx.Select("id", "status", "role").Where("id IN ?", []int{sourceID, targetID, operatorID}).Find(&users).Error
+	err := tx.Unscoped().Select("id", "status", "role", "deleted_at").Where("id IN ?", []int{sourceID, targetID, operatorID}).Find(&users).Error
 	if err != nil {
 		return err
 	}
@@ -219,14 +221,14 @@ func CheckAssetCopyUsers(tx *gorm.DB, sourceID, targetID, operatorID int) error 
 		}
 	}
 	// An earlier HTTP permission check may predate a promotion or demotion.
-	if operator.Id == 0 || operator.Status != common.UserStatusEnabled || operator.Role < common.RoleAdminUser {
+	if operator.Id == 0 || operator.DeletedAt.Valid || operator.Status != common.UserStatusEnabled || operator.Role < common.RoleAdminUser {
 		return ErrAssetCopyPermissionDenied
 	}
 	if len(participants) != 2 {
 		return gorm.ErrRecordNotFound
 	}
 	for _, user := range participants {
-		if user.Id == targetID && user.Status != common.UserStatusEnabled {
+		if receiving && user.Id == targetID && (user.Status != common.UserStatusEnabled || user.DeletedAt.Valid) {
 			return fmt.Errorf("%w: target user is disabled", ErrAssetCopyConflict)
 		}
 		if operator.Role != common.RoleRootUser && operator.Role <= user.Role {
@@ -423,7 +425,7 @@ func DeleteAssetCopySources(batchID string, operatorID int) (*AssetCopyBatch, er
 		if err := lockForUpdate(tx).First(&batch, "id = ?", batchID).Error; err != nil {
 			return err
 		}
-		if err := CheckAssetCopyUsers(tx, batch.SourceUserID, batch.TargetUserID, operatorID); err != nil {
+		if err := CheckAssetCopyUsers(tx, batch.SourceUserID, batch.TargetUserID, operatorID, false); err != nil {
 			return err
 		}
 		if batch.SourcesDeletedAt != 0 {

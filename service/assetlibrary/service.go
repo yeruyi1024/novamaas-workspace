@@ -110,6 +110,8 @@ type AssetListInput struct {
 	SortBy            string
 	SortOrder         string
 	IncludePreviews   bool
+	// ExcludeOwnerUserIDs leaves out owners an administrator may not manage.
+	ExcludeOwnerUserIDs []int
 }
 
 type AssetListView struct {
@@ -526,6 +528,9 @@ func assetScopeQueryOnDB(db *gorm.DB, input AssetListInput) (*gorm.DB, error) {
 		query = query.Where("owner_user_id = ?", input.OwnerUserID)
 	} else if input.TargetOwnerUserID > 0 {
 		query = query.Where("owner_user_id = ?", input.TargetOwnerUserID)
+	}
+	if len(input.ExcludeOwnerUserIDs) > 0 {
+		query = query.Where("owner_user_id NOT IN ?", input.ExcludeOwnerUserIDs)
 	}
 	if input.GroupPublicID != "" {
 		groupQuery := db.Model(&model.AssetGroup{}).Where("public_id = ? AND status <> ?", input.GroupPublicID, model.AssetStatusDeleted)

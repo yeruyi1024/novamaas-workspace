@@ -1040,14 +1040,17 @@ func (user *User) Delete() error {
 	}); err != nil {
 		return err
 	}
-	if err := publishCommittedUserAuthVersion(user.Id, nextAuthVersion); err != nil {
-		return err
+	authErr := publishCommittedUserAuthVersion(user.Id, nextAuthVersion)
+	if authErr == nil {
+		_, authErr = RevokeAllUserSessions(user.Id, "user_deleted")
 	}
-	if _, err := RevokeAllUserSessions(user.Id, "user_deleted"); err != nil {
-		return err
-	}
+	// The user is already deleted, so its assets are purged even when ending
+	// its sessions failed; otherwise they would be left behind for good.
 	if _, err := purgeAssetsInBatches(assetPurgeScope{OwnerUserID: user.Id}, nil); err != nil {
 		common.SysError(fmt.Sprintf("failed to purge assets after deleting user %d: %v", user.Id, err))
+	}
+	if authErr != nil {
+		return authErr
 	}
 	return invalidateUserCache(user.Id)
 }

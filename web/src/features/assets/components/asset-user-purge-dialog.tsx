@@ -51,6 +51,7 @@ import {
   summarizeMediaAssets,
 } from '../api'
 import { assertAssetSuccess, assetErrorMessage } from '../asset-utils'
+import { invalidateAssetViews } from '../lib/asset-queries'
 import { AssetCopyUserSelect } from './asset-copy-user-select'
 
 type CleanupMode = 'all' | 'unavailable'
@@ -155,17 +156,7 @@ export function AssetUserPurgeDialog(props: {
       setTarget(undefined)
       props.onOpenChange(false)
       props.onPurged?.(data.mode)
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: ['asset-library', 'groups'],
-        }),
-        queryClient.invalidateQueries({
-          queryKey: ['asset-library', 'assets'],
-        }),
-        queryClient.invalidateQueries({
-          queryKey: ['asset-library', 'owners'],
-        }),
-      ])
+      await invalidateAssetViews(queryClient)
       if (data.mode === 'unavailable') {
         toast.success(
           t('{{count}} unavailable assets queued for deletion', {
@@ -181,7 +172,11 @@ export function AssetUserPurgeDialog(props: {
         )
       }
     },
-    onError: (error) => toast.error(assetErrorMessage(error)),
+    onError: (error) => {
+      toast.error(assetErrorMessage(error))
+      // Batches committed before the failure are already deleted.
+      void invalidateAssetViews(queryClient)
+    },
   })
 
   const unavailableDisabled =

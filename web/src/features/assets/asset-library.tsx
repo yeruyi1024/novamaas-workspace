@@ -90,6 +90,7 @@ import {
 } from './components/asset-user-purge-dialog'
 import { useAssetSelection } from './hooks/use-asset-selection'
 import { useMarqueeSelection } from './hooks/use-marquee-selection'
+import { invalidateAssetViews } from './lib/asset-queries'
 import type {
   AssetGroup,
   AssetLibraryFilters,
@@ -101,7 +102,6 @@ import type {
 const GROUPS_QUERY_KEY = ['asset-library', 'groups'] as const
 const ASSETS_QUERY_KEY = ['asset-library', 'assets'] as const
 const PREVIEWS_QUERY_KEY = ['asset-library', 'previews'] as const
-const OWNERS_QUERY_KEY = ['asset-library', 'owners'] as const
 const DEFAULT_ASSET_PAGE_SIZE = 24
 const PAGE_SIZE_OPTIONS = [24, 40, 80] as const
 const BATCH_DELETE_CHUNK_SIZE = 100
@@ -415,11 +415,9 @@ export function AssetLibrary(props: {
           search: '',
         })
       ),
-    enabled:
-      isAdmin &&
-      Boolean(filters.owner) &&
-      !filters.group &&
-      ownerInfo?.user_id !== filters.owner,
+    // Always read the live count: the count remembered from the owner picker
+    // goes stale once groups are deleted, and is shown only until this loads.
+    enabled: isAdmin && Boolean(filters.owner) && !filters.group,
   })
 
   const groupDetail =
@@ -445,9 +443,8 @@ export function AssetLibrary(props: {
       : undefined) ||
     assets.find((asset) => asset.owner_user_id === filters.owner)?.owner_name
   const ownerGroupCount =
-    ownerInfo?.user_id === filters.owner
-      ? ownerInfo?.group_count
-      : ownerGroupsCountQuery.data?.total
+    ownerGroupsCountQuery.data?.total ??
+    (ownerInfo?.user_id === filters.owner ? ownerInfo?.group_count : undefined)
   const resolvedGroupOwner = activeGroup?.owner_user_id ?? scope.ownerUserId
   const ownSelectedGroup =
     filters.group && (!isAdmin || resolvedGroupOwner === currentUserId)
@@ -570,12 +567,7 @@ export function AssetLibrary(props: {
     activeGroup?.asset_count ??
     (filters.q ? undefined : summaryQuery.data?.total)
 
-  const invalidateAll = () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: ASSETS_QUERY_KEY }),
-      queryClient.invalidateQueries({ queryKey: GROUPS_QUERY_KEY }),
-      queryClient.invalidateQueries({ queryKey: OWNERS_QUERY_KEY }),
-    ])
+  const invalidateAll = () => invalidateAssetViews(queryClient)
 
   const groupMutation = useMutation({
     mutationFn: async (values: AssetGroupFormValues) => {
@@ -696,7 +688,10 @@ export function AssetLibrary(props: {
       await afterDeletion(1)
       toast.success(t('Asset deletion queued'))
     },
-    onError: (error) => toast.error(assetErrorMessage(error)),
+    onError: (error) => {
+      toast.error(assetErrorMessage(error))
+      void invalidateAll()
+    },
   })
   const batchDeleteMutation = useMutation({
     mutationFn: async (
@@ -723,7 +718,12 @@ export function AssetLibrary(props: {
                 : undefined,
           })
         )
-        return { deleted_count: res.deleted_count, resetToFirstPage: true }
+        return {
+          deleted_count: res.deleted_count,
+          removed_from_page: res.deleted_count,
+          skipped_count: res.skipped_count ?? 0,
+          resetToFirstPage: true,
+        }
       }
       const refs = payload.targets.map((asset) => ({
         id: asset.id,
@@ -732,32 +732,49 @@ export function AssetLibrary(props: {
       let deletedCount = 0
       for (let i = 0; i < refs.length; i += BATCH_DELETE_CHUNK_SIZE) {
         const chunk = refs.slice(i, i + BATCH_DELETE_CHUNK_SIZE)
-        try {
-          const res = assertAssetSuccess(await deleteMediaAssets(chunk))
-          deletedCount += res.deleted_count
-          selection.removeKeys(chunk.map(assetKey))
-        } catch (error) {
-          if (deletedCount > 0) {
-            void invalidateAll()
-          }
-          throw error
-        }
+        const res = assertAssetSuccess(await deleteMediaAssets(chunk))
+        deletedCount += res.deleted_count
+        selection.removeKeys(chunk.map(assetKey))
       }
-      return { deleted_count: deletedCount, resetToFirstPage: false }
+      // Targets deleted meanwhile are skipped but gone from the page too, so
+      // the page empties by every target it showed, not just those counted.
+      const targetKeys = new Set(refs.map(assetKey))
+      return {
+        deleted_count: deletedCount,
+        removed_from_page: assets.filter((asset) =>
+          targetKeys.has(assetKey(asset))
+        ).length,
+        skipped_count: 0,
+        resetToFirstPage: false,
+      }
     },
     onSuccess: async (result) => {
       setBatchDeleteOpen(false)
       setClearFailedOpen(false)
       setBatchMode(false)
       selection.clear()
-      await afterDeletion(result.deleted_count, result.resetToFirstPage)
-      toast.success(
-        t('{{count}} assets queued for deletion', {
-          count: result.deleted_count,
-        })
-      )
+      await afterDeletion(result.removed_from_page, result.resetToFirstPage)
+      if (result.deleted_count > 0 || result.skipped_count === 0) {
+        toast.success(
+          t('{{count}} assets queued for deletion', {
+            count: result.deleted_count,
+          })
+        )
+      }
+      if (result.skipped_count > 0) {
+        toast.warning(
+          t(
+            '{{count}} assets of users with an equal or higher role were skipped.',
+            { count: result.skipped_count }
+          )
+        )
+      }
     },
-    onError: (error) => toast.error(assetErrorMessage(error)),
+    onError: (error) => {
+      toast.error(assetErrorMessage(error))
+      // Earlier chunks or batches may have been deleted before the failure.
+      void invalidateAll()
+    },
   })
   // The summary counts failed assets regardless of type or status filters.
   const failedCount = summaryQuery.data?.by_status.unavailable ?? 0

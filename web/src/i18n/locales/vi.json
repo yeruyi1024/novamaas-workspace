@@ -7361,6 +7361,8 @@
     "Zero retention": "Không lưu dữ liệu",
     "Zhipu": "Zhipu",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "{{count}} assets of users with an equal or higher role were skipped.": "Đã bỏ qua {{count}} tài nguyên của người dùng có vai trò ngang bằng hoặc cao hơn.",
+    "{{count}} failures were kept: the asset is still syncing on another account, or belongs to a user with an equal or higher role.": "Đã giữ lại {{count}} lỗi: tài nguyên vẫn đang đồng bộ trên tài khoản khác hoặc thuộc về người dùng có vai trò ngang bằng hoặc cao hơn."
   }
 }

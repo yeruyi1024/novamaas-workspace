@@ -3,6 +3,7 @@ package model
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/QuantumNous/new-api/common"
@@ -155,6 +156,12 @@ func deleteLockedAsset(tx *gorm.DB, asset *MediaAsset) error {
 	return queueDeletedAssetStorage(tx, asset, now)
 }
 
+// ErrAssetOwnerOutranksOperator rejects clearing assets of an owner whose role
+// is not below the operator's. Bulk cleanup across owners skips those assets;
+// any other permission failure (an operator no longer an enabled
+// administrator) still stops it.
+var ErrAssetOwnerOutranksOperator = fmt.Errorf("%w: the asset owner has an equal or higher role", ErrAssetCopyPermissionDenied)
+
 type UserAssetPurgeResult struct {
 	OwnerUserID       int `json:"owner_user_id"`
 	DeletedAssetCount int `json:"deleted_asset_count"`
@@ -165,7 +172,9 @@ const assetPurgeBatchSize = 100
 
 // CheckUserAssetPurgePermission verifies that operatorID may purge assets owned
 // by targetUserID (self is always allowed; otherwise operator must be an
-// enabled admin strictly outranking target, or root).
+// enabled admin strictly outranking target, or root). A deleted owner keeps its
+// role for this check; an owner removed outright leaves assets any such admin
+// may clear.
 func CheckUserAssetPurgePermission(tx *gorm.DB, targetUserID, operatorID int) error {
 	if targetUserID == operatorID && operatorID > 0 {
 		return nil
@@ -177,8 +186,10 @@ func CheckUserAssetPurgePermission(tx *gorm.DB, targetUserID, operatorID int) er
 }
 
 func checkUserAssetPurgePermission(tx *gorm.DB, targetUserID, operatorID int) error {
+	// Users deleted before deletion purged their assets (or whose purge failed)
+	// still own unusable assets that admins must be able to clear.
 	var users []User
-	if err := tx.Select("id", "status", "role").Where("id IN ?", []int{targetUserID, operatorID}).Find(&users).Error; err != nil {
+	if err := tx.Unscoped().Select("id", "status", "role", "deleted_at").Where("id IN ?", []int{targetUserID, operatorID}).Find(&users).Error; err != nil {
 		return err
 	}
 	var operator, target User
@@ -190,14 +201,11 @@ func checkUserAssetPurgePermission(tx *gorm.DB, targetUserID, operatorID int) er
 			target = user
 		}
 	}
-	if operator.Id == 0 || operator.Status != common.UserStatusEnabled || operator.Role < common.RoleAdminUser {
+	if operator.Id == 0 || operator.DeletedAt.Valid || operator.Status != common.UserStatusEnabled || operator.Role < common.RoleAdminUser {
 		return ErrAssetCopyPermissionDenied
 	}
-	if target.Id == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	if operator.Role != common.RoleRootUser && operator.Role <= target.Role {
-		return ErrAssetCopyPermissionDenied
+	if target.Id != 0 && operator.Role != common.RoleRootUser && operator.Role <= target.Role {
+		return ErrAssetOwnerOutranksOperator
 	}
 	return nil
 }
@@ -425,6 +433,9 @@ func AcknowledgeAssetReplicaDeletion(id int64, owner, upstreamID string) error {
 		if err := tx.Model(replica).Updates(updates).Error; err != nil {
 			return err
 		}
+		if err := failAssetIfNoCopyCanFinish(tx, asset, now); err != nil {
+			return err
+		}
 		return queueDeletedAssetStorage(tx, asset, now)
 	}, AssetDeletionTxOptions())
 }
@@ -457,15 +468,32 @@ func (replica *AssetReplica) failedFinally() bool {
 	return replica.Status == AssetReplicaStatusRejected || (replica.Status == AssetReplicaStatusFailed && replica.NextSyncAt == 0)
 }
 
+// ReplicaFailureClearOutcome reports what ClearAssetReplicaFailure did.
+type ReplicaFailureClearOutcome int
+
+const (
+	// ReplicaFailureNotCleared: the copy was gone, busy, or not a failure.
+	ReplicaFailureNotCleared ReplicaFailureClearOutcome = iota
+	// ReplicaFailureDropped: only this account's copy was removed.
+	ReplicaFailureDropped
+	// ReplicaFailureAssetDeleted: the unusable asset was deleted.
+	ReplicaFailureAssetDeleted
+	// ReplicaFailureKept: a failure left in place because the asset is still
+	// synchronizing on a working account, or its owner outranks the operator.
+	ReplicaFailureKept
+)
+
 // ClearAssetReplicaFailure settles one account's failed copy under the asset's
 // lock; uploading is UploadingAssetLibraries' result. On an account that cannot
 // upload, a paused, unfinished copy counts as failed too. The asset is deleted
-// when no other copy may still succeed; otherwise only this copy is dropped,
-// and filling the account again uploads it anew. Copies paused elsewhere count
-// as able to succeed unless this account cannot upload either, so clearing a
-// working account keeps the uploads other accounts hold paused (#89).
-func ClearAssetReplicaFailure(replicaID int64, operatorID int, uploading map[int]bool) (dropped bool, deleted bool, err error) {
+// when no other copy may still succeed. A copy still synchronizing on a working
+// account keeps the failure in place until that copy settles. When the only
+// copies left are paused on accounts that cannot upload, just this copy is
+// dropped: the asset keeps waiting for those accounts, and clearing them later
+// settles it. A dropped copy is uploaded anew when this account is filled again.
+func ClearAssetReplicaFailure(replicaID int64, operatorID int, uploading map[int]bool) (outcome ReplicaFailureClearOutcome, err error) {
 	err = DB.Transaction(func(tx *gorm.DB) error {
+		outcome = ReplicaFailureNotCleared
 		asset, target, err := lockAssetReplica(tx, replicaID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil // removed meanwhile: nothing left to clear
@@ -486,40 +514,44 @@ func ClearAssetReplicaFailure(replicaID int64, operatorID int, uploading map[int
 		if err := lockForUpdate(tx).Where("asset_id = ? AND id <> ?", asset.ID, target.ID).Order("id asc").Find(&copies).Error; err != nil {
 			return err
 		}
-		mayStillSucceed := false
+		liveElsewhere, pausedElsewhere := false, false
 		for _, other := range copies {
 			final := other.Operation == AssetReplicaOperationDelete || other.Status == AssetReplicaStatusDeleted ||
 				other.Status == AssetReplicaStatusDeleting || other.failedFinally()
-			if !final && (other.Status == AssetReplicaStatusActive || other.LibraryID == nil || !paused || uploading[*other.LibraryID]) {
-				mayStillSucceed = true
+			switch {
+			case final:
+			case other.Status == AssetReplicaStatusActive || other.LibraryID == nil || uploading[*other.LibraryID]:
+				liveElsewhere = true
+			default:
+				pausedElsewhere = true
 			}
 		}
+		mayStillSucceed := liveElsewhere || (pausedElsewhere && !paused)
 		unusable := asset.Status == AssetStatusUnavailable ||
 			((asset.Status == AssetStatusSyncFailed || asset.Status == AssetStatusProcessing) && !mayStillSucceed)
-		if asset.Status == AssetStatusReady || (!unusable && paused) {
+		if asset.Status == AssetStatusReady || (!unusable && (paused || !liveElsewhere)) {
 			updates := assetReplicaDeletionUpdates(now)
 			if target.UpstreamAssetID == "" {
 				updates["status"], updates["next_sync_at"], updates["progress"] = AssetReplicaStatusDeleted, 0, 100
 			}
 			updates["last_error"] = ""
-			dropped = true
+			outcome = ReplicaFailureDropped
 			return tx.Model(target).Updates(updates).Error
 		}
 		if !unusable {
+			outcome = ReplicaFailureKept
 			return nil
 		}
-		switch err := CheckUserAssetPurgePermission(tx, asset.OwnerUserID, operatorID); {
-		case err == nil, errors.Is(err, gorm.ErrRecordNotFound):
-			// An owner that no longer exists leaves unusable assets behind.
-		case errors.Is(err, ErrAssetCopyPermissionDenied):
+		if err := CheckUserAssetPurgePermission(tx, asset.OwnerUserID, operatorID); errors.Is(err, ErrAssetOwnerOutranksOperator) {
+			outcome = ReplicaFailureKept
 			return nil
-		default:
+		} else if err != nil {
 			return err
 		}
-		deleted = true
+		outcome = ReplicaFailureAssetDeleted
 		return deleteLockedAsset(tx, asset)
 	}, AssetDeletionTxOptions())
-	return dropped, deleted, err
+	return outcome, err
 }
 
 func RetryAssetReplicaSynchronization(id int64) (retried bool, err error) {

@@ -638,6 +638,9 @@ func TestLibraryConnection(ctx context.Context, libraryID int, input *LibraryCon
 type LibraryFailureCleanup struct {
 	DeletedAssets     int `json:"deleted_assets"`
 	DismissedReplicas int `json:"dismissed_replicas"`
+	// KeptReplicas counts failures left in place: the asset is still
+	// synchronizing on a working account, or its owner outranks the operator.
+	KeptReplicas int `json:"kept_replicas"`
 }
 
 // ClearLibraryFailures settles this account's failed copies, and on an
@@ -667,15 +670,17 @@ func ClearLibraryFailures(libraryID int, operatorID int) (*LibraryFailureCleanup
 	}
 	result := &LibraryFailureCleanup{}
 	for _, replicaID := range replicaIDs {
-		dropped, deleted, err := model.ClearAssetReplicaFailure(replicaID, operatorID, uploading)
+		outcome, err := model.ClearAssetReplicaFailure(replicaID, operatorID, uploading)
 		if err != nil {
 			return result, err
 		}
-		if dropped {
+		switch outcome {
+		case model.ReplicaFailureDropped:
 			result.DismissedReplicas++
-		}
-		if deleted {
+		case model.ReplicaFailureAssetDeleted:
 			result.DeletedAssets++
+		case model.ReplicaFailureKept:
+			result.KeptReplicas++
 		}
 	}
 	return result, nil

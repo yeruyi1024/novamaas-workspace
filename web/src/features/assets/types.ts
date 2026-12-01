@@ -119,6 +119,8 @@ export type AssetFilterDeleteInput = {
 
 export type AssetFilterDeleteResult = {
   deleted_count: number
+  /** Matching assets of owners the administrator may not manage. */
+  skipped_count?: number
   owner_user_ids: number[]
 }
 

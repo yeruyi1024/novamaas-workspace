@@ -722,7 +722,9 @@ export function AssetLibrarySettings() {
     Promise.all([
       queryClient.invalidateQueries({ queryKey: SETTINGS_QUERY_KEY }),
       queryClient.invalidateQueries({ queryKey: LIBRARIES_QUERY_KEY }),
-      queryClient.invalidateQueries({ queryKey: ['asset-library', 'admin'] }),
+      // Every asset library view: account changes and cleanups change the
+      // library's assets, summaries and failure notice too.
+      queryClient.invalidateQueries({ queryKey: ['asset-library'] }),
     ])
   const policyMutation = useMutation({
     mutationFn: async (values: AssetLibraryPolicyFormValues) =>
@@ -787,15 +789,26 @@ export function AssetLibrarySettings() {
     onSuccess: async (result) => {
       await invalidate()
       setClearFailedTarget(null)
-      toast.success(
-        t(
-          'Deleted {{deleted}} unusable assets and cleared {{dismissed}} failed copies',
-          {
-            deleted: result.deleted_assets,
-            dismissed: result.dismissed_replicas,
-          }
+      const kept = result.kept_replicas ?? 0
+      if (result.deleted_assets + result.dismissed_replicas > 0 || kept === 0) {
+        toast.success(
+          t(
+            'Deleted {{deleted}} unusable assets and cleared {{dismissed}} failed copies',
+            {
+              deleted: result.deleted_assets,
+              dismissed: result.dismissed_replicas,
+            }
+          )
         )
-      )
+      }
+      if (kept > 0) {
+        toast.warning(
+          t(
+            '{{count}} failures were kept: the asset is still syncing on another account, or belongs to a user with an equal or higher role.',
+            { count: kept }
+          )
+        )
+      }
     },
     onError: (error) => {
       void invalidate()

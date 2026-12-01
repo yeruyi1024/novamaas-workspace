@@ -7361,6 +7361,8 @@
     "Zero retention": "データ保持なし",
     "Zhipu": "Zhipu",
     "Zhipu V4": "Zhipu V 4",
-    "Zoom": "ズーム"
+    "Zoom": "ズーム",
+    "{{count}} assets of users with an equal or higher role were skipped.": "同等以上のロールを持つユーザーの素材 {{count}} 件をスキップしました。",
+    "{{count}} failures were kept: the asset is still syncing on another account, or belongs to a user with an equal or higher role.": "{{count}} 件の失敗を保持しました：素材が別のアカウントでまだ同期中か、同等以上のロールを持つユーザーのものです。"
   }
 }

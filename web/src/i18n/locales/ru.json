@@ -7361,6 +7361,8 @@
     "Zero retention": "Без хранения данных",
     "Zhipu": "Zhipu",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "{{count}} assets of users with an equal or higher role were skipped.": "Пропущено ресурсов пользователей с равной или более высокой ролью: {{count}}.",
+    "{{count}} failures were kept: the asset is still syncing on another account, or belongs to a user with an equal or higher role.": "Сохранено сбоев: {{count}}. Ресурс ещё синхронизируется в другом аккаунте или принадлежит пользователю с равной или более высокой ролью."
   }
 }
