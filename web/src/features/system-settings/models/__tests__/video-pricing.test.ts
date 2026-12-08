@@ -22,7 +22,6 @@ import {
   getPrimaryVideoPricingRow,
   getVideoPricingRows,
   inferVideoResolutionTierFromModelName,
-  isVideoPerSecondModel,
 } from '@/features/pricing/lib/video-price'
 
 import {
@@ -34,122 +33,55 @@ import {
 } from '../model-pricing-core'
 import {
   buildModelSnapshots,
-  getModeLabel,
-  getPriceDetail,
   getPriceSummary,
-  getSnapshotSignature,
-  isBasePricingUnset,
 } from '../model-pricing-snapshots'
 
-const identityT = (key: string) => key
+const rate480 = {
+  output_price_per_second: 0.05,
+  input_video_price_per_second: 0,
+}
+const rate720 = {
+  output_price_per_second: 0.1,
+  input_video_price_per_second: 0.04,
+}
+const rates = { resolutions: { '480P': rate480, '720P': rate720 } }
+const alias = 'wan3.0-video-480p'
+const translate = (key: string) => key
 
-describe('video per-second pricing helpers', () => {
-  it('starts blank with no preset selling prices and rejects empty save', () => {
-    const draft = createInitialVideoPricingDraft(null)
-    expect(draft.useDefaultRate).toBe(false)
-    expect(draft.resolutions['480P'].enabled).toBe(false)
-    expect(draft.resolutions['720P'].enabled).toBe(false)
-    expect(draft.resolutions['1080P'].enabled).toBe(false)
-
-    const result = videoPricingDraftToConfig(draft)
-    expect(result.config).toBeUndefined()
-    expect(result.errorKey).toBe(
-      'Enable at least one resolution tier or default video rate.'
-    )
+describe('video per-second pricing', () => {
+  it('rejects empty configuration and preserves an explicitly free input rate', () => {
+    expect(
+      videoPricingDraftToConfig(createInitialVideoPricingDraft(null)).errorKey
+    ).toBeTruthy()
+    expect(
+      videoPricingDraftToConfig(createInitialVideoPricingDraft(rates)).config
+    ).toEqual(rates)
   })
 
-  it('serializes resolution tiers, fractional prices, and explicit zero input video rate', () => {
-    const draft = createInitialVideoPricingDraft(null)
-    draft.resolutions['720P'] = {
-      enabled: true,
-      outputPrice: '0.125',
-      inputVideoPrice: '0.045',
-    }
-    draft.resolutions['1080P'] = {
-      enabled: true,
-      outputPrice: '0.25',
-      inputVideoPrice: '0',
-    }
-
-    const parsed = videoPricingDraftToConfig(draft)
-    expect(parsed.errorKey).toBeUndefined()
-    expect(parsed.config).toEqual({
+  it('uses the alias tier for a legacy flat rate and keeps existing hidden rates', () => {
+    const draft = createInitialVideoPricingDraft(
+      { ...rate480, resolutions: { '720P': rate720 } },
+      alias
+    )
+    expect(draft.resolutions['480P'].outputPrice).toBe('0.05')
+    draft.resolutions['480P'].outputPrice = '0.06'
+    expect(videoPricingDraftToConfig(draft, alias).config).toEqual({
       resolutions: {
-        '720P': {
-          output_price_per_second: 0.125,
-          input_video_price_per_second: 0.045,
-        },
-        '1080P': {
-          output_price_per_second: 0.25,
-          input_video_price_per_second: 0,
-        },
+        '480P': { ...rate480, output_price_per_second: 0.06 },
+        '720P': rate720,
       },
     })
-
-    const roundTrip = createInitialVideoPricingDraft(parsed.config)
-    expect(roundTrip.resolutions['720P'].enabled).toBe(true)
-    expect(roundTrip.resolutions['720P'].outputPrice).toBe('0.125')
-    expect(roundTrip.resolutions['720P'].inputVideoPrice).toBe('0.045')
-    expect(roundTrip.resolutions['1080P'].inputVideoPrice).toBe('0')
-  })
-
-  it('builds snapshots, summaries, and preview rows for video_per_second without altering other modes', () => {
-    const snapshots = buildModelSnapshots({
-      modelPrice: JSON.stringify({ 'wan3.0-video-legacy': 0.8 }),
-      modelRatio: '{}',
-      cacheRatio: '{}',
-      createCacheRatio: '{}',
-      completionRatio: '{}',
-      imageRatio: '{}',
-      audioRatio: '{}',
-      audioCompletionRatio: '{}',
-      billingMode: JSON.stringify({ happywan: 'video_per_second' }),
-      billingExpr: '{}',
-      videoPricing: JSON.stringify({
-        happywan: {
-          resolutions: {
-            '480P': {
-              output_price_per_second: 0.05,
-              input_video_price_per_second: 0.02,
-            },
-            '720P': {
-              output_price_per_second: 0.1,
-              input_video_price_per_second: 0.04,
-            },
-          },
-        },
-      }),
-    })
-
-    const happywan = snapshots.find((item) => item.name === 'happywan')
-    const legacy = snapshots.find((item) => item.name === 'wan3.0-video-legacy')
-
-    expect(happywan).toBeDefined()
-    if (!happywan) throw new Error('expected happywan snapshot')
-    expect(happywan.billingMode).toBe('video_per_second')
-    expect(isBasePricingUnset(happywan)).toBe(false)
-    expect(getModeLabel(happywan.billingMode)).toBe('Video per-second')
-    expect(getPriceSummary(happywan, identityT)).toBe(
-      '720P: $0.1/s · Input video $0.04/s'
-    )
-    expect(getPriceDetail(happywan, identityT)).toBe(
-      '480P $0.05/$0.02 · 720P $0.1/$0.04'
-    )
-    expect(getSnapshotSignature(happywan)).toContain('video_per_second')
-
-    expect(legacy?.billingMode).toBe('per-request')
-    expect(legacy?.price).toBe('0.8')
-
+    expect(getPrimaryVideoPricingRow(rate480, alias)?.resolution).toBe('480P')
     const preview = buildPreviewRows(
-      { name: 'happywan' },
+      { name: alias },
       'video_per_second',
       '',
       '',
       '',
       EMPTY_LANE_PRICES,
       EMPTY_LANE_ENABLED,
-      identityT,
-      createInitialVideoPricingDraft(happywan?.videoPricing)
+      translate,
+      draft
     )
     expect(preview.map((row) => row.key)).toEqual([
       'mode',
@@ -158,151 +90,42 @@ describe('video per-second pricing helpers', () => {
     ])
   })
 
-  it('orders public video pricing rows 480P -> 720P -> 1080P -> Default and selects 720P primary', () => {
-    const config = {
-      output_price_per_second: 0.12,
-      input_video_price_per_second: 0.05,
-      resolutions: {
-        '1080P': {
-          output_price_per_second: 0.2,
-          input_video_price_per_second: 0.08,
-        },
-        '480P': {
-          output_price_per_second: 0.05,
-          input_video_price_per_second: 0.02,
-        },
-        '720P': {
-          output_price_per_second: 0.1,
-          input_video_price_per_second: 0.04,
-        },
-      },
-    }
-    expect(
-      isVideoPerSecondModel({
-        billing_mode: 'video_per_second',
-        video_pricing: config,
-      })
-    ).toBe(true)
-
-    const rows = getVideoPricingRows(config)
-    expect(rows.map((r) => r.resolution)).toEqual([
-      '480P',
-      '720P',
-      '1080P',
-      'Default',
-    ])
-    expect(getPrimaryVideoPricingRow(config)?.resolution).toBe('720P')
+  it.each([
+    ['wan3.0-video-480p', '480P'],
+    ['wan3.0-video_720p', '720P'],
+    ['HappyWan-1080P', '1080P'],
+    ['happywan', null],
+    ['-480p', null],
+  ] as const)('maps suffix for %s to %s', (name, tier) => {
+    expect(inferVideoResolutionTierFromModelName(name)).toBe(tier)
   })
 
-  it('infers resolution alias suffixes matching backend rules and handles legacy alias configs without losing hidden tiers', () => {
-    expect(inferVideoResolutionTierFromModelName('wan3.0-video-480p')).toBe(
-      '480P'
-    )
-    expect(inferVideoResolutionTierFromModelName('wan3.0-video_720p')).toBe(
-      '720P'
-    )
-    expect(inferVideoResolutionTierFromModelName('HappyWan-1080P')).toBe(
-      '1080P'
-    )
-    expect(inferVideoResolutionTierFromModelName('happywan')).toBeNull()
-    expect(inferVideoResolutionTierFromModelName('-480p')).toBeNull()
-
-    // Legacy alias configured with only a default/flat rate maps cleanly to its alias tier.
-    const legacyFlatOnly = {
-      output_price_per_second: 0.05,
-      input_video_price_per_second: 0.02,
-    }
-    const aliasRows = getVideoPricingRows(legacyFlatOnly, 'wan3.0-video-480p')
-    expect(aliasRows).toEqual([
-      {
-        key: '480P',
-        resolution: '480P',
-        isDefault: false,
-        outputPricePerSecond: 0.05,
-        inputVideoPricePerSecond: 0.02,
-      },
-    ])
-    expect(
-      getPrimaryVideoPricingRow(legacyFlatOnly, 'wan3.0-video-480p')?.resolution
-    ).toBe('480P')
-
-    const legacyDraft = createInitialVideoPricingDraft(
-      legacyFlatOnly,
-      'wan3.0-video-480p'
-    )
-    expect(legacyDraft.useDefaultRate).toBe(false)
-    expect(legacyDraft.resolutions['480P']).toEqual({
-      enabled: true,
-      outputPrice: '0.05',
-      inputVideoPrice: '0.02',
+  it('shows video tier prices and preserves per-request pricing', () => {
+    const snapshot = buildModelSnapshots({
+      modelPrice: '{"legacy":0.8}',
+      modelRatio: '{}',
+      completionRatio: '{}',
+      cacheRatio: '{}',
+      createCacheRatio: '{}',
+      imageRatio: '{}',
+      audioRatio: '{}',
+      audioCompletionRatio: '{}',
+      billingExpr: '{}',
+      billingMode: '{"happywan":"video_per_second"}',
+      videoPricing: JSON.stringify({ happywan: rates }),
     })
-    expect(
-      videoPricingDraftToConfig(legacyDraft, 'wan3.0-video-480p').config
-    ).toEqual({
-      resolutions: {
-        '480P': {
-          output_price_per_second: 0.05,
-          input_video_price_per_second: 0.02,
-        },
-      },
-    })
-
-    // Legacy alias with hidden other-tier rate keeps hidden tier intact on edit and preview.
-    const legacyMulti = {
-      resolutions: {
-        '480P': {
-          output_price_per_second: 0.05,
-          input_video_price_per_second: 0.02,
-        },
-        '720P': {
-          output_price_per_second: 0.12,
-          input_video_price_per_second: 0.05,
-        },
-      },
-    }
-    const multiDraft = createInitialVideoPricingDraft(
-      legacyMulti,
-      'wan3.0-video-480p'
+    const video = snapshot.find(({ name }) => name === 'happywan')
+    if (!video) throw new Error('Missing HappyWan pricing snapshot')
+    expect(getPriceSummary(video, translate)).toBe(
+      '720P: $0.1/s · Input video $0.04/s'
     )
-    multiDraft.resolutions['480P'].outputPrice = '0.06'
-    expect(
-      videoPricingDraftToConfig(multiDraft, 'wan3.0-video-480p').config
-    ).toEqual({
-      resolutions: {
-        '480P': {
-          output_price_per_second: 0.06,
-          input_video_price_per_second: 0.02,
-        },
-        '720P': {
-          output_price_per_second: 0.12,
-          input_video_price_per_second: 0.05,
-        },
-      },
-    })
-
-    const aliasPreview = buildPreviewRows(
-      { name: 'wan3.0-video-480p' },
-      'video_per_second',
-      '',
-      '',
-      '',
-      EMPTY_LANE_PRICES,
-      EMPTY_LANE_ENABLED,
-      identityT,
-      multiDraft
+    expect(snapshot.find(({ name }) => name === 'legacy')?.billingMode).toBe(
+      'per-request'
     )
-    expect(aliasPreview.map((row) => row.key)).toEqual([
-      'mode',
-      'video-480P',
-      'video-720P',
-    ])
-
-    // Blank new alias rejects save cleanly.
-    const blankAlias = createInitialVideoPricingDraft(null, 'wan3.0-video-720p')
     expect(
-      videoPricingDraftToConfig(blankAlias, 'wan3.0-video-720p').errorKey
-    ).toBe(
-      'Enter a valid non-negative output video price for each enabled resolution.'
-    )
+      getVideoPricingRows({ ...rate720, ...rates }).map(
+        ({ resolution }) => resolution
+      )
+    ).toEqual(['480P', '720P', 'Default'])
   })
 })

@@ -3,151 +3,17 @@ package common
 import (
 	"bytes"
 	"encoding/binary"
-	"io"
+	"github.com/QuantumNous/new-api/internal/testmedia"
 	"math"
 	"testing"
 
-	"github.com/abema/go-mp4"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-type memWriteSeeker struct {
-	buf []byte
-	pos int64
-}
-
-func (m *memWriteSeeker) Write(p []byte) (int, error) {
-	end := m.pos + int64(len(p))
-	if end > int64(len(m.buf)) {
-		grown := make([]byte, end)
-		copy(grown, m.buf)
-		m.buf = grown
-	}
-	copy(m.buf[m.pos:], p)
-	m.pos = end
-	return len(p), nil
-}
-
-func (m *memWriteSeeker) Seek(offset int64, whence int) (int64, error) {
-	var next int64
-	switch whence {
-	case io.SeekStart:
-		next = offset
-	case io.SeekCurrent:
-		next = m.pos + offset
-	case io.SeekEnd:
-		next = int64(len(m.buf)) + offset
-	}
-	m.pos = next
-	return m.pos, nil
-}
-
-func buildTestMP4(t *testing.T, timescale uint32, duration uint32, mehdDuration uint32, width, height uint16, tailMoov bool, mdatSize int) []byte {
-	t.Helper()
-	var buf memWriteSeeker
-	w := mp4.NewWriter(&buf)
-
-	writeBox := func(boxType mp4.BoxType, payload mp4.IBox) {
-		_, err := w.StartBox(&mp4.BoxInfo{Type: boxType})
-		require.NoError(t, err)
-		if payload != nil {
-			_, err = mp4.Marshal(w, payload, mp4.Context{})
-			require.NoError(t, err)
-		}
-		_, err = w.EndBox()
-		require.NoError(t, err)
-	}
-
-	writeFtyp := func() {
-		writeBox(mp4.BoxTypeFtyp(), &mp4.Ftyp{
-			MajorBrand:   [4]byte{'i', 's', 'o', 'm'},
-			MinorVersion: 512,
-			CompatibleBrands: []mp4.CompatibleBrandElem{
-				{CompatibleBrand: [4]byte{'i', 's', 'o', 'm'}},
-				{CompatibleBrand: [4]byte{'m', 'p', '4', '1'}},
-			},
-		})
-	}
-
-	writeMdat := func() {
-		_, err := w.StartBox(&mp4.BoxInfo{Type: mp4.BoxTypeMdat()})
-		require.NoError(t, err)
-		if mdatSize > 0 {
-			_, err = w.Write(bytes.Repeat([]byte{0xAA}, mdatSize))
-			require.NoError(t, err)
-		}
-		_, err = w.EndBox()
-		require.NoError(t, err)
-	}
-
-	writeMoov := func() {
-		_, err := w.StartBox(&mp4.BoxInfo{Type: mp4.BoxTypeMoov()})
-		require.NoError(t, err)
-
-		writeBox(mp4.BoxTypeMvhd(), &mp4.Mvhd{
-			Timescale: timescale,
-			DurationV0: duration,
-			Rate:      0x00010000,
-			Volume:    0x0100,
-			Matrix:    [9]int32{0x00010000, 0, 0, 0, 0x00010000, 0, 0, 0, 0x40000000},
-			NextTrackID: 2,
-		})
-
-		if mehdDuration > 0 {
-			_, err = w.StartBox(&mp4.BoxInfo{Type: mp4.BoxTypeMvex()})
-			require.NoError(t, err)
-			writeBox(mp4.BoxTypeMehd(), &mp4.Mehd{
-				FragmentDurationV0: mehdDuration,
-			})
-			_, err = w.EndBox()
-			require.NoError(t, err)
-		}
-
-		_, err = w.StartBox(&mp4.BoxInfo{Type: mp4.BoxTypeTrak()})
-		require.NoError(t, err)
-		writeBox(mp4.BoxTypeTkhd(), &mp4.Tkhd{
-			TrackID:    1,
-			DurationV0: duration,
-			Matrix:     [9]int32{0x00010000, 0, 0, 0, 0x00010000, 0, 0, 0, 0x40000000},
-			Width:      uint32(width) << 16,
-			Height:     uint32(height) << 16,
-		})
-		_, err = w.EndBox()
-		require.NoError(t, err)
-
-		_, err = w.EndBox()
-		require.NoError(t, err)
-	}
-
-	writeFtyp()
-	if tailMoov {
-		writeMdat()
-		writeMoov()
-	} else {
-		writeMoov()
-		writeMdat()
-	}
-	return buf.buf
-}
-
-func encodeEBMLVintSize(size uint64) []byte {
-	switch {
-	case size < 0x7F:
-		return []byte{byte(0x80 | size)}
-	case size < 0x3FFF:
-		return []byte{byte(0x40 | (size >> 8)), byte(size)}
-	default:
-		return []byte{byte(0x20 | (size >> 16)), byte(size >> 8), byte(size)}
-	}
-}
-
+// These small EBML elements all use a one-byte size.
 func encodeEBMLElement(id []byte, payload []byte) []byte {
-	var out bytes.Buffer
-	out.Write(id)
-	out.Write(encodeEBMLVintSize(uint64(len(payload))))
-	out.Write(payload)
-	return out.Bytes()
+	return append(append(id, 0x80|byte(len(payload))), payload...)
 }
 
 func buildTestWebM(timestampScale uint64, duration float64, width, height uint16) []byte {
@@ -179,7 +45,7 @@ func buildTestWebM(timestampScale uint64, duration float64, width, height uint16
 
 func TestProbeVideo(t *testing.T) {
 	t.Run("faststart mp4 with fractional duration and dimensions", func(t *testing.T) {
-		data := buildTestMP4(t, 1000, 5350, 0, 1280, 720, false, 1024)
+		data := testmedia.MP4(1000, 5350, 0, 1280, 720, false, 1024)
 		info, err := ProbeVideo(bytes.NewReader(data))
 		require.NoError(t, err)
 		assert.Equal(t, "mp4", info.Container)
@@ -189,7 +55,7 @@ func TestProbeVideo(t *testing.T) {
 	})
 
 	t.Run("tail moov mp4 seeks past large mdat", func(t *testing.T) {
-		data := buildTestMP4(t, 600, 4500, 0, 1920, 1080, true, 128*1024)
+		data := testmedia.MP4(600, 4500, 0, 1920, 1080, true, 128*1024)
 		info, err := ProbeVideo(bytes.NewReader(data))
 		require.NoError(t, err)
 		assert.Equal(t, "mp4", info.Container)
@@ -199,7 +65,7 @@ func TestProbeVideo(t *testing.T) {
 	})
 
 	t.Run("fragmented mp4 falls back to mehd duration", func(t *testing.T) {
-		data := buildTestMP4(t, 1000, 0, 12450, 832, 480, false, 256)
+		data := testmedia.MP4(1000, 0, 12450, 832, 480, false, 256)
 		info, err := ProbeVideo(bytes.NewReader(data))
 		require.NoError(t, err)
 		assert.InDelta(t, 12.45, info.DurationSeconds, 1e-6)
@@ -218,7 +84,7 @@ func TestProbeVideo(t *testing.T) {
 	})
 
 	t.Run("rejects absurd duration beyond MaxProbeVideoDurationSeconds", func(t *testing.T) {
-		data := buildTestMP4(t, 1, 99999, 0, 1280, 720, false, 64)
+		data := testmedia.MP4(1, 99999, 0, 1280, 720, false, 64)
 		_, err := ProbeVideo(bytes.NewReader(data))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "exceeds maximum allowed")

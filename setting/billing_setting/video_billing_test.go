@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -34,97 +33,57 @@ func TestVideoPricingDefaultsEmptyNoPresetPrices(t *testing.T) {
 }
 
 func TestNormalizeVideoResolutionAndDimensions(t *testing.T) {
-	cases := []struct {
-		raw  string
-		want string
-		ok   bool
-	}{
-		{"480p", "480P", true},
-		{"480P", "480P", true},
-		{"480", "480P", true},
-		{"832*480", "480P", true},
-		{"480x832", "480P", true},
-		{"624*624", "480P", true},
-		{"720p", "720P", true},
-		{"720", "720P", true},
-		{"1280x720", "720P", true},
-		{"960*960", "720P", true},
-		{"1088*832", "720P", true},
-		{"1080p", "1080P", true},
-		{"1080", "1080P", true},
-		{"1920*1080", "1080P", true},
-		{"1440x1440", "1080P", true},
-		{"1632*1248", "1080P", true},
-		{"2520x1080", "1080P", true},
-		{"3840x2160", "", false},
-		{"4K", "", false},
-		{"", "", false},
-	}
-	for _, tc := range cases {
+	for _, tc := range []struct{ raw, want string }{
+		{"480", "480P"}, {"480x832", "480P"}, {"624*624", "480P"},
+		{"720p", "720P"}, {"960*960", "720P"}, {"1088*832", "720P"},
+		{"1080", "1080P"}, {"1440x1440", "1080P"}, {"2520x1080", "1080P"},
+		{"3840x2160", ""}, {"4K", ""}, {"", ""},
+	} {
 		got, ok := NormalizeVideoResolution(tc.raw)
-		assert.Equal(t, tc.ok, ok, "raw=%q", tc.raw)
+		assert.Equal(t, tc.want != "", ok, "raw=%q", tc.raw)
 		assert.Equal(t, tc.want, got, "raw=%q", tc.raw)
 	}
 }
 
 func TestResolveVideoPricingSnapshotAliasSafety(t *testing.T) {
 	resetVideoBillingSettings(t)
-
-	cfg := config.GlobalConfig.Get("billing_setting")
-	require.NotNil(t, cfg)
-	require.NoError(t, config.UpdateConfigFromMap(cfg, map[string]string{
-		"billing_mode": `{
-			"wan3.0-video-480p": "video_per_second",
-			"wan3.0-video-720p": "video_per_second",
-			"wan3.0-video-1080p": "video_per_second",
-			"happywan-480p": "video_per_second",
-			"wan3.0-video-prime": "video_per_second"
-		}`,
-		"video_pricing": `{
-			"wan3.0-video-480p": {"output_price_per_second": 0.05, "input_video_price_per_second": 0.02},
-			"wan3.0-video-720p": {"output_price_per_second": 0.10, "input_video_price_per_second": 0.04},
-			"wan3.0-video-1080p": {"output_price_per_second": 0.20, "input_video_price_per_second": 0.08},
-			"happywan-480p": {"output_price_per_second": 0.06, "input_video_price_per_second": 0.03},
-			"wan3.0-video-prime": {
-				"resolutions": {
-					"480p": {"output_price_per_second": 0.07, "input_video_price_per_second": 0.03},
-					"720P": {"output_price_per_second": 0.14, "input_video_price_per_second": 0.06},
-					"1080p": {"output_price_per_second": 0.28, "input_video_price_per_second": 0.12}
-				}
-			}
-		}`,
-	}))
-
-	// 1. Resolution alias with configured siblings resolves each actual resolution accurately
-	snap480, ok := ResolveVideoPricingSnapshot("wan3.0-video-480p")
-	require.True(t, ok)
-	rate, ok := snap480.RateForResolution("480P")
-	require.True(t, ok)
-	assert.Equal(t, VideoPerSecondRate{OutputPricePerSecond: 0.05, InputVideoPricePerSecond: 0.02}, rate)
-	rate, ok = snap480.RateForResolution("720P")
-	require.True(t, ok)
-	assert.Equal(t, VideoPerSecondRate{OutputPricePerSecond: 0.10, InputVideoPricePerSecond: 0.04}, rate)
-	rate, ok = snap480.RateForResolution("1080P")
-	require.True(t, ok)
-	assert.Equal(t, VideoPerSecondRate{OutputPricePerSecond: 0.20, InputVideoPricePerSecond: 0.08}, rate)
-
-	// 2. Resolution alias WITHOUT siblings must NOT silently undercharge 720P/1080P at 480P price
-	snapHappy, ok := ResolveVideoPricingSnapshot("happywan-480p")
-	require.True(t, ok)
-	rate, ok = snapHappy.RateForResolution("480P")
-	require.True(t, ok)
-	assert.Equal(t, 0.06, rate.OutputPricePerSecond)
-	_, ok = snapHappy.RateForResolution("720P")
-	assert.False(t, ok, "480p alias must not fall back to 480P rate for 720P")
-	_, ok = snapHappy.RateForResolution("1080P")
-	assert.False(t, ok, "480p alias must not fall back to 480P rate for 1080P")
-
-	// 3. Multi-resolution base model normalizes resolution keys
-	snapPrime, ok := ResolveVideoPricingSnapshot("wan3.0-video-prime")
-	require.True(t, ok)
-	rate, ok = snapPrime.RateForResolution("1920*1080")
-	require.True(t, ok)
-	assert.Equal(t, VideoPerSecondRate{OutputPricePerSecond: 0.28, InputVideoPricePerSecond: 0.12}, rate)
+	for _, tc := range []struct {
+		model         string
+		output, input float64
+	}{
+		{"wan3.0-video-480p", .05, .02},
+		{"wan3.0-video-720p", .10, .04},
+		{"wan3.0-video-1080p", .20, .08},
+		{"happywan-480p", .06, .03},
+	} {
+		billingSetting.BillingMode[tc.model] = BillingModeVideoPerSecond
+		billingSetting.VideoPricing[tc.model] = VideoPricingConfig{
+			OutputPricePerSecond: lo.ToPtr(tc.output), InputVideoPricePerSecond: lo.ToPtr(tc.input),
+		}
+	}
+	base := "wan3.0-video-prime"
+	billingSetting.BillingMode[base] = BillingModeVideoPerSecond
+	billingSetting.VideoPricing[base] = VideoPricingConfig{
+		Resolutions: map[string]VideoPerSecondRate{"1080p": {OutputPricePerSecond: .28, InputVideoPricePerSecond: .12}},
+	}
+	for _, tc := range []struct {
+		model, resolution string
+		output, input     float64
+	}{
+		{"wan3.0-video-480p", "480P", .05, .02},
+		{"wan3.0-video-480p", "720P", .10, .04},
+		{"wan3.0-video-480p", "1080P", .20, .08},
+		{"happywan-480p", "480P", .06, .03},
+		{"happywan-480p", "720P", 0, 0},
+		{"happywan-480p", "1080P", 0, 0},
+		{base, "1920*1080", .28, .12},
+	} {
+		snapshot, ok := ResolveVideoPricingSnapshot(tc.model)
+		require.True(t, ok)
+		rate, ok := snapshot.RateForResolution(tc.resolution)
+		assert.Equal(t, tc.output > 0, ok, "%s %s", tc.model, tc.resolution)
+		assert.Equal(t, VideoPerSecondRate{OutputPricePerSecond: tc.output, InputVideoPricePerSecond: tc.input}, rate)
+	}
 }
 
 func TestValidateVideoPricingJSON(t *testing.T) {

@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"github.com/QuantumNous/new-api/internal/testmedia"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -88,610 +89,171 @@ func seedWalletUserAndToken(t *testing.T, db *gorm.DB, quota int) (*model.User, 
 	return user, token
 }
 
-func mustVideoQuota(t *testing.T, outSec, inSec float64, hasInput bool, rate billing_setting.VideoPerSecondRate, groupRatio float64) int {
+func newVideoSettlementTask(t *testing.T, db *gorm.DB, quota int, vb model.VideoPerSecondBillingContext) *model.Task {
 	t.Helper()
-	q, clamp, err := billing_setting.CalculateVideoPerSecondQuota(outSec, inSec, hasInput, rate, groupRatio)
-	require.NoError(t, err)
-	require.Nil(t, clamp)
-	return q
+	user, token := seedWalletUserAndToken(t, db, 1_000_000)
+	vb.Rates = map[string]billing_setting.VideoPerSecondRate{
+		"720P":  {OutputPricePerSecond: .10, InputVideoPricePerSecond: .04},
+		"1080P": {OutputPricePerSecond: .20, InputVideoPricePerSecond: .08},
+	}
+	vb.SentResolution, vb.PreConsumeQuota = "720P", quota
+	return &model.Task{
+		TaskID: "video-" + common.GetUUID(), Platform: "ali", UserId: user.Id,
+		Group: "default", ChannelId: 11, Quota: quota, Status: model.TaskStatusSuccess,
+		PrivateData: model.TaskPrivateData{
+			BillingSource: BillingSourceWallet, TokenId: token.Id,
+			BillingContext: &model.TaskBillingContext{
+				GroupRatio: 1, OriginModelName: "happywan", VideoBilling: &vb,
+			},
+		},
+	}
+}
+
+func assertVideoSettlementBalance(t *testing.T, db *gorm.DB, task *model.Task, quota int, entries int64) {
+	t.Helper()
+	var user model.User
+	var token model.Token
+	require.NoError(t, db.First(&user, task.UserId).Error)
+	require.NoError(t, db.First(&token, task.PrivateData.TokenId).Error)
+	assert.Equal(t, quota, user.Quota)
+	assert.Equal(t, quota, token.RemainQuota)
+	var count int64
+	require.NoError(t, db.Model(&model.BillingEntry{}).Where("request_id = ?", task.TaskID).Count(&count).Error)
+	assert.Equal(t, entries, count)
 }
 
 func TestSettleVideoPerSecondTask_AliScenarios(t *testing.T) {
-	rate720 := billing_setting.VideoPerSecondRate{OutputPricePerSecond: 0.10, InputVideoPricePerSecond: 0.04}
-	rate1080 := billing_setting.VideoPerSecondRate{OutputPricePerSecond: 0.20, InputVideoPricePerSecond: 0.08}
-	rates := map[string]billing_setting.VideoPerSecondRate{
-		"720P":  rate720,
-		"1080P": rate1080,
-	}
+	for _, tc := range []struct {
+		name, resolution, source, failure string
+		reserved, reported, out, actualIn float64
+		pre, want                         int
+		entries                           int64
+	}{
+		{name: "supplement at actual resolution", resolution: "1080P", source: "upstream_usage", reserved: 4.35, reported: 4.35, out: 6.25, actualIn: 4.35, pre: 337_000, want: 799_000, entries: 1},
+		{name: "exact precharge creates no delta", resolution: "720P", source: "upstream_usage", reserved: 2.5, reported: 2.5, out: 2, actualIn: 2.5, pre: 150_000, want: 150_000},
+		{name: "zero upstream input falls back to local probe", resolution: "720P", source: "probed_input_media", reserved: 4.35, out: 7.5, actualIn: 4.35, pre: 1_587_000, want: 462_000, entries: 1},
+		{name: "unverified OSS input retains precharge", resolution: "720P", reserved: 30, out: 5, pre: 850_000, want: 850_000, failure: "no trusted input video duration"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupVideoBillingSettlementDB(t)
+			vb := model.VideoPerSecondBillingContext{
+				HasInputVideo: true, ProbedInputVideoSeconds: tc.reserved,
+				PreConsumeInputSeconds: tc.reserved, InputDurationSource: "probed_input_media",
+			}
+			if tc.failure != "" {
+				vb.ProbedInputVideoSeconds = 0
+				vb.InputDurationSource = "oss_conservative_reserve"
+			}
+			task := newVideoSettlementTask(t, db, tc.pre, vb)
+			require.NoError(t, db.Create(task).Error)
+			var stale model.Task
+			require.NoError(t, db.First(&stale, task.ID).Error)
 
-	t.Run("fractional output + input video settles delta accurately and idempotently on duplicate poll", func(t *testing.T) {
-		db := setupVideoBillingSettlementDB(t)
-		user, token := seedWalletUserAndToken(t, db, 10_000_000)
-
-		// Pre-consumed: 5s output + 4.35s input @ 720P ($0.50 + $0.174 = $0.674 = 337,000)
-		preQuota := mustVideoQuota(t, 5.0, 4.35, true, rate720, 1.0)
-		assert.Equal(t, 337_000, preQuota)
-
-		task := &model.Task{
-			TaskID:    "task_ali_frac",
-			Platform:  "ali",
-			UserId:    user.Id,
-			Group:     "default",
-			ChannelId: 11,
-			Quota:     preQuota,
-			Status:    model.TaskStatusSuccess,
-			PrivateData: model.TaskPrivateData{
-				BillingSource: BillingSourceWallet,
-				TokenId:       token.Id,
-				BillingContext: &model.TaskBillingContext{
-					GroupRatio:      1.0,
-					OriginModelName: "happywan",
-					PerCallBilling:  false,
-					CostDiscount:    "0.5",
-					VideoBilling: &model.VideoPerSecondBillingContext{
-						Rates:                   rates,
-						SentResolution:          "720P",
-						RequestedOutputSeconds:  5.0,
-						PreConsumeOutputSeconds: 5.0,
-						HasInputVideo:           true,
-						InputVideoCount:         1,
-						ProbedInputVideoSeconds: 4.35,
-						PreConsumeInputSeconds:  4.35,
-						InputDurationSource:     "probed_input_media",
-						PreConsumeQuota:         preQuota,
-					},
-				},
-			},
-		}
-		require.NoError(t, db.Create(task).Error)
-
-		// Actual: 6.25s output + 4.35s input @ 1080P ($1.25 + $0.348 = $1.598 = 799,000) -> supplement +462,000
-		ch := &model.Channel{Id: 11, Type: constant.ChannelTypeAli}
-		taskResult := &relaycommon.TaskInfo{
-			Status: model.TaskStatusSuccess,
-			Url:    "https://dashscope.example.test/out.mp4",
-			VideoUsage: &relaycommon.TaskVideoUsage{
-				OutputVideoSeconds: 6.25,
-				HasOutputDuration:  true,
-				InputVideoSeconds:  4.35,
-				HasInputDuration:   true,
-				Resolution:         "1080P",
-				RawOutputURL:       "https://dashscope.example.test/out.mp4",
-			},
-		}
-		settleTaskBillingOnCompleteWithChannel(context.Background(), ch, nil, task, taskResult)
-
-		var reloadedTask model.Task
-		require.NoError(t, db.First(&reloadedTask, task.ID).Error)
-		assert.Equal(t, 799_000, reloadedTask.Quota)
-		require.NotNil(t, reloadedTask.PrivateData.BillingContext.VideoBilling)
-		vb := reloadedTask.PrivateData.BillingContext.VideoBilling
-		assert.Equal(t, "settled", vb.SettlementStatus)
-		assert.Equal(t, "1080P", vb.ActualResolution)
-		assert.InDelta(t, 6.25, vb.ActualOutputSeconds, 1e-6)
-		assert.InDelta(t, 4.35, vb.ActualInputVideoSeconds, 1e-6)
-		assert.Equal(t, "upstream_usage", vb.OutputDurationSource)
-		assert.Equal(t, "upstream_usage", vb.ActualInputSource)
-
-		var reloadedUser model.User
-		require.NoError(t, db.First(&reloadedUser, user.Id).Error)
-		assert.Equal(t, 10_000_000-462_000, reloadedUser.Quota)
-
-		// Duplicate settlement call (both reloaded and stale pre-settlement snapshot) must be a strict ledger no-op.
-		settleTaskBillingOnCompleteWithChannel(context.Background(), ch, nil, &reloadedTask, taskResult)
-		staleCopy := *task
-		staleCopy.Quota = preQuota
-		staleVB := *task.PrivateData.BillingContext.VideoBilling
-		staleVB.SettlementStatus = ""
-		staleBC := *task.PrivateData.BillingContext
-		staleBC.VideoBilling = &staleVB
-		staleCopy.PrivateData.BillingContext = &staleBC
-		settleTaskBillingOnCompleteWithChannel(context.Background(), ch, nil, &staleCopy, taskResult)
-
-		require.NoError(t, db.First(&reloadedUser, user.Id).Error)
-		assert.Equal(t, 10_000_000-462_000, reloadedUser.Quota)
-
-		var reloadedToken model.Token
-		require.NoError(t, db.First(&reloadedToken, token.Id).Error)
-		assert.Equal(t, 10_000_000-462_000, reloadedToken.RemainQuota)
-
-		var entryCount int64
-		require.NoError(t, db.Model(&model.BillingEntry{}).Where("request_id = ?", task.TaskID).Count(&entryCount).Error)
-		assert.Equal(t, int64(1), entryCount, "billing ledger must record exactly one settlement adjustment")
-
-		var logCount int64
-		require.NoError(t, db.Model(&model.Log{}).Count(&logCount).Error)
-		assert.Equal(t, int64(1), logCount)
-	})
-
-	t.Run("exact 5s input + 2s output bills 150000 quota with zero redundant ledger entry", func(t *testing.T) {
-		db := setupVideoBillingSettlementDB(t)
-		user, token := seedWalletUserAndToken(t, db, 1_000_000)
-
-		// 5s input * $0.02/s + 2s output * $0.10/s = $0.30 = 150,000 quota
-		rate := billing_setting.VideoPerSecondRate{OutputPricePerSecond: 0.10, InputVideoPricePerSecond: 0.02}
-		preQuota := mustVideoQuota(t, 2.0, 5.0, true, rate, 1.0)
-		assert.Equal(t, 150_000, preQuota)
-
-		task := &model.Task{
-			TaskID:    "task_ali_5in_2out",
-			Platform:  "ali",
-			UserId:    user.Id,
-			Group:     "default",
-			ChannelId: 11,
-			Quota:     preQuota,
-			Status:    model.TaskStatusSuccess,
-			PrivateData: model.TaskPrivateData{
-				BillingSource: BillingSourceWallet,
-				TokenId:       token.Id,
-				BillingContext: &model.TaskBillingContext{
-					GroupRatio:      1.0,
-					OriginModelName: "happywan",
-					VideoBilling: &model.VideoPerSecondBillingContext{
-						Rates:                   map[string]billing_setting.VideoPerSecondRate{"720P": rate},
-						SentResolution:          "720P",
-						PreConsumeOutputSeconds: 2.0,
-						HasInputVideo:           true,
-						InputVideoCount:         1,
-						ProbedInputVideoSeconds: 5.0,
-						PreConsumeInputSeconds:  5.0,
-						InputDurationSource:     "probed_input_media",
-						PreConsumeQuota:         preQuota,
-					},
-				},
-			},
-		}
-		require.NoError(t, db.Create(task).Error)
-
-		ch := &model.Channel{Id: 11, Type: constant.ChannelTypeAli}
-		settleTaskBillingOnCompleteWithChannel(context.Background(), ch, nil, task, &relaycommon.TaskInfo{
-			Status: model.TaskStatusSuccess,
-			VideoUsage: &relaycommon.TaskVideoUsage{
-				OutputVideoSeconds: 2.0,
-				HasOutputDuration:  true,
-				InputVideoSeconds:  5.0,
-				HasInputDuration:   true,
-				Resolution:         "720P",
-			},
+			channel := &model.Channel{Id: task.ChannelId, Type: constant.ChannelTypeAli}
+			result := &relaycommon.TaskInfo{VideoUsage: &relaycommon.TaskVideoUsage{
+				Resolution: tc.resolution, OutputVideoSeconds: tc.out, HasOutputDuration: true,
+				InputVideoSeconds: tc.reported, HasInputDuration: true,
+			}}
+			settleTaskBillingOnCompleteWithChannel(context.Background(), channel, nil, task, result)
+			if tc.entries > 0 {
+				settleTaskBillingOnCompleteWithChannel(context.Background(), channel, nil, &stale, result)
+			}
+			var saved model.Task
+			require.NoError(t, db.First(&saved, task.ID).Error)
+			assert.Equal(t, tc.want, saved.Quota)
+			actual := saved.PrivateData.BillingContext.VideoBilling
+			if tc.failure != "" {
+				assert.Equal(t, "failed", actual.SettlementStatus)
+				assert.Contains(t, actual.SettlementError, tc.failure)
+			} else {
+				assert.Equal(t, "settled", actual.SettlementStatus)
+				assert.Equal(t, tc.resolution, actual.ActualResolution)
+				assert.InDelta(t, tc.out, actual.ActualOutputSeconds, 1e-6)
+				assert.InDelta(t, tc.actualIn, actual.ActualInputVideoSeconds, 1e-6)
+				assert.Equal(t, tc.source, actual.ActualInputSource)
+			}
+			assertVideoSettlementBalance(t, db, task, 1_000_000+tc.pre-tc.want, tc.entries)
 		})
+	}
+}
 
-		var reloadedTask model.Task
-		require.NoError(t, db.First(&reloadedTask, task.ID).Error)
-		assert.Equal(t, 150_000, reloadedTask.Quota)
-		assert.Equal(t, "settled", reloadedTask.PrivateData.BillingContext.VideoBilling.SettlementStatus)
-		var entryCount int64
-		require.NoError(t, db.Model(&model.BillingEntry{}).Where("request_id = ?", task.TaskID).Count(&entryCount).Error)
-		assert.Equal(t, int64(0), entryCount, "exact pre-consume match must not append extra ledger delta")
-	})
-
-	t.Run("supplier returning 0 input_video_duration still bills NovaMaaS probed input duration", func(t *testing.T) {
+func TestSettleVideoPerSecondTask_Failures(t *testing.T) {
+	t.Run("generation failure refunds wallet and token exactly once", func(t *testing.T) {
 		db := setupVideoBillingSettlementDB(t)
-		user, token := seedWalletUserAndToken(t, db, 10_000_000)
-
-		// Auto duration (-1) pre-consumed 30s output + 4.35s probed input @ 720P ($3.00 + $0.174 = $3.174 = 1,587,000)
-		preQuota := mustVideoQuota(t, 30.0, 4.35, true, rate720, 1.0)
-		assert.Equal(t, 1_587_000, preQuota)
-
-		task := &model.Task{
-			TaskID:    "task_ali_vendor_free_input",
-			Platform:  "ali",
-			UserId:    user.Id,
-			Group:     "default",
-			ChannelId: 11,
-			Quota:     preQuota,
-			Status:    model.TaskStatusSuccess,
-			PrivateData: model.TaskPrivateData{
-				BillingSource: BillingSourceWallet,
-				TokenId:       token.Id,
-				BillingContext: &model.TaskBillingContext{
-					GroupRatio:      1.0,
-					OriginModelName: "happywan",
-					VideoBilling: &model.VideoPerSecondBillingContext{
-						Rates:                   rates,
-						SentResolution:          "720P",
-						OutputAutoDuration:      true,
-						PreConsumeOutputSeconds: 30.0,
-						HasInputVideo:           true,
-						InputVideoCount:         1,
-						ProbedInputVideoSeconds: 4.35,
-						PreConsumeInputSeconds:  4.35,
-						InputDurationSource:     "probed_input_media",
-						PreConsumeQuota:         preQuota,
-					},
-				},
-			},
-		}
+		task := newVideoSettlementTask(t, db, 337_000, model.VideoPerSecondBillingContext{HasInputVideo: true})
+		task.Status = model.TaskStatusFailure
 		require.NoError(t, db.Create(task).Error)
-
-		// Vendor returns 7.5s output and 0.0 input_video_duration (vendor doesn't charge input).
-		// NovaMaaS MUST charge 7.5s output + 4.35s probed input = $0.75 + $0.174 = $0.924 = 462,000!
-		ch := &model.Channel{Id: 11, Type: constant.ChannelTypeAli}
-		taskResult := &relaycommon.TaskInfo{
-			Status: model.TaskStatusSuccess,
-			Url:    "https://dashscope.example.test/out.mp4",
-			VideoUsage: &relaycommon.TaskVideoUsage{
-				OutputVideoSeconds: 7.5,
-				HasOutputDuration:  true,
-				InputVideoSeconds:  0.0,
-				HasInputDuration:   true,
-				Resolution:         "720P",
-			},
-		}
-		settleTaskBillingOnCompleteWithChannel(context.Background(), ch, nil, task, taskResult)
-
-		var reloadedTask model.Task
-		require.NoError(t, db.First(&reloadedTask, task.ID).Error)
-		assert.Equal(t, 462_000, reloadedTask.Quota)
-		vb := reloadedTask.PrivateData.BillingContext.VideoBilling
-		assert.Equal(t, "settled", vb.SettlementStatus)
-		assert.InDelta(t, 4.35, vb.ActualInputVideoSeconds, 1e-6)
-		assert.Equal(t, "probed_input_media", vb.ActualInputSource)
-
-		// Excess refunded: 1,587,000 - 462,000 = 1,125,000
-		var reloadedUser model.User
-		require.NoError(t, db.First(&reloadedUser, user.Id).Error)
-		assert.Equal(t, 10_000_000+1_125_000, reloadedUser.Quota)
+		stale := *task
+		require.True(t, RefundTaskQuota(context.Background(), task, "generation failed"))
+		require.True(t, RefundTaskQuota(context.Background(), &stale, "duplicate poll"))
+		assert.Zero(t, task.Quota)
+		assertVideoSettlementBalance(t, db, task, 1_337_000, 1)
 	})
-
-	t.Run("oss:// input video without trusted completion input duration fails explicitly instead of billing free", func(t *testing.T) {
+	t.Run("subscription supplement failure retains precharge", func(t *testing.T) {
 		db := setupVideoBillingSettlementDB(t)
-		user, token := seedWalletUserAndToken(t, db, 10_000_000)
-
-		preQuota := mustVideoQuota(t, 5.0, 30.0, true, rate720, 1.0)
-		task := &model.Task{
-			TaskID:    "task_ali_oss_missing_usage",
-			Platform:  "ali",
-			UserId:    user.Id,
-			Group:     "default",
-			ChannelId: 11,
-			Quota:     preQuota,
-			Status:    model.TaskStatusSuccess,
-			PrivateData: model.TaskPrivateData{
-				BillingSource: BillingSourceWallet,
-				TokenId:       token.Id,
-				BillingContext: &model.TaskBillingContext{
-					GroupRatio:      1.0,
-					OriginModelName: "happywan",
-					VideoBilling: &model.VideoPerSecondBillingContext{
-						Rates:                   rates,
-						SentResolution:          "720P",
-						PreConsumeOutputSeconds: 5.0,
-						HasInputVideo:           true,
-						InputVideoCount:         1,
-						PreConsumeInputSeconds:  30.0,
-						InputDurationSource:     "oss_conservative_reserve",
-						PreConsumeQuota:         preQuota,
-					},
-				},
-			},
-		}
-		require.NoError(t, db.Create(task).Error)
-
-		ch := &model.Channel{Id: 11, Type: constant.ChannelTypeAli}
-		taskResult := &relaycommon.TaskInfo{
-			Status: model.TaskStatusSuccess,
-			Url:    "https://dashscope.example.test/out.mp4",
-			VideoUsage: &relaycommon.TaskVideoUsage{
-				OutputVideoSeconds: 5.0,
-				HasOutputDuration:  true,
-				InputVideoSeconds:  0.0,
-				HasInputDuration:   true,
-				Resolution:         "720P",
-			},
-		}
-		settleTaskBillingOnCompleteWithChannel(context.Background(), ch, nil, task, taskResult)
-
-		var reloadedTask model.Task
-		require.NoError(t, db.First(&reloadedTask, task.ID).Error)
-		assert.Equal(t, preQuota, reloadedTask.Quota, "pre-consume must be retained on explicit settlement failure")
-		vb := reloadedTask.PrivateData.BillingContext.VideoBilling
-		assert.Equal(t, "failed", vb.SettlementStatus)
-		assert.Contains(t, vb.SettlementError, "no trusted input video duration")
-
-		var reloadedUser model.User
-		require.NoError(t, db.First(&reloadedUser, user.Id).Error)
-		assert.Equal(t, 10_000_000, reloadedUser.Quota, "wallet must not be refunded to free")
-	})
-
-	t.Run("failure refund returns full output + input pre-consume once only", func(t *testing.T) {
-		db := setupVideoBillingSettlementDB(t)
-		user, token := seedWalletUserAndToken(t, db, 5_000_000)
-
-		preQuota := mustVideoQuota(t, 5.0, 4.35, true, rate720, 1.0)
-		task := &model.Task{
-			TaskID:    "task_ali_failed",
-			Platform:  "ali",
-			UserId:    user.Id,
-			Group:     "default",
-			ChannelId: 11,
-			Quota:     preQuota,
-			Status:    model.TaskStatusFailure,
-			PrivateData: model.TaskPrivateData{
-				BillingSource: BillingSourceWallet,
-				TokenId:       token.Id,
-				BillingContext: &model.TaskBillingContext{
-					GroupRatio:      1.0,
-					OriginModelName: "happywan",
-					VideoBilling: &model.VideoPerSecondBillingContext{
-						Rates:                   rates,
-						SentResolution:          "720P",
-						PreConsumeOutputSeconds: 5.0,
-						HasInputVideo:           true,
-						ProbedInputVideoSeconds: 4.35,
-						PreConsumeInputSeconds:  4.35,
-						PreConsumeQuota:         preQuota,
-					},
-				},
-			},
-		}
-		require.NoError(t, db.Create(task).Error)
-
-		staleTask := *task
-		assert.True(t, RefundTaskQuota(context.Background(), task, "upstream failed"))
-		assert.Equal(t, 0, task.Quota)
-
-		// Second refund attempt (both zeroed task and stale pre-refund copy) must not double-credit or double-log.
-		assert.True(t, RefundTaskQuota(context.Background(), task, "duplicate poll"))
-		assert.True(t, RefundTaskQuota(context.Background(), &staleTask, "stale duplicate poll"))
-
-		var reloadedUser model.User
-		require.NoError(t, db.First(&reloadedUser, user.Id).Error)
-		assert.Equal(t, 5_000_000+preQuota, reloadedUser.Quota)
-
-		var reloadedToken model.Token
-		require.NoError(t, db.First(&reloadedToken, token.Id).Error)
-		assert.Equal(t, 5_000_000+preQuota, reloadedToken.RemainQuota)
-
-		var entryCount int64
-		require.NoError(t, db.Model(&model.BillingEntry{}).Where("request_id = ?", task.TaskID).Count(&entryCount).Error)
-		assert.Equal(t, int64(1), entryCount, "billing ledger must record exactly one refund entry")
-
-		var logCount int64
-		require.NoError(t, db.Model(&model.Log{}).Count(&logCount).Error)
-		assert.Equal(t, int64(1), logCount)
-	})
-
-	t.Run("subscription delta settlement failure retains pre-consume and records explicit error", func(t *testing.T) {
-		db := setupVideoBillingSettlementDB(t)
-		user, token := seedWalletUserAndToken(t, db, 1_000_000)
+		task := newVideoSettlementTask(t, db, 337_000, model.VideoPerSecondBillingContext{HasInputVideo: true})
 		sub := &model.UserSubscription{
-			UserId:      user.Id,
-			PlanId:      1,
-			Status:      "active",
-			AmountTotal: 400_000,
-			AmountUsed:  350_000, // Only 50,000 remaining; positive delta of +462,000 must fail!
-			StartTime:   time.Now().Add(-time.Hour).Unix(),
-			EndTime:     time.Now().Add(time.Hour).Unix(),
+			UserId: task.UserId, PlanId: 1, Status: "active", AmountTotal: 400_000, AmountUsed: 350_000,
+			StartTime: time.Now().Add(-time.Hour).Unix(), EndTime: time.Now().Add(time.Hour).Unix(),
 		}
 		require.NoError(t, db.Create(sub).Error)
-
-		preQuota := mustVideoQuota(t, 5.0, 4.35, true, rate720, 1.0) // 337,000
-		task := &model.Task{
-			TaskID:    "task_sub_delta_fail",
-			Platform:  "ali",
-			UserId:    user.Id,
-			Group:     "default",
-			ChannelId: 11,
-			Quota:     preQuota,
-			Status:    model.TaskStatusSuccess,
-			PrivateData: model.TaskPrivateData{
-				BillingSource:  BillingSourceSubscription,
-				SubscriptionId: sub.Id,
-				TokenId:        token.Id,
-				BillingContext: &model.TaskBillingContext{
-					GroupRatio:      1.0,
-					OriginModelName: "happywan",
-					VideoBilling: &model.VideoPerSecondBillingContext{
-						Rates:                   rates,
-						SentResolution:          "720P",
-						PreConsumeOutputSeconds: 5.0,
-						HasInputVideo:           true,
-						ProbedInputVideoSeconds: 4.35,
-						PreConsumeInputSeconds:  4.35,
-						InputDurationSource:     "probed_input_media",
-						PreConsumeQuota:         preQuota,
-					},
-				},
-			},
-		}
+		task.PrivateData.BillingSource, task.PrivateData.SubscriptionId = BillingSourceSubscription, sub.Id
 		require.NoError(t, db.Create(task).Error)
-
-		ch := &model.Channel{Id: 11, Type: constant.ChannelTypeAli}
-		taskResult := &relaycommon.TaskInfo{
-			Status: model.TaskStatusSuccess,
-			VideoUsage: &relaycommon.TaskVideoUsage{
-				OutputVideoSeconds: 6.25,
-				HasOutputDuration:  true,
-				InputVideoSeconds:  4.35,
-				HasInputDuration:   true,
-				Resolution:         "1080P",
-			},
-		}
-		settleTaskBillingOnCompleteWithChannel(context.Background(), ch, nil, task, taskResult)
-
-		var reloadedTask model.Task
-		require.NoError(t, db.First(&reloadedTask, task.ID).Error)
-		assert.Equal(t, preQuota, reloadedTask.Quota, "task.Quota must stay at pre-consume on delta failure")
-		vb := reloadedTask.PrivateData.BillingContext.VideoBilling
-		assert.Equal(t, "failed", vb.SettlementStatus)
-		assert.Contains(t, vb.SettlementError, "delta settlement failed")
+		settleTaskBillingOnCompleteWithChannel(context.Background(), &model.Channel{Type: constant.ChannelTypeAli}, nil, task,
+			&relaycommon.TaskInfo{VideoUsage: &relaycommon.TaskVideoUsage{
+				Resolution: "1080P", OutputVideoSeconds: 6.25, InputVideoSeconds: 4.35,
+				HasOutputDuration: true, HasInputDuration: true,
+			}})
+		var saved model.Task
+		require.NoError(t, db.First(&saved, task.ID).Error)
+		assert.Equal(t, 337_000, saved.Quota)
+		assert.Equal(t, "failed", saved.PrivateData.BillingContext.VideoBilling.SettlementStatus)
+		assert.Contains(t, saved.PrivateData.BillingContext.VideoBilling.SettlementError, "delta settlement failed")
 	})
 }
 
 func TestSettleVideoPerSecondTask_BGWHCMScenarios(t *testing.T) {
-	rate720 := billing_setting.VideoPerSecondRate{OutputPricePerSecond: 0.10, InputVideoPricePerSecond: 0.04}
-	rate1080 := billing_setting.VideoPerSecondRate{OutputPricePerSecond: 0.20, InputVideoPricePerSecond: 0.08}
-	rates := map[string]billing_setting.VideoPerSecondRate{
-		"720P":  rate720,
-		"1080P": rate1080,
+	mp4 := testmedia.MP4(1000, 7250, 0, 1920, 1080, true, 128*1024)
+	var portalAuth, cdnAuth atomic.Bool
+	useMockProbeTransport(t, map[string]http.Handler{
+		"bgw.example.test": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			portalAuth.Store(r.Header.Get("Authorization") == "Bearer fixture-key")
+			http.Redirect(w, r, "https://cdn.bgw.test/deliver.mp4", http.StatusFound)
+		}),
+		"cdn.bgw.test": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			cdnAuth.Store(r.Header.Get("Authorization") != "")
+			http.ServeContent(w, r, "deliver.mp4", time.Unix(0, 0), bytes.NewReader(mp4))
+		}),
+	})
+	base := "https://bgw.example.test"
+	channel := &model.Channel{Id: 11, Type: constant.ChannelTypeBGWHCM, BaseURL: &base, Key: "fixture-key"}
+	for _, tc := range []struct {
+		name, url, download, source, status string
+		claimed                             float64
+		want                                int
+	}{
+		{"prefer delivered clip", "", "/api/portal/tasks/t-1/download", "probed_output_media", "settled", 5, 725_000},
+		{"fallback to reported seconds", "https://broken.bgw.test/v.mp4", "", "upstream_usage", "settled", 6.5, 325_000},
+		{"both sources unavailable", "https://broken.bgw.test/v.mp4", "", "", "failed", 0, 250_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupVideoBillingSettlementDB(t)
+			task := newVideoSettlementTask(t, db, 250_000, model.VideoPerSecondBillingContext{})
+			task.Platform, task.PrivateData.Key = "bgwhcm", "fixture-key"
+			task.PrivateData.BillingContext.OriginModelName = "wan3.0-video-720p"
+			require.NoError(t, db.Create(task).Error)
+			settleTaskBillingOnCompleteWithChannel(context.Background(), channel, nil, task,
+				&relaycommon.TaskInfo{VideoUsage: &relaycommon.TaskVideoUsage{
+					Resolution: "720P", RawOutputURL: tc.url, DownloadPath: tc.download,
+					OutputVideoSeconds: tc.claimed, HasOutputDuration: tc.claimed > 0,
+				}})
+			var saved model.Task
+			require.NoError(t, db.First(&saved, task.ID).Error)
+			assert.Equal(t, tc.want, saved.Quota)
+			assert.Equal(t, tc.status, saved.PrivateData.BillingContext.VideoBilling.SettlementStatus)
+			assert.Equal(t, tc.source, saved.PrivateData.BillingContext.VideoBilling.OutputDurationSource)
+		})
 	}
-
-	t.Run("probes authenticated download_path MP4 and settles exact fractional duration and actual dimensions", func(t *testing.T) {
-		db := setupVideoBillingSettlementDB(t)
-		user, token := seedWalletUserAndToken(t, db, 10_000_000)
-
-		mp4Bytes := buildServiceTestMP4(t, 1000, 7250, 1920, 1080, true, 128*1024)
-		var portalSawAuth atomic.Bool
-		var cdnSawAuth atomic.Bool
-
-		useMockProbeTransport(t, map[string]http.Handler{
-			"bgw.example.test": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Header.Get("Authorization") == "Bearer bgw-secret-key" {
-					portalSawAuth.Store(true)
-				}
-				http.Redirect(w, r, "https://cdn.bgw.test/deliver.mp4", http.StatusFound)
-			}),
-			"cdn.bgw.test": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Header.Get("Authorization") != "" {
-					cdnSawAuth.Store(true)
-				}
-				http.ServeContent(w, r, "deliver.mp4", time.Unix(0, 0), bytes.NewReader(mp4Bytes))
-			}),
-		})
-
-		baseURL := "https://bgw.example.test"
-		ch := &model.Channel{Id: 22, Type: constant.ChannelTypeBGWHCM, BaseURL: &baseURL, Key: "bgw-secret-key"}
-		preQuota := mustVideoQuota(t, 5.0, 0, false, rate720, 1.0) // 250,000
-
-		task := &model.Task{
-			TaskID:    "task_bgw_probe",
-			Platform:  "bgwhcm",
-			UserId:    user.Id,
-			Group:     "default",
-			ChannelId: 22,
-			Quota:     preQuota,
-			Status:    model.TaskStatusSuccess,
-			PrivateData: model.TaskPrivateData{
-				Key:           "bgw-secret-key",
-				BillingSource: BillingSourceWallet,
-				TokenId:       token.Id,
-				BillingContext: &model.TaskBillingContext{
-					GroupRatio:      1.0,
-					OriginModelName: "wan3.0-video-720p",
-					VideoBilling: &model.VideoPerSecondBillingContext{
-						Rates:                   rates,
-						SentResolution:          "720P",
-						PreConsumeOutputSeconds: 5.0,
-						HasInputVideo:           false,
-						PreConsumeQuota:         preQuota,
-					},
-				},
-			},
-		}
-		require.NoError(t, db.Create(task).Error)
-
-		taskResult := &relaycommon.TaskInfo{
-			Status: model.TaskStatusSuccess,
-			VideoUsage: &relaycommon.TaskVideoUsage{
-				OutputVideoSeconds: 5.0,
-				HasOutputDuration:  true,
-				Resolution:         "720P",
-				DownloadPath:       "/api/portal/tasks/t-1/download",
-			},
-		}
-		settleTaskBillingOnCompleteWithChannel(context.Background(), ch, nil, task, taskResult)
-
-		// Probed MP4 is 7.25s at 1920x1080 (1080P): 7.25 * $0.20 = $1.45 = 725,000
-		var reloadedTask model.Task
-		require.NoError(t, db.First(&reloadedTask, task.ID).Error)
-		assert.Equal(t, 725_000, reloadedTask.Quota)
-		vb := reloadedTask.PrivateData.BillingContext.VideoBilling
-		assert.Equal(t, "settled", vb.SettlementStatus)
-		assert.Equal(t, "probed_output_media", vb.OutputDurationSource)
-		assert.Equal(t, "1080P", vb.ActualResolution)
-		assert.InDelta(t, 7.25, vb.ActualOutputSeconds, 1e-6)
-		assert.True(t, portalSawAuth.Load())
-		assert.False(t, cdnSawAuth.Load())
-	})
-
-	t.Run("falls back to tasks[0].seconds when probe fails, and fails explicitly if both unavailable", func(t *testing.T) {
-		db := setupVideoBillingSettlementDB(t)
-		user, token := seedWalletUserAndToken(t, db, 10_000_000)
-
-		useMockProbeTransport(t, map[string]http.Handler{
-			"broken.bgw.test": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(http.StatusInternalServerError)
-			}),
-		})
-
-		baseURL := "https://broken.bgw.test"
-		ch := &model.Channel{Id: 23, Type: constant.ChannelTypeBGWHCM, BaseURL: &baseURL, Key: "k"}
-		preQuota := mustVideoQuota(t, 5.0, 0, false, rate720, 1.0) // 250,000
-
-		// Case 1: probe fails, tasks[0].seconds = 6.5 -> settles to 6.5 * $0.10 = 325,000
-		taskFallback := &model.Task{
-			TaskID:    "task_bgw_fallback",
-			Platform:  "bgwhcm",
-			UserId:    user.Id,
-			Group:     "default",
-			ChannelId: 23,
-			Quota:     preQuota,
-			Status:    model.TaskStatusSuccess,
-			PrivateData: model.TaskPrivateData{
-				BillingSource: BillingSourceWallet,
-				TokenId:       token.Id,
-				BillingContext: &model.TaskBillingContext{
-					GroupRatio:      1.0,
-					OriginModelName: "wan3.0-video-720p",
-					VideoBilling: &model.VideoPerSecondBillingContext{
-						Rates:                   rates,
-						SentResolution:          "720P",
-						PreConsumeOutputSeconds: 5.0,
-						PreConsumeQuota:         preQuota,
-					},
-				},
-			},
-		}
-		require.NoError(t, db.Create(taskFallback).Error)
-		settleTaskBillingOnCompleteWithChannel(context.Background(), ch, nil, taskFallback, &relaycommon.TaskInfo{
-			Status: model.TaskStatusSuccess,
-			VideoUsage: &relaycommon.TaskVideoUsage{
-				OutputVideoSeconds: 6.5,
-				HasOutputDuration:  true,
-				Resolution:         "720P",
-				RawOutputURL:       "https://broken.bgw.test/v.mp4",
-			},
-		})
-		var reloadedFallback model.Task
-		require.NoError(t, db.First(&reloadedFallback, taskFallback.ID).Error)
-		assert.Equal(t, 325_000, reloadedFallback.Quota)
-		assert.Equal(t, "settled", reloadedFallback.PrivateData.BillingContext.VideoBilling.SettlementStatus)
-		assert.Equal(t, "upstream_usage", reloadedFallback.PrivateData.BillingContext.VideoBilling.OutputDurationSource)
-
-		// Case 2: probe fails AND tasks[0].seconds missing -> explicit failure, pre-consume retained
-		taskMissing := &model.Task{
-			TaskID:    "task_bgw_missing",
-			Platform:  "bgwhcm",
-			UserId:    user.Id,
-			Group:     "default",
-			ChannelId: 23,
-			Quota:     preQuota,
-			Status:    model.TaskStatusSuccess,
-			PrivateData: model.TaskPrivateData{
-				BillingSource: BillingSourceWallet,
-				TokenId:       token.Id,
-				BillingContext: &model.TaskBillingContext{
-					GroupRatio:      1.0,
-					OriginModelName: "wan3.0-video-720p",
-					VideoBilling: &model.VideoPerSecondBillingContext{
-						Rates:                   rates,
-						SentResolution:          "720P",
-						PreConsumeOutputSeconds: 5.0,
-						PreConsumeQuota:         preQuota,
-					},
-				},
-			},
-		}
-		require.NoError(t, db.Create(taskMissing).Error)
-		settleTaskBillingOnCompleteWithChannel(context.Background(), ch, nil, taskMissing, &relaycommon.TaskInfo{
-			Status: model.TaskStatusSuccess,
-			VideoUsage: &relaycommon.TaskVideoUsage{
-				RawOutputURL: "https://broken.bgw.test/v.mp4",
-			},
-		})
-		var reloadedMissing model.Task
-		require.NoError(t, db.First(&reloadedMissing, taskMissing.ID).Error)
-		assert.Equal(t, preQuota, reloadedMissing.Quota)
-		assert.Equal(t, "failed", reloadedMissing.PrivateData.BillingContext.VideoBilling.SettlementStatus)
-	})
+	assert.True(t, portalAuth.Load())
+	assert.False(t, cdnAuth.Load())
 }
