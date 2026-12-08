@@ -27,6 +27,17 @@ export type PricingVendor = {
   description?: string
 }
 
+export type VideoPerSecondRate = {
+  output_price_per_second: number
+  input_video_price_per_second: number
+}
+
+export type VideoPricingConfig = {
+  output_price_per_second?: number
+  input_video_price_per_second?: number
+  resolutions?: Record<string, VideoPerSecondRate>
+}
+
 export type PricingModel = {
   id: number
   model_name: string
@@ -50,10 +61,12 @@ export type PricingModel = {
   supported_endpoint_types?: string[]
   key?: string
   group_ratio?: Record<string, number>
-  /** Billing mode (e.g. "tiered_expr") used to flag dynamic pricing */
+  /** Billing mode (e.g. "tiered_expr", "video_per_second") */
   billing_mode?: string
   /** Raw expression describing dynamic / tiered billing */
   billing_expr?: string
+  /** Per-second video pricing configuration (output + optional input reference video) */
+  video_pricing?: VideoPricingConfig
   /** Pricing version returned by backend, useful for cache busting */
   pricing_version?: string
   /**

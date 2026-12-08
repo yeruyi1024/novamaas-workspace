@@ -59,6 +59,7 @@ type ModelFormValues = {
   ExposeRatioEnabled: boolean
   BillingMode: string
   BillingExpr: string
+  VideoPricing: string
 }
 
 type ModelRatioFormProps = {
@@ -80,6 +81,8 @@ type ModelJsonFieldName =
   | 'ImageRatio'
   | 'AudioRatio'
   | 'AudioCompletionRatio'
+  | 'BillingMode'
+  | 'VideoPricing'
 
 const modelJsonFields: Array<{
   name: ModelJsonFieldName
@@ -129,6 +132,18 @@ const modelJsonFields: Array<{
     name: 'AudioCompletionRatio',
     labelKey: 'Audio completion ratio',
     descriptionKey: 'Ratio applied to audio completions for streaming models.',
+  },
+  {
+    name: 'BillingMode',
+    labelKey: 'Billing mode',
+    descriptionKey:
+      'JSON map of model → billing mode (ratio, tiered_expr, or video_per_second).',
+  },
+  {
+    name: 'VideoPricing',
+    labelKey: 'Video per-second pricing',
+    descriptionKey:
+      'JSON map of model → per-second USD output and input reference video rates by resolution.',
   },
 ]
 
@@ -275,6 +290,7 @@ export const ModelRatioForm = memo(function ModelRatioForm({
               savedAudioCompletionRatio={savedValues.AudioCompletionRatio}
               savedBillingMode={savedValues.BillingMode}
               savedBillingExpr={savedValues.BillingExpr}
+              savedVideoPricing={savedValues.VideoPricing}
               modelPrice={form.watch('ModelPrice')}
               modelRatio={form.watch('ModelRatio')}
               cacheRatio={form.watch('CacheRatio')}
@@ -285,6 +301,7 @@ export const ModelRatioForm = memo(function ModelRatioForm({
               audioCompletionRatio={form.watch('AudioCompletionRatio')}
               billingMode={form.watch('BillingMode')}
               billingExpr={form.watch('BillingExpr')}
+              videoPricing={form.watch('VideoPricing')}
               candidateModelNames={
                 isUnsetVariant ? enabledModelsQuery.data?.data : undefined
               }
@@ -298,6 +315,7 @@ export const ModelRatioForm = memo(function ModelRatioForm({
                 const fieldMap: Record<string, keyof ModelFormValues> = {
                   'billing_setting.billing_mode': 'BillingMode',
                   'billing_setting.billing_expr': 'BillingExpr',
+                  'billing_setting.video_pricing': 'VideoPricing',
                 }
                 const formField =
                   fieldMap[field] || (field as keyof ModelFormValues)

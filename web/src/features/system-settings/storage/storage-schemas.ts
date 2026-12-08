@@ -34,7 +34,7 @@ import {
 type Translate = (key: string) => string
 
 export const RELAY_MEDIA_ALLOWED_MIME_TYPES =
-  'image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime'
+  'image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,audio/mpeg,audio/wav,audio/x-wav'
 
 export const ASSET_LIBRARY_ALLOWED_MIME_TYPES =
   'image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/aac,audio/ogg'

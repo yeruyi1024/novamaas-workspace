@@ -91,7 +91,7 @@ describe('storage settings validation', () => {
       max_total_bytes: 20971520,
       max_files: 8,
       allowed_mime_types:
-        'image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime',
+        'image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,audio/mpeg,audio/wav,audio/x-wav',
     })
   })
 

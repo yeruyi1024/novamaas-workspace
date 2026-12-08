@@ -157,6 +157,7 @@ type mockRelayMediaDriver struct {
 	deleteCount  int
 	failOnPut    int
 	failPresign  bool
+	presignURL   string
 }
 
 func newMockRelayMediaDriver() *mockRelayMediaDriver {
@@ -192,6 +193,9 @@ func (d *mockRelayMediaDriver) PresignGet(_ context.Context, objectKey string, t
 	d.presignTTLs = append(d.presignTTLs, ttl)
 	if d.failPresign {
 		return "", errors.New("mock oss presign failed")
+	}
+	if d.presignURL != "" {
+		return d.presignURL, nil
 	}
 	return fmt.Sprintf("https://oss-mock.example.com/%s?x-oss-credential=LTAI-mock/20261208/cn-hangzhou/oss/aliyun_v4_request&x-oss-signature=mock-sig-%d&x-oss-expires=%d",
 		strings.TrimLeft(objectKey, "/"), len(d.presignTTLs), int64(ttl/time.Second)), nil
@@ -268,7 +272,7 @@ func TestFindBGWHCMMediaDataURIContainers(t *testing.T) {
 			`{"media":"not-an-array"}`,
 			`{"media":[123]}`,
 			`{"media":[{"kind":"image","url":""}]}`,
-			`{"media":[{"kind":"video","role":"ref","url":"data:video/mp4;base64,AAAA"}]}`,
+			`{"media":[{"kind":"link","url":"data:text/html;base64,AAAA"}]}`,
 		} {
 			_, err := findBGWHCMMediaDataURIContainers([]byte(bad))
 			var reqErr *RequestError
@@ -391,5 +395,88 @@ func TestMaterializeVideoTaskBase64BGWHCMErrorsAndCleanupOnFailure(t *testing.T)
 		var obj model.StorageObject
 		require.NoError(t, db.Where("task_id = ?", "task_fail_sign").First(&obj).Error)
 		assert.Equal(t, model.StorageObjectStatusDeletePending, obj.Status)
+	})
+}
+
+func TestMaterializeAliWanMediaSupportsMP3AliasOSSPassThroughAndRejectsInvalidSignedURL(t *testing.T) {
+	videoURI := "data:video/mp4;base64," + base64.StdEncoding.EncodeToString([]byte("\x00\x00\x00\x14ftypisom\x00\x00\x00\x00mp42"))
+	audioURI := "data:audio/mp3;base64,//uQAAECAwQ="
+	imageURI := "data:image/png;base64,iVBORw0KGgo="
+	oss := "oss://dashscope-instant/ref.mp4"
+	for _, tc := range []struct {
+		model, videoType string
+		wantStaged       int
+	}{
+		{"Wan3.0-Video", "Reference_Video", 2},
+		{"HappyWan", "driving_video", 1},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			_, policy := setupRelayMediaMaterializeDB(t, true)
+			driver := newMockRelayMediaDriver()
+			t.Cleanup(SetObjectDriverFactoryForTest(func(*model.StorageProfile, *model.StorageCredential) (ObjectDriver, error) {
+				return driver, nil
+			}))
+			body := []byte(fmt.Sprintf(`{"model":%q,"input":{"media":[
+				{"type":"reference_image","url":%q},{"type":"reference_video","url":%q},
+				{"type":%q,"url":%q},{"type":"reference_audio","url":%q}]}}`,
+				tc.model, imageURI, oss, tc.videoType, videoURI, audioURI))
+			got, count, err := MaterializeVideoTaskBase64(context.Background(), body, 42, "req", "task", "", Base64StagingSourceAli)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantStaged, count)
+			assert.Equal(t, tc.wantStaged, driver.putCount)
+			assert.Equal(t, imageURI, gjson.GetBytes(got, "input.media.0.url").String())
+			assert.Equal(t, oss, gjson.GetBytes(got, "input.media.1.url").String())
+			assert.NoError(t, ValidateSignedHTTPSURL(gjson.GetBytes(got, "input.media.2.url").String()))
+			audio := gjson.GetBytes(got, "input.media.3.url").String()
+			if tc.wantStaged == 2 {
+				assert.NoError(t, ValidateSignedHTTPSURL(audio))
+			} else {
+				assert.Equal(t, audioURI, audio)
+			}
+			for _, ttl := range driver.presignTTLs {
+				assert.Equal(t, policySignedURLTTL(policy), ttl)
+			}
+		})
+	}
+
+	t.Run("file and link base64 return 400", func(t *testing.T) {
+		setupRelayMediaMaterializeDB(t, true)
+		body := []byte(`{"model":"wan3.0-video","input":{"media":[{"type":"file","url":"data:application/pdf;base64,JVBERi0="}]}}`)
+		_, _, err := MaterializeVideoTaskBase64(context.Background(), body, 42, "req-file", "task_file", "", Base64StagingSourceAli)
+		var reqErr *RequestError
+		require.ErrorAs(t, err, &reqErr)
+		assert.Equal(t, http.StatusBadRequest, reqErr.StatusCode)
+	})
+
+	t.Run("non-HTTPS or unsigned presigned URL is rejected and object marked delete_pending", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			url  string
+		}{
+			{name: "http scheme", url: "http://oss-mock.example.com/obj.mp4?x-oss-signature=sig"},
+			{name: "oss scheme", url: "oss://private-bucket/obj.mp4"},
+			{name: "unsigned https", url: "https://oss-mock.example.com/obj.mp4?x-oss-expires=3600"},
+			{name: "empty signature", url: "https://oss-mock.example.com/obj.mp4?x-oss-signature="},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				db, _ := setupRelayMediaMaterializeDB(t, true)
+				driver := newMockRelayMediaDriver()
+				driver.presignURL = tc.url
+				t.Cleanup(SetObjectDriverFactoryForTest(func(*model.StorageProfile, *model.StorageCredential) (ObjectDriver, error) {
+					return driver, nil
+				}))
+
+				taskID := "task_bad_sig_" + strings.ReplaceAll(tc.name, " ", "_")
+				body := []byte(fmt.Sprintf(`{"model":"happywan","input":{"media":[{"type":"reference_video","url":%q}]}}`, videoURI))
+				_, _, err := MaterializeVideoTaskBase64(context.Background(), body, 42, "req-bad-sig", taskID, "", Base64StagingSourceAli)
+				var reqErr *RequestError
+				require.ErrorAs(t, err, &reqErr)
+				assert.Equal(t, http.StatusBadGateway, reqErr.StatusCode)
+
+				var obj model.StorageObject
+				require.NoError(t, db.Where("task_id = ?", taskID).First(&obj).Error)
+				assert.Equal(t, model.StorageObjectStatusDeletePending, obj.Status)
+			})
+		}
 	})
 }

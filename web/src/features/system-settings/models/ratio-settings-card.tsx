@@ -117,6 +117,7 @@ const createModelSchema = (t: Translate) =>
     ExposeRatioEnabled: z.boolean(),
     BillingMode: createJsonStringField(t),
     BillingExpr: createJsonStringField(t),
+    VideoPricing: createJsonStringField(t),
   })
 
 const createGroupSchema = (t: Translate) =>
@@ -195,6 +196,7 @@ export function RatioSettingsCard({
     ExposeRatioEnabled: modelDefaults.ExposeRatioEnabled,
     BillingMode: normalizeJsonString(modelDefaults.BillingMode),
     BillingExpr: normalizeJsonString(modelDefaults.BillingExpr),
+    VideoPricing: normalizeJsonString(modelDefaults.VideoPricing),
   })
   const [savedModelValues, setSavedModelValues] = useState(
     modelNormalizedDefaults.current
@@ -232,6 +234,7 @@ export function RatioSettingsCard({
       ),
       BillingMode: formatJsonForTextarea(modelDefaults.BillingMode),
       BillingExpr: formatJsonForTextarea(modelDefaults.BillingExpr),
+      VideoPricing: formatJsonForTextarea(modelDefaults.VideoPricing),
     },
   })
 
@@ -266,6 +269,7 @@ export function RatioSettingsCard({
       ExposeRatioEnabled: modelDefaults.ExposeRatioEnabled,
       BillingMode: normalizeJsonString(modelDefaults.BillingMode),
       BillingExpr: normalizeJsonString(modelDefaults.BillingExpr),
+      VideoPricing: normalizeJsonString(modelDefaults.VideoPricing),
     }
     setSavedModelValues(modelNormalizedDefaults.current)
 
@@ -283,6 +287,7 @@ export function RatioSettingsCard({
       ),
       BillingMode: formatJsonForTextarea(modelDefaults.BillingMode),
       BillingExpr: formatJsonForTextarea(modelDefaults.BillingExpr),
+      VideoPricing: formatJsonForTextarea(modelDefaults.VideoPricing),
     })
   }, [modelDefaults, modelForm])
 
@@ -327,18 +332,30 @@ export function RatioSettingsCard({
         ExposeRatioEnabled: values.ExposeRatioEnabled,
         BillingMode: normalizeJsonString(values.BillingMode),
         BillingExpr: normalizeJsonString(values.BillingExpr),
+        VideoPricing: normalizeJsonString(values.VideoPricing),
       }
 
       const apiKeyMap: Record<string, string> = {
         BillingMode: 'billing_setting.billing_mode',
         BillingExpr: 'billing_setting.billing_expr',
+        VideoPricing: 'billing_setting.video_pricing',
       }
 
+      // Persist pricing payloads (VideoPricing / BillingExpr) before switching BillingMode.
+      const savePriority: Partial<Record<keyof ModelFormValues, number>> = {
+        VideoPricing: 0,
+        BillingExpr: 1,
+        BillingMode: 2,
+      }
       const updates = (
         Object.keys(normalized) as Array<keyof ModelFormValues>
-      ).filter(
-        (key) => normalized[key] !== modelNormalizedDefaults.current[key]
       )
+        .filter(
+          (key) => normalized[key] !== modelNormalizedDefaults.current[key]
+        )
+        .sort(
+          (a, b) => (savePriority[a] ?? 10) - (savePriority[b] ?? 10)
+        )
 
       if (updates.length === 0) {
         toast.info(t('No model price changes to save'))

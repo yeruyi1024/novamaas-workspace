@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -21,7 +22,25 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 	tokenName := c.GetString("token_name")
 	logContent := fmt.Sprintf("操作 %s", info.Action)
 	// 支持任务仅按次计费
-	if common.StringsContains(constant.TaskPricePatches, info.OriginModelName) {
+	if vb := info.VideoPerSecondBilling; vb != nil && vb.Estimate != nil {
+		if vb.Estimate.HasInputVideo {
+			logContent = fmt.Sprintf("%s，按秒预扣（分辨率 %s，输出 %.3fs×$%g/s，输入视频 %.3fs×$%g/s）",
+				logContent,
+				vb.Estimate.SentResolution,
+				vb.Estimate.PreConsumeOutputSeconds,
+				vb.PreConsumeRate.OutputPricePerSecond,
+				vb.Estimate.PreConsumeInputSeconds,
+				vb.PreConsumeRate.InputVideoPricePerSecond,
+			)
+		} else {
+			logContent = fmt.Sprintf("%s，按秒预扣（分辨率 %s，输出 %.3fs×$%g/s）",
+				logContent,
+				vb.Estimate.SentResolution,
+				vb.Estimate.PreConsumeOutputSeconds,
+				vb.PreConsumeRate.OutputPricePerSecond,
+			)
+		}
+	} else if common.StringsContains(constant.TaskPricePatches, info.OriginModelName) {
 		logContent = fmt.Sprintf("%s，按次计费", logContent)
 	} else {
 		if otherRatios := info.PriceData.OtherRatios(); len(otherRatios) > 0 {
@@ -38,6 +57,22 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 	}
 	other := make(map[string]interface{})
 	other["is_task"] = true
+	if vb := info.VideoPerSecondBilling; vb != nil && vb.Estimate != nil {
+		other["billing_mode"] = billing_setting.BillingModeVideoPerSecond
+		other["video_billing"] = map[string]interface{}{
+			"sent_resolution":              vb.Estimate.SentResolution,
+			"requested_output_seconds":     vb.Estimate.RequestedOutputSeconds,
+			"output_auto_duration":         vb.Estimate.OutputAutoDuration,
+			"pre_consume_output_seconds":   vb.Estimate.PreConsumeOutputSeconds,
+			"output_price_per_second":      vb.PreConsumeRate.OutputPricePerSecond,
+			"has_input_video":              vb.Estimate.HasInputVideo,
+			"input_video_count":            vb.Estimate.InputVideoCount,
+			"probed_input_video_seconds":   vb.Estimate.ProbedInputVideoSeconds,
+			"pre_consume_input_seconds":    vb.Estimate.PreConsumeInputSeconds,
+			"input_video_price_per_second": vb.PreConsumeRate.InputVideoPricePerSecond,
+			"input_duration_source":        vb.Estimate.InputDurationSource,
+		}
+	}
 	otherRatios := info.PriceData.OtherRatios()
 	if otherRatios == nil {
 		otherRatios = make(map[string]float64)
@@ -151,6 +186,10 @@ func taskBillingOther(task *model.Task) map[string]interface{} {
 			other["model_ratio"] = bc.ModelRatio
 		}
 		other["group_ratio"] = bc.GroupRatio
+		if bc.VideoBilling != nil {
+			other["billing_mode"] = billing_setting.BillingModeVideoPerSecond
+			other["video_billing"] = bc.VideoBilling
+		}
 		if priceData := taskBillingContextPriceData(bc); priceData != nil {
 			otherRatios = priceData.OtherRatios()
 			for k, v := range otherRatios {
@@ -257,13 +296,25 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	if actualQuota <= 0 {
 		return
 	}
+	_ = recalculateTaskQuota(ctx, task, actualQuota, reason, clamps...)
+}
+
+func recalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int, reason string, clamps ...*common.QuotaClamp) error {
+	if actualQuota < 0 {
+		return fmt.Errorf("negative actual quota: %d", actualQuota)
+	}
 	preConsumedQuota := task.Quota
 	quotaDelta := actualQuota - preConsumedQuota
 
 	if quotaDelta == 0 {
 		logger.LogInfo(ctx, fmt.Sprintf("任务 %s 预扣费准确（%s，%s）",
 			task.TaskID, logger.LogQuota(actualQuota), reason))
-		return
+		for _, clamp := range clamps {
+			if clamp != nil {
+				logger.LogWarn(ctx, fmt.Sprintf("任务 %s 结算额度触发饱和上限: %+v", task.TaskID, *clamp))
+			}
+		}
+		return nil
 	}
 
 	logger.LogInfo(ctx, fmt.Sprintf("任务 %s 差额结算：delta=%s（实际：%s，预扣：%s，%s）",
@@ -279,16 +330,16 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		applied, err := model.AdjustBillingTaskQuota(task, actualQuota, taskModelName(task))
 		if err != nil {
 			logger.LogError(ctx, "task wallet settlement failed: "+err.Error())
-			return
+			return err
 		}
 		if !applied {
 			task.Quota = actualQuota
-			return
+			return nil
 		}
 	} else {
 		if err := taskAdjustFunding(task, quotaDelta); err != nil {
 			logger.LogError(ctx, fmt.Sprintf("差额结算资金调整失败 task %s: %s", task.TaskID, err.Error()))
-			return
+			return err
 		}
 	}
 
@@ -335,6 +386,7 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		NodeName:       task.PrivateData.NodeName,
 		CostAccounting: buildTaskCostAccountingInput(task, logType, logQuota),
 	})
+	return nil
 }
 
 // RecalculateTaskQuotaByTokens 根据实际 token 消耗重新计费（异步差额结算）。

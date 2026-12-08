@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +31,7 @@ const (
 	Base64StagingSourceVolcNative  = "volc-native"
 	Base64StagingSourceDoubaoVideo = "doubao-video"
 	Base64StagingSourceBGWHCM      = "bgwhcm"
+	Base64StagingSourceAli         = "alibaba"
 )
 
 func (err *RequestError) Error() string {
@@ -67,9 +70,6 @@ type mediaContainer struct {
 }
 
 func MaterializeVideoTaskBase64(ctx context.Context, body []byte, userID int, requestID string, taskID string, policyKey string, source string) ([]byte, int, error) {
-	if userID <= 0 || strings.TrimSpace(taskID) == "" {
-		return nil, 0, &RequestError{StatusCode: http.StatusInternalServerError, Err: errors.New("base64 staging requires an authenticated user and task ID")}
-	}
 	if !gjson.ValidBytes(body) {
 		return nil, 0, &RequestError{StatusCode: http.StatusBadRequest, Err: errors.New("request body must be valid JSON")}
 	}
@@ -80,6 +80,8 @@ func MaterializeVideoTaskBase64(ctx context.Context, body []byte, userID int, re
 		candidateContainers, err = findVideoTaskDataURIContainers(body)
 	case Base64StagingSourceBGWHCM:
 		candidateContainers, err = findBGWHCMMediaDataURIContainers(body)
+	case Base64StagingSourceAli:
+		candidateContainers, err = findAliMediaDataURIContainers(body)
 	default:
 		return nil, 0, &RequestError{StatusCode: http.StatusInternalServerError, Err: errors.New("unsupported base64 staging source")}
 	}
@@ -88,6 +90,9 @@ func MaterializeVideoTaskBase64(ctx context.Context, body []byte, userID int, re
 	}
 	if len(candidateContainers) == 0 {
 		return body, 0, nil
+	}
+	if userID <= 0 || strings.TrimSpace(taskID) == "" {
+		return nil, 0, &RequestError{StatusCode: http.StatusInternalServerError, Err: errors.New("base64 staging requires an authenticated user and task ID")}
 	}
 	if policyKey == "" {
 		policyKey = model.StoragePolicyRelayMediaTemp
@@ -144,6 +149,13 @@ func MaterializeVideoTaskBase64(ctx context.Context, body []byte, userID int, re
 			_ = model.MarkStorageObjectForDeletion(objectID, common.GetTimestamp(), "URL signing failed")
 			cleanupCreatedObjects("request materialization failed")
 			return nil, 0, &RequestError{StatusCode: http.StatusBadGateway, Err: fmt.Errorf("sign temporary media URL: %w", err)}
+		}
+		if source == Base64StagingSourceAli {
+			if err = ValidateSignedHTTPSURL(signedURL); err != nil {
+				_ = model.MarkStorageObjectForDeletion(objectID, common.GetTimestamp(), "invalid signed URL")
+				cleanupCreatedObjects("request materialization failed")
+				return nil, 0, &RequestError{StatusCode: http.StatusBadGateway, Err: fmt.Errorf("sign temporary media URL: %w", err)}
+			}
 		}
 		urlsByHash[candidate.hash] = signedURL
 		materialized, err = replaceMaterializedMediaURL(materialized, candidate.jsonPath, signedURL)
@@ -216,12 +228,20 @@ func findBGWHCMMediaDataURIContainers(body []byte) ([]mediaContainer, error) {
 			continue
 		}
 		kind := strings.ToLower(strings.TrimSpace(item.Get("kind").String()))
-		if kind != "image" {
+		var mediaType string
+		switch kind {
+		case "image":
+			mediaType = fmt.Sprintf("media[%d]", itemIndex)
+		case "audio":
+			mediaType = "audio_url"
+		case "video":
+			mediaType = "video_url"
+		default:
 			return nil, &RequestError{StatusCode: http.StatusBadRequest, Err: fmt.Errorf("media[%d] with kind %q does not support base64 staging", itemIndex, kind)}
 		}
 		containers = append(containers, mediaContainer{
 			jsonPath:  fmt.Sprintf("media.%d.url", itemIndex),
-			mediaType: fmt.Sprintf("media[%d]", itemIndex),
+			mediaType: mediaType,
 			dataURI:   rawURL,
 		})
 	}
@@ -245,9 +265,21 @@ func decodeMediaCandidates(containers []mediaContainer, policy *model.StoragePol
 			return nil, &RequestError{StatusCode: http.StatusBadRequest, Err: errors.New("media data URI must use base64 encoding")}
 		}
 		contentType := strings.TrimSpace(strings.TrimSuffix(metadata[5:], ";base64"))
+		if contentType == "audio/mp3" {
+			if _, ok := allowedTypes["audio/mpeg"]; ok {
+				contentType = "audio/mpeg"
+			}
+		} else if contentType == "audio/wave" {
+			if _, ok := allowedTypes["audio/wav"]; ok {
+				contentType = "audio/wav"
+			}
+		}
 		expectedPrefix := "image/"
-		if container.mediaType == "video_url" {
+		switch container.mediaType {
+		case "video_url":
 			expectedPrefix = "video/"
+		case "audio_url":
+			expectedPrefix = "audio/"
 		}
 		if !strings.HasPrefix(contentType, expectedPrefix) {
 			return nil, &RequestError{StatusCode: http.StatusBadRequest, Err: fmt.Errorf("%s must contain %s media", container.mediaType, strings.TrimSuffix(expectedPrefix, "/"))}
@@ -266,6 +298,9 @@ func decodeMediaCandidates(containers []mediaContainer, policy *model.StoragePol
 			return nil, &RequestError{StatusCode: http.StatusBadRequest, Err: fmt.Errorf("base64 media exceeds the per-file limit of %d bytes", policy.MaxFileBytes)}
 		}
 		actualType := detectMediaContentType(payload)
+		if actualType == "audio/wave" && (contentType == "audio/wav" || contentType == "audio/x-wav") {
+			actualType = contentType
+		}
 		if actualType != contentType {
 			return nil, &RequestError{StatusCode: http.StatusBadRequest, Err: fmt.Errorf("base64 media type mismatch: declared %s, detected %s", contentType, actualType)}
 		}
@@ -338,10 +373,76 @@ func detectMediaContentType(payload []byte) string {
 	if detected != "application/octet-stream" {
 		return detected
 	}
-	if len(payload) >= 12 && bytes.Equal(payload[4:8], []byte("ftyp")) && bytes.Equal(payload[8:12], []byte("qt  ")) {
+	if isRawMP3Payload(payload) {
+		return "audio/mpeg"
+	}
+	if len(payload) < 12 || string(payload[4:8]) != "ftyp" {
+		return detected
+	}
+	if string(payload[8:12]) == "qt  " {
 		return "video/quicktime"
 	}
-	return detected
+	if len(payload) < 16 {
+		return detected
+	}
+	boxSize := binary.BigEndian.Uint32(payload[:4])
+	if boxSize < 16 || uint64(boxSize) > uint64(len(payload)) {
+		return detected
+	}
+	switch string(payload[8:12]) {
+	case "isom", "iso2", "iso3", "iso4", "iso5", "iso6", "mp41", "mp42", "avc1", "dash", "M4V ":
+		return "video/mp4"
+	default:
+		return detected
+	}
+}
+
+func isRawMP3Payload(payload []byte) bool {
+	if len(payload) < 4 {
+		return false
+	}
+	return payload[0] == 0xFF &&
+		(payload[1]&0xE0) == 0xE0 &&
+		(payload[1]&0x18) != 0x08 &&
+		(payload[1]&0x06) != 0x00 &&
+		(payload[2]&0xF0) != 0xF0 &&
+		(payload[2]&0x0C) != 0x0C
+}
+
+// ValidateSignedHTTPSURL enforces that a staged object URL is a signed HTTPS URL
+// without embedded credentials or fragments.
+func ValidateSignedHTTPSURL(rawURL string) error {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return errors.New("staged media URL is empty")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return fmt.Errorf("invalid staged media URL: %w", err)
+	}
+	if !strings.EqualFold(parsed.Scheme, "https") {
+		return fmt.Errorf("staged media URL must use https scheme, got %q", parsed.Scheme)
+	}
+	if strings.TrimSpace(parsed.Hostname()) == "" {
+		return errors.New("staged media URL must include a host")
+	}
+	if parsed.User != nil {
+		return errors.New("staged media URL must not embed credentials")
+	}
+	if parsed.Fragment != "" {
+		return errors.New("staged media URL must not contain a fragment")
+	}
+	for key, values := range parsed.Query() {
+		normalized := strings.ToLower(strings.TrimSpace(key))
+		if normalized == "signature" || normalized == "sig" || strings.Contains(normalized, "signature") {
+			for _, value := range values {
+				if strings.TrimSpace(value) != "" {
+					return nil
+				}
+			}
+		}
+	}
+	return errors.New("staged media URL must include a signature query parameter")
 }
 
 func mediaExtension(contentType string) (string, bool) {
@@ -358,6 +459,10 @@ func mediaExtension(contentType string) (string, bool) {
 		return "webm", true
 	case "video/quicktime":
 		return "mov", true
+	case "audio/mpeg":
+		return "mp3", true
+	case "audio/wav", "audio/x-wav":
+		return "wav", true
 	default:
 		return "", false
 	}

@@ -9,6 +9,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 
 	"github.com/gin-gonic/gin"
 )
@@ -96,4 +97,10 @@ type TaskSubmitLifecycle interface {
 // upstream responses before persisting them to Task.Data.
 type TaskDataSanitizer interface {
 	SanitizeTaskData(publicTaskID string, respBody []byte) []byte
+}
+
+// VideoPerSecondBillingAdaptor is an optional interface for video task adaptors
+// that support video_per_second billing (output seconds + input reference video seconds).
+type VideoPerSecondBillingAdaptor interface {
+	EstimateVideoPerSecondBilling(c *gin.Context, info *relaycommon.RelayInfo, snapshot *billing_setting.VideoPricingSnapshot) (*relaycommon.VideoPerSecondEstimate, *taskdto.TaskError)
 }

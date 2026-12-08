@@ -88,3 +88,32 @@ func TestParseSizeSpecialMappings(t *testing.T) {
 		assert.Equal(t, tc.wantRatio, ratio)
 	}
 }
+
+func TestParseBodyWithOptionsAutoDurationAndVideoMedia(t *testing.T) {
+	body := []byte(`{
+		"model": "happywan",
+		"input": {
+			"prompt": "extend motion",
+			"media": [
+				{"type": "reference_image", "url": "https://example.com/a.png"},
+				{"type": "reference_video", "url": "https://example.com/ref.mp4"}
+			]
+		},
+		"parameters": {
+			"duration": -1,
+			"resolution": "1280x720"
+		}
+	}`)
+
+	_, defaultErr := ParseBody(body, "happywan", "happywan")
+	require.NotNil(t, defaultErr, "default parser must continue rejecting auto duration -1")
+
+	parsed, err := ParseBodyWithOptions(body, "happywan", "happywan", ParseOptions{AllowAutoDuration: true})
+	require.Nil(t, err)
+	assert.True(t, parsed.IsAutoDuration())
+	assert.Equal(t, -1, parsed.EffectiveDuration())
+	assert.Equal(t, "720P", parsed.Resolution)
+	assert.True(t, parsed.HasInputVideo())
+	require.Len(t, parsed.InputVideoItems(), 1)
+	assert.Equal(t, "https://example.com/ref.mp4", parsed.InputVideoItems()[0].URL)
+}

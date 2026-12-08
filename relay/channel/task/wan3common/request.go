@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
 )
@@ -50,20 +51,27 @@ type ParsedRequest struct {
 	HasExplicitMedia bool
 	LegacyImageCount int
 
-	Resolution     string
-	SizeRaw        string
-	SizeResolution string
-	SizeRatio      string
-	Ratio          string
-	Duration       *int
-	Audio          *dto.BoolValue
-	PromptExtend   *dto.BoolValue
-	Watermark      *dto.BoolValue
-	Seed           *int
-	Copies         *int
+	Resolution        string
+	SizeRaw           string
+	SizeResolution    string
+	SizeRatio         string
+	Ratio             string
+	Duration          *int
+	Audio             *dto.BoolValue
+	PromptExtend      *dto.BoolValue
+	Watermark         *dto.BoolValue
+	Seed              *int
+	Copies            *int
+	ReferenceTaskType string
+	OutputFormat      string
+	ReturnLastFrame   *dto.BoolValue
 
 	TaskReq  relaycommon.TaskSubmitReq
 	TopLevel map[string]json.RawMessage
+}
+
+type ParseOptions struct {
+	AllowAutoDuration bool
 }
 
 func (p *ParsedRequest) EffectiveDuration() int {
@@ -71,6 +79,39 @@ func (p *ParsedRequest) EffectiveDuration() int {
 		return *p.Duration
 	}
 	return DefaultDurationSeconds
+}
+
+func (p *ParsedRequest) IsAutoDuration() bool {
+	return p != nil && p.Duration != nil && *p.Duration == -1
+}
+
+func IsVideoMediaType(mediaType string) bool {
+	t := strings.ToLower(strings.TrimSpace(mediaType))
+	if t == "" {
+		return false
+	}
+	return t == "reference_video" ||
+		t == "video" ||
+		strings.HasSuffix(t, "_video") ||
+		strings.HasPrefix(t, "video_") ||
+		strings.HasSuffix(t, "_clip")
+}
+
+func (p *ParsedRequest) InputVideoItems() []MediaItem {
+	if p == nil || len(p.Media) == 0 {
+		return nil
+	}
+	var videos []MediaItem
+	for _, item := range p.Media {
+		if IsVideoMediaType(item.Type) {
+			videos = append(videos, item)
+		}
+	}
+	return videos
+}
+
+func (p *ParsedRequest) HasInputVideo() bool {
+	return len(p.InputVideoItems()) > 0
 }
 
 func SizeToResolution(size string) (string, error) {
@@ -135,6 +176,10 @@ func ParseSize(raw string) (resolution, ratio string, err error) {
 // ParseRequest reads the reusable request body, resolves model mapping on a copy,
 // applies channel ParamOverride once (without mutating BodyStorage), and parses Wan3.0 fields.
 func ParseRequest(c *gin.Context, info *relaycommon.RelayInfo) (*ParsedRequest, *taskdto.TaskError) {
+	return ParseRequestWithOptions(c, info, ParseOptions{})
+}
+
+func ParseRequestWithOptions(c *gin.Context, info *relaycommon.RelayInfo, opts ParseOptions) (*ParsedRequest, *taskdto.TaskError) {
 	var initialReq relaycommon.TaskSubmitReq
 	if err := common.UnmarshalBodyReusable(c, &initialReq); err != nil {
 		return nil, service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
@@ -174,10 +219,14 @@ func ParseRequest(c *gin.Context, info *relaycommon.RelayInfo) (*ParsedRequest, 
 		}
 		info.ParamOverrideAudit = mappedInfo.ParamOverrideAudit
 	}
-	return ParseBody(body, mappedInfo.OriginModelName, mappedInfo.UpstreamModelName)
+	return ParseBodyWithOptions(body, mappedInfo.OriginModelName, mappedInfo.UpstreamModelName, opts)
 }
 
 func ParseBody(body []byte, originModel, upstreamModel string) (*ParsedRequest, *taskdto.TaskError) {
+	return ParseBodyWithOptions(body, originModel, upstreamModel, ParseOptions{})
+}
+
+func ParseBodyWithOptions(body []byte, originModel, upstreamModel string, opts ParseOptions) (*ParsedRequest, *taskdto.TaskError) {
 	badReq := func(code string, err error) *taskdto.TaskError {
 		return service.TaskErrorWrapperLocal(err, code, http.StatusBadRequest)
 	}
@@ -319,7 +368,7 @@ func ParseBody(body []byte, originModel, upstreamModel string) (*ParsedRequest, 
 	if err := parseInputFields(parsed, req, mergedInput); err != nil {
 		return nil, badReq("invalid_request", err)
 	}
-	if err := parseParameterFields(parsed, mergedParams); err != nil {
+	if err := parseParameterFields(parsed, mergedParams, opts); err != nil {
 		return nil, badReq("invalid_request", err)
 	}
 
@@ -424,7 +473,7 @@ func parseInputFields(parsed *ParsedRequest, req relaycommon.TaskSubmitReq, merg
 	return nil
 }
 
-func parseParameterFields(parsed *ParsedRequest, mergedParams map[string]json.RawMessage) error {
+func parseParameterFields(parsed *ParsedRequest, mergedParams map[string]json.RawMessage, opts ParseOptions) error {
 	if rawDur, ok := mergedParams["duration"]; ok {
 		v, err := parseStrictInt(rawDur, "duration")
 		if err != nil {
@@ -433,8 +482,10 @@ func parseParameterFields(parsed *ParsedRequest, mergedParams map[string]json.Ra
 		parsed.Duration = &v
 	}
 	effDur := parsed.EffectiveDuration()
-	if effDur < MinDurationSeconds || effDur > min(MaxDurationSeconds, relaycommon.MaxTaskDurationSeconds) {
-		return fmt.Errorf("wan3.0 duration must be between 2 and 30 seconds; automatic duration is not supported")
+	if !(opts.AllowAutoDuration && parsed.IsAutoDuration()) {
+		if effDur < MinDurationSeconds || effDur > min(MaxDurationSeconds, relaycommon.MaxTaskDurationSeconds) {
+			return fmt.Errorf("wan3.0 duration must be between 2 and 30 seconds; automatic duration is not supported")
+		}
 	}
 
 	if rawSize, ok := mergedParams["size"]; ok {
@@ -455,8 +506,8 @@ func parseParameterFields(parsed *ParsedRequest, mergedParams map[string]json.Ra
 		if isJSONNull(rawRes) || common.Unmarshal(rawRes, &r) != nil {
 			return fmt.Errorf("resolution must be a string")
 		}
-		norm := strings.ToUpper(strings.TrimSpace(r))
-		if !lo.Contains(validResolutions, norm) {
+		norm, valid := billing_setting.NormalizeVideoResolution(r)
+		if !valid || !lo.Contains(validResolutions, norm) {
 			return fmt.Errorf("wan3.0 resolution must be 480P, 720P, or 1080P")
 		}
 		parsed.Resolution = norm
@@ -487,6 +538,29 @@ func parseParameterFields(parsed *ParsedRequest, mergedParams map[string]json.Ra
 				return fmt.Errorf("%s must be a boolean", bf.key)
 			}
 			*bf.dst = &b
+		}
+	}
+	if strings.HasPrefix(strings.ToLower(parsed.UpstreamModel), "happywan") {
+		for _, field := range []struct {
+			key     string
+			dst     *string
+			allowed []string
+		}{
+			{"reference_task_type", &parsed.ReferenceTaskType, []string{"auto", "reference", "edit", "extend"}},
+			{"output_format", &parsed.OutputFormat, []string{"mp4", "mov"}},
+		} {
+			if raw, ok := mergedParams[field.key]; ok {
+				if common.Unmarshal(raw, field.dst) != nil || !lo.Contains(field.allowed, *field.dst) {
+					return fmt.Errorf("invalid HappyWan %s", field.key)
+				}
+			}
+		}
+		if raw, ok := mergedParams["return_last_frame"]; ok {
+			var flag dto.BoolValue
+			if isJSONNull(raw) || common.Unmarshal(raw, &flag) != nil {
+				return fmt.Errorf("return_last_frame must be a boolean")
+			}
+			parsed.ReturnLastFrame = &flag
 		}
 	}
 	if rawSeed, ok := mergedParams["seed"]; ok {

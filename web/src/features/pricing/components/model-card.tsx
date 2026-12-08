@@ -32,6 +32,12 @@ import {
 import { parseTags } from '../lib/filters'
 import { isTokenBasedModel } from '../lib/model-helpers'
 import { formatPrice, formatRequestPrice } from '../lib/price'
+import {
+  formatVideoRatePerSecond,
+  getPrimaryVideoPricingRow,
+  getVideoDisplayGroupRatio,
+  isVideoPerSecondModel,
+} from '../lib/video-price'
 import type { PricingModel, TokenUnit } from '../types'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
 import { ModelPerfBadge, type ModelPerfBadgeData } from './model-perf-badge'
@@ -92,7 +98,54 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   }
 
   let priceSummary: ReactNode
-  if (dynamicSummary) {
+  if (isVideoPerSecondModel(props.model)) {
+    const primary = getPrimaryVideoPricingRow(
+      props.model.video_pricing,
+      props.model.model_name
+    )
+    if (primary) {
+      const groupRatio = getVideoDisplayGroupRatio(
+        props.model,
+        props.selectedGroup
+      )
+      const formatOpts = {
+        showRechargePrice,
+        priceRate,
+        usdExchangeRate,
+        groupRatio,
+      }
+      priceSummary = (
+        <>
+          <span className='text-muted-foreground whitespace-nowrap'>
+            {t('Output')}{' '}
+            <span className='text-foreground font-mono font-semibold'>
+              {formatVideoRatePerSecond(
+                primary.outputPricePerSecond,
+                formatOpts
+              )}
+            </span>
+            /{t('sec')}
+          </span>
+          <span className='text-muted-foreground whitespace-nowrap'>
+            {t('Input video')}{' '}
+            <span className='text-foreground font-mono font-semibold'>
+              {formatVideoRatePerSecond(
+                primary.inputVideoPricePerSecond,
+                formatOpts
+              )}
+            </span>
+            /{t('sec')}
+          </span>
+        </>
+      )
+    } else {
+      priceSummary = (
+        <span className='text-muted-foreground text-sm'>
+          {t('Video per-second')}
+        </span>
+      )
+    }
+  } else if (dynamicSummary) {
     if (dynamicSummary.isSpecialExpression) {
       priceSummary = (
         <span className='min-w-0'>

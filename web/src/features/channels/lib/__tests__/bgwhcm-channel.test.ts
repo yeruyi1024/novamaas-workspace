@@ -56,10 +56,10 @@ describe('BGWHCM channel', () => {
       'wan3.0-video-480p/720p/1080p'
     )
     expect(CHANNEL_TYPE_WARNINGS[CHANNEL_TYPE_BGWHCM]).toContain(
-      'Base64 image staging (enabled by default)'
+      'Base64 media staging'
     )
     expect(CHANNEL_TYPE_WARNINGS[CHANNEL_TYPE_BGWHCM]).toContain(
-      'reference audio, file, and link URLs'
+      'public media and webpage URLs'
     )
     expect(getChannelTypeConfig(CHANNEL_TYPE_BGWHCM).hints?.other).toBe(
       CHANNEL_TYPE_WARNINGS[CHANNEL_TYPE_BGWHCM]

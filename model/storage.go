@@ -30,7 +30,7 @@ const (
 	StoragePolicyRelayMediaTemp  = "relay_media_temp"
 	StoragePolicyAssetLibrary    = "asset_library"
 	StoragePolicyRequestSnapshot = "request_snapshot"
-	RelayMediaAllowedMIMETypes   = "image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime"
+	RelayMediaAllowedMIMETypes   = "image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,audio/mpeg,audio/wav,audio/x-wav"
 	AssetLibraryAllowedMIMETypes = "image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/aac,audio/ogg"
 	legacyRelayMediaMIMETypes    = "image/jpeg,image/png,image/webp"
 

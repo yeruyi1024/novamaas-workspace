@@ -50,7 +50,7 @@ export const STATIC_I18N_KEYS = [
   'BGWHCM API Key',
   'Default: https://www.bgwhcm.com',
   'Tiered Wan3.0 video models: wan3.0-video-480p, wan3.0-video-720p, wan3.0-video-1080p',
-  'Supports single-clip Wan3.0 video (wan3.0-video-480p/720p/1080p, fixed 2-30s) with public HTTP(S) image, reference audio, file, and link URLs and Base64 image staging (enabled by default). Prime, batch generation, reference video, auto duration, and channel connectivity testing are not supported.',
+  'Supports single-clip Wan3.0 video (wan3.0-video-480p/720p/1080p, 2–30 seconds), public media and webpage URLs, and Base64 media staging. Prime, batch generation, automatic duration, and channel connectivity testing are unavailable.',
 
   // Header navigation
   'Home',

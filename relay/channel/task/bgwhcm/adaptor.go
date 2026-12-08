@@ -25,6 +25,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	storageService "github.com/QuantumNous/new-api/service/storage"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
 	"github.com/tidwall/gjson"
@@ -84,10 +85,11 @@ func (e *stagingError) ErrorCode() string {
 func (e *stagingError) ShouldSkipRetry() bool { return true }
 
 var (
-	_ channel.TaskAdaptor          = (*TaskAdaptor)(nil)
-	_ channel.OpenAIVideoConverter = (*TaskAdaptor)(nil)
-	_ channel.TaskSubmitLifecycle  = (*TaskAdaptor)(nil)
-	_ channel.TaskDataSanitizer    = (*TaskAdaptor)(nil)
+	_ channel.TaskAdaptor                  = (*TaskAdaptor)(nil)
+	_ channel.OpenAIVideoConverter         = (*TaskAdaptor)(nil)
+	_ channel.TaskSubmitLifecycle          = (*TaskAdaptor)(nil)
+	_ channel.TaskDataSanitizer            = (*TaskAdaptor)(nil)
+	_ channel.VideoPerSecondBillingAdaptor = (*TaskAdaptor)(nil)
 )
 
 func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
@@ -120,7 +122,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		return badReq("unsupported_action", "video remix is not supported by BGWHCM")
 	}
 	if c.Request != nil && strings.HasPrefix(strings.ToLower(c.GetHeader("Content-Type")), "multipart/form-data") {
-		return badReq("unsupported_input", "multipart file upload is not supported by BGWHCM; use application/json with public media URLs or staged Base64 images")
+		return badReq("unsupported_input", "multipart file upload is not supported by BGWHCM; use application/json with public media URLs or staged Base64 media")
 	}
 
 	parsed, parseErr := wan3common.ParseRequest(c, info)
@@ -131,6 +133,15 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		return badReq("unsupported_model", fmt.Sprintf("model %q is not supported by BGWHCM (Prime models are excluded)", parsed.OriginModel))
 	}
 	tierResolution, ok := ResolutionTierForModel(parsed.OriginModel)
+	if !ok {
+		if upstreamTier, upstreamOK := ResolutionTierForModel(parsed.UpstreamModel); upstreamOK {
+			if originAliasTier, _, _, hasOriginAlias := billing_setting.InferResolutionFromModelName(parsed.OriginModel); hasOriginAlias && originAliasTier != upstreamTier {
+				return badReq("invalid_model_mapping", fmt.Sprintf("model mapping cannot change resolution tier from %s to %s", originAliasTier, upstreamTier))
+			}
+			tierResolution = upstreamTier
+			ok = true
+		}
+	}
 	if !ok {
 		return badReq("unsupported_model", fmt.Sprintf("model %q is not supported by BGWHCM; supported models: %s", parsed.OriginModel, strings.Join(ModelList, ", ")))
 	}
@@ -307,7 +318,7 @@ func buildBGWHCMMedia(items []wan3common.MediaItem, allowBase64Staging bool) ([]
 		return nil, "", fmt.Errorf("too many media items (%d); maximum allowed is %d", len(items), MaxTotalMedia)
 	}
 	result := make([]Media, 0, len(items))
-	var firstCount, lastCount, refImageCount, refAudioCount int
+	var firstCount, lastCount, refImageCount, refAudioCount, refVideoCount int
 	documentKind := ""
 	for _, item := range items {
 		mediaType, mediaURL := strings.TrimSpace(item.Type), strings.TrimSpace(item.URL)
@@ -317,7 +328,7 @@ func buildBGWHCMMedia(items []wan3common.MediaItem, allowBase64Staging bool) ([]
 				if !allowBase64Staging {
 					return nil, "", fmt.Errorf("%s: base64/data URI media input requires enabling Base64 staging for this channel/model, or provide a public http(s) URL", mediaType)
 				}
-				if err := ValidateBase64ImageDataURI(mediaURL); err != nil {
+				if err := validateBase64MediaDataURI(mediaURL, "image"); err != nil {
 					return nil, "", fmt.Errorf("%s: %w", mediaType, err)
 				}
 			} else if err := ValidatePublicMediaURL(mediaURL); err != nil {
@@ -334,12 +345,22 @@ func buildBGWHCMMedia(items []wan3common.MediaItem, allowBase64Staging bool) ([]
 				refImageCount++
 			}
 			result = append(result, Media{Kind: "image", Role: role, URL: mediaURL})
-		case "reference_audio":
-			if err := ValidatePublicMediaURL(mediaURL); err != nil {
+		case "reference_audio", "reference_video":
+			kind := "audio"
+			if mediaType == "reference_video" {
+				kind = "video"
+				refVideoCount++
+			} else {
+				refAudioCount++
+			}
+			if IsDataURI(mediaURL) && allowBase64Staging {
+				if err := validateBase64MediaDataURI(mediaURL, kind); err != nil {
+					return nil, "", fmt.Errorf("%s: %w", mediaType, err)
+				}
+			} else if err := ValidatePublicMediaURL(mediaURL); err != nil {
 				return nil, "", fmt.Errorf("%s: %w", mediaType, err)
 			}
-			refAudioCount++
-			result = append(result, Media{Kind: "audio", URL: mediaURL})
+			result = append(result, Media{Kind: kind, URL: mediaURL})
 		case "file", "link":
 			if documentKind != "" {
 				return nil, "", fmt.Errorf("file and link are mutually exclusive and only one file or link is allowed")
@@ -349,8 +370,6 @@ func buildBGWHCMMedia(items []wan3common.MediaItem, allowBase64Staging bool) ([]
 			}
 			documentKind = mediaType
 			result = append(result, Media{Kind: mediaType, URL: mediaURL})
-		case "reference_video":
-			return nil, "", fmt.Errorf("media type %s is not supported by BGWHCM yet", mediaType)
 		case "":
 			return nil, "", fmt.Errorf("media item type is required")
 		default:
@@ -364,13 +383,15 @@ func buildBGWHCMMedia(items []wan3common.MediaItem, allowBase64Staging bool) ([]
 		return nil, "", fmt.Errorf("at most one last_frame is allowed")
 	case lastCount > 0 && firstCount == 0:
 		return nil, "", fmt.Errorf("last_frame requires first_frame")
-	case (firstCount > 0 || lastCount > 0) && (refImageCount > 0 || refAudioCount > 0 || documentKind != ""):
-		return nil, "", fmt.Errorf("first_frame/last_frame cannot be combined with reference_image, reference_audio, file, or link")
+	case (firstCount > 0 || lastCount > 0) && (refImageCount > 0 || refAudioCount > 0 || refVideoCount > 0 || documentKind != ""):
+		return nil, "", fmt.Errorf("first_frame/last_frame cannot be combined with reference_image, reference_audio, reference_video, file, or link")
 	case refImageCount > MaxReferenceImages:
 		return nil, "", fmt.Errorf("at most %d reference_image items are allowed", MaxReferenceImages)
 	case refAudioCount > MaxReferenceAudios:
 		return nil, "", fmt.Errorf("at most %d reference_audio items are allowed", MaxReferenceAudios)
-	case refImageCount > 0 || refAudioCount > 0 || documentKind != "":
+	case refVideoCount > MaxReferenceVideos:
+		return nil, "", fmt.Errorf("at most %d reference_video items are allowed", MaxReferenceVideos)
+	case refImageCount > 0 || refAudioCount > 0 || refVideoCount > 0 || documentKind != "":
 		return result, constant.TaskActionReferenceGenerate, nil
 	case firstCount > 0 && lastCount > 0:
 		return result, constant.TaskActionFirstTailGenerate, nil
@@ -384,6 +405,72 @@ func (a *TaskAdaptor) EstimateBilling(_ *gin.Context, _ *relaycommon.RelayInfo) 
 		return nil
 	}
 	return map[string]float64{"seconds": float64(a.jobRequest.Duration)}
+}
+
+func (a *TaskAdaptor) EstimateVideoPerSecondBilling(
+	c *gin.Context,
+	_ *relaycommon.RelayInfo,
+	snapshot *billing_setting.VideoPricingSnapshot,
+) (*relaycommon.VideoPerSecondEstimate, *taskdto.TaskError) {
+	if a.jobRequest == nil {
+		return nil, service.TaskErrorWrapperLocal(
+			errors.New("BGWHCM request not validated"),
+			"invalid_request",
+			http.StatusBadRequest,
+		)
+	}
+	sentResolution, ok := billing_setting.NormalizeVideoResolution(a.jobRequest.Resolution)
+	if !ok {
+		return nil, service.TaskErrorWrapperLocal(
+			fmt.Errorf("invalid BGWHCM resolution %q", a.jobRequest.Resolution),
+			"invalid_resolution",
+			http.StatusBadRequest,
+		)
+	}
+	if _, rateOK := snapshot.RateForResolution(sentResolution); !rateOK {
+		return nil, service.TaskErrorWrapperLocal(
+			fmt.Errorf("video_per_second pricing is not configured for model %q at resolution %s", snapshot.ModelName, sentResolution),
+			"video_pricing_resolution_not_configured",
+			http.StatusBadRequest,
+		)
+	}
+	dur := float64(a.jobRequest.Duration)
+	estimate := &relaycommon.VideoPerSecondEstimate{
+		SentResolution:          sentResolution,
+		RequestedOutputSeconds:  dur,
+		PreConsumeOutputSeconds: dur,
+		InputDurationSource:     "none",
+	}
+	chargeInput := snapshot.HasPositiveInputVideoRate()
+	for i, item := range a.jobRequest.Media {
+		if item.Kind != "video" {
+			continue
+		}
+		estimate.HasInputVideo = true
+		estimate.InputVideoCount++
+		if !chargeInput {
+			estimate.InputDurationSource = "input_price_zero"
+			continue
+		}
+		probe, err := service.ProbeVideoURL(c.Request.Context(), item.URL, service.VideoProbeOptions{})
+		if err != nil {
+			return nil, service.TaskErrorWrapperLocal(
+				fmt.Errorf("could not determine duration for reference video at media[%d]", i),
+				"invalid_input_video", http.StatusBadRequest,
+			)
+		}
+		estimate.ProbedInputVideoSeconds += probe.DurationSeconds
+		estimate.InputDurationSource = "probed_input_media"
+	}
+	if estimate.ProbedInputVideoSeconds > MaxReferenceVideoSeconds ||
+		estimate.ProbedInputVideoSeconds+dur > wan3common.MaxDurationSeconds {
+		return nil, service.TaskErrorWrapperLocal(
+			errors.New("BGWHCM reference video total must not exceed 15 seconds and input plus output must not exceed 30 seconds"),
+			"input_video_duration_exceeded", http.StatusBadRequest,
+		)
+	}
+	estimate.PreConsumeInputSeconds = estimate.ProbedInputVideoSeconds
+	return estimate, nil
 }
 
 func (a *TaskAdaptor) BuildRequestURL(_ *relaycommon.RelayInfo) (string, error) {
@@ -825,14 +912,27 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 	case "succeeded", "completed":
 		result.Status = model.TaskStatusSuccess
 		result.Progress = taskcommon.ProgressComplete
-		if validURL, ok := validateVideoResultURL(item.VideoURL); ok {
+		validURL, hasValidURL := validateVideoResultURL(item.VideoURL)
+		downloadPath, hasDownloadPath := ValidateRelativeDownloadPath(item.DownloadURL)
+		if !hasValidURL && !hasDownloadPath {
+			return nil, fmt.Errorf("BGWHCM task succeeded without a valid video_url or download_url")
+		}
+		if hasValidURL {
 			result.Url = validURL
-			return result, nil
 		}
-		if _, ok := ValidateRelativeDownloadPath(item.DownloadURL); ok {
-			return result, nil
+		vu := &relaycommon.TaskVideoUsage{
+			RawOutputURL: validURL,
+			DownloadPath: downloadPath,
 		}
-		return nil, fmt.Errorf("BGWHCM task succeeded without a valid video_url or download_url")
+		if item.Seconds > 0 {
+			vu.OutputVideoSeconds = item.Seconds
+			vu.HasOutputDuration = true
+		}
+		if res, ok := billing_setting.NormalizeVideoResolution(job.Resolution); ok {
+			vu.Resolution = res
+		}
+		result.VideoUsage = vu
+		return result, nil
 	case "failed", "canceled", "cancelled":
 		result.Status = model.TaskStatusFailure
 		result.Progress = taskcommon.ProgressComplete

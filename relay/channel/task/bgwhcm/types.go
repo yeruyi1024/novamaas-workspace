@@ -13,12 +13,14 @@ import (
 )
 
 const (
-	ChannelName          = "bgwhcm"
-	MaxPromptRunes       = 20000
-	MaxReferenceImages   = 10
-	MaxReferenceAudios   = 5
-	MaxTotalMedia        = 20
-	MaxResponseBodyBytes = 4 << 20
+	ChannelName              = "bgwhcm"
+	MaxPromptRunes           = 20000
+	MaxReferenceImages       = 10
+	MaxReferenceAudios       = 5
+	MaxReferenceVideos       = 5
+	MaxReferenceVideoSeconds = 15
+	MaxTotalMedia            = 20
+	MaxResponseBodyBytes     = 4 << 20
 )
 
 var ModelList = []string{
@@ -106,7 +108,7 @@ func IsDataURI(raw string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "data:")
 }
 
-func ValidateBase64ImageDataURI(raw string) error {
+func validateBase64MediaDataURI(raw, kind string) error {
 	trimmed := strings.TrimSpace(raw)
 	metadata, encoded, ok := strings.Cut(trimmed, ",")
 	lowerMeta := strings.ToLower(strings.TrimSpace(metadata))
@@ -114,8 +116,8 @@ func ValidateBase64ImageDataURI(raw string) error {
 		return fmt.Errorf("media data URI must use base64 encoding")
 	}
 	contentType := strings.TrimSpace(strings.TrimSuffix(lowerMeta[5:], ";base64"))
-	if !strings.HasPrefix(contentType, "image/") {
-		return fmt.Errorf("media data URI must contain image media")
+	if !strings.HasPrefix(contentType, kind+"/") {
+		return fmt.Errorf("media data URI must contain %s media", kind)
 	}
 	if strings.TrimSpace(encoded) == "" {
 		return fmt.Errorf("media data URI payload must not be empty")
