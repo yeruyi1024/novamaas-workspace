@@ -376,6 +376,107 @@ Wan3 渠道的参数覆盖在请求格式转换和参数校验前执行。条件
 
 百炼旧模型（例如 Wan2.5）关闭音频仍使用 `metadata.parameters.audio: false`，类型及支持范围保持原有适配器行为。媒体类型和素材限制见[Wan3.0 官方文档](https://help.aliyun.com/zh/model-studio/wan3-video-generation-api-reference)。
 
+#### Wan3.0 分档模型（`wan3.0-video-480p` / `wan3.0-video-720p` / `wan3.0-video-1080p`）
+
+如需按分辨率分档调用 Wan3.0 视频生成，可直接使用以下三档公开模型：
+
+- `wan3.0-video-480p`（对应 `480P`）
+- `wan3.0-video-720p`（对应 `720P`）
+- `wan3.0-video-1080p`（对应 `1080P`）
+
+请求仍走现有接口 `POST /v1/videos` 或 `POST /v1/video/generations`（`Content-Type: application/json`，`Authorization: Bearer YOUR_API_KEY`），兼容万相官方 `input` / `parameters` 结构及已有扁平/`metadata` 写法。
+
+**能力与边界说明：**
+
+| 维度 | 当前支持 | 暂不支持（明确报错，不降级成文生） |
+| --- | --- | --- |
+| 模型 | `wan3.0-video-480p`、`wan3.0-video-720p`、`wan3.0-video-1080p` | `wan3.0-video-prime` 系列 |
+| 生成模式 | 文生视频、首帧图生视频、首尾帧图生视频、多参考图/参考音频生视频（最多 10 张 `reference_image`、最多 5 条 `reference_audio`，支持单独参考音频或与 `reference_image` 按序混用），参考文件 `file`、参考网页 `link`（二选一，最多一项，可与参考图和参考音频混用） | 参考视频（`reference_video`）、视频重绘、首尾帧与参考图、参考音频、文件或网页混用 |
+| 素材格式 | 公网可访问的 `http://` / `https://` 图片、参考音频、文件及网页 URL；默认支持有效图片 `data:image/<jpeg\|png\|webp>;base64,...`（由平台私有对象存储暂存为限时签名 HTTPS URL 后提交上游，原始 Base64 不透传上游） | `multipart/form-data`、音频/文件/网页 Base64、渠道显式关闭暂存/未命中模型白名单或平台未配置暂存策略时的图片 `data:` URI、非图片或类型不匹配的 Base64、`oss://`、`asset://` |
+| 兼容入参别名 | 除 `input.media` 及 `image` / `images` / `input.first_frame_url` / `input.last_frame_url` / `input.img_url` / `input.audio_url` 外，支持顶层 `first_frame_image`（首帧）与 `last_frame_image`（尾帧）；`input.audio_url` 在未提供显式 `input.media` 时回退为 `reference_audio`（公网 HTTP(S) 音频 URL）；提示词以 `input.prompt` / 顶层 `prompt` 为准，不解析顶层 `messages` | 非法字段类型/空值、`first_frame_image` / `last_frame_image` 与其他同槽位旧图片字段混用冲突、仅传尾帧无首帧、首尾帧与 `input.audio_url` / `reference_audio` 混用 |
+| 时长与数量 | 固定 `2`～`30` 秒整数（默认 `5` 秒），单次固定生成 `1` 条；参考音频时长等媒体约束由上游校验 | 自动时长（`-1`）、批量生成（`n > 1` / `copies > 1`） |
+| 分辨率与比例 | `parameters.resolution` 需与所选模型档位一致（缺省时按模型档位补齐）；`ratio` 支持 `adaptive`、`21:9`、`16:9`、`4:3`、`1:1`、`3:4`、`9:16` | 模型档位与 `resolution` / `size` 冲突 |
+| 其它参数 | `audio`（布尔值，仅控制输出视频音轨，不等同于输入参考音频）、`seed`（`-1` 或 `0`～`2147483647`）；文件或网页模式允许省略 `prompt_extend` 或传 `true` | 独立控制 `prompt_extend`、`watermark`、`negative_prompt`、`template` |
+
+> [!NOTE]
+> - 显式非空 `input.media` 优先于所有兼容图片/音频别名（包括 `first_frame_image` / `last_frame_image` / `image` / `images` / `input.audio_url`），不会重复叠加素材；未传显式 `input.media` 时，同一帧槽位不得同时通过多个别名传入。
+> - 仅实际传入图片 Base64 时才触发私有对象存储暂存上传，正常公网图片、参考音频、文件及网页 URL 零上传；暂存校验失败、渠道显式关闭/未配置暂存或上传失败时直接返回错误并退还预扣额度，绝不降级为文生视频。管理员可在请求快照中查看授权原始请求体及 URL 签名已脱敏的上游请求体。
+> - 分档模型按“对应分辨率档位单价 × 时长（秒）”在提交时预扣费（参考音频、文件与网页素材均不改变计费规则）；任务最终失败时平台自动全额退还预扣额度。
+
+文档或网页通过 `input.media` 传入对象。例如 `{"type":"file","url":"https://example.com/guide.pdf"}` 或 `{"type":"link","url":"https://example.com/article"}`。文档可用 PDF、PPTX 等上游支持的格式，网页需无需登录即可读取。网关使用公开 URL 透传给上游处理，并按生成视频的时长计费。
+
+##### (1) 文生视频示例（官方 `input` / `parameters` 写法）
+
+```bash
+curl --fail-with-body --request POST 'https://gateway.ai.shilijia.xyz/v1/videos' \
+  --header 'Authorization: Bearer YOUR_API_KEY' \
+  --header 'Content-Type: application/json' \
+  --data-raw '{
+  "model": "wan3.0-video-720p",
+  "parameters": {
+    "resolution": "720P",
+    "duration": 15,
+    "ratio": "9:16"
+  },
+  "input": {
+    "prompt": "阳光洒在海面上，海浪轻拍金色沙滩，航拍镜头缓慢推进，电影级质感"
+  }
+}'
+```
+
+##### (2) 首尾帧生视频示例
+
+```json
+{
+  "model": "wan3.0-video-720p",
+  "parameters": {
+    "resolution": "720P",
+    "duration": 5,
+    "ratio": "16:9",
+    "audio": true
+  },
+  "input": {
+    "prompt": "镜头从清晨庭院平滑过渡到暮色灯火，微风吹动树叶",
+    "media": [
+      { "type": "first_frame", "url": "https://example.com/start.png" },
+      { "type": "last_frame", "url": "https://example.com/end.png" }
+    ]
+  }
+}
+```
+
+##### (3) 多参考图生视频示例
+
+```json
+{
+  "model": "wan3.0-video-1080p",
+  "parameters": {
+    "resolution": "1080P",
+    "duration": 6,
+    "ratio": "16:9"
+  },
+  "input": {
+    "prompt": "参考人物在咖啡馆窗边自然交流，画面柔和电影感",
+    "media": [
+      { "type": "reference_image", "url": "https://example.com/ref-1.png" },
+      { "type": "reference_image", "url": "https://example.com/ref-2.png" }
+    ]
+  }
+}
+```
+
+##### (4) 查询状态与获取成片
+
+提交成功后，可通过以下两套现有查询接口获取状态与成片：
+
+- **OpenAI 视频接口**：`GET /v1/videos/{task_id}`
+  - 完成后返回 `status: "completed"`，成片地址位于 `metadata.url`（也可通过 `GET /v1/videos/{task_id}/content` 下载视频流，或通过 `GET /v1/videos/{task_id}/content-info` 查询下发模式）。
+- **网关兼容接口**：`GET /v1/video/generations/{task_id}`
+  - 返回统一状态 `data.status`（`queued` / `processing` / `succeeded` / `failed`），完成后同时提供 `data.url` 与 `data.result_url`。
+
+> [!TIP]
+> 成片临时链接或代理下载存在有效期限制；任务完成后请及时通过返回的直链或 `GET /v1/videos/{task_id}/content` 下载并转存至自有存储。若链接已过期，下载接口将返回 `410 Gone`。
+
 ### 2. 网关兼容视频任务轮询 (GET /v1/video/generations/{task_id})
 
 提供实时百分比进度（`progress`）的扩展状态展示：

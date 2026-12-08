@@ -1033,8 +1033,10 @@ func (channel *Channel) ValidateSettings() error {
 		}
 	}
 	if channelOtherSettings.Base64Staging != nil {
-		if channel.Type != constant.ChannelTypeVolcNative && channel.Type != constant.ChannelTypeDoubaoVideo {
-			return fmt.Errorf("base64_staging is only supported by Volc Native and DoubaoVideo channels")
+		if channel.Type != constant.ChannelTypeVolcNative &&
+			channel.Type != constant.ChannelTypeDoubaoVideo &&
+			channel.Type != constant.ChannelTypeBGWHCM {
+			return fmt.Errorf("base64_staging is only supported by Volc Native, DoubaoVideo, and BGWHCM channels")
 		}
 		policy := strings.TrimSpace(channelOtherSettings.Base64Staging.StoragePolicy)
 		if policy != "" && policy != StoragePolicyRelayMediaTemp {
@@ -1089,6 +1091,12 @@ func (channel *Channel) GetOtherSettings() dto.ChannelOtherSettings {
 			common.SysLog(fmt.Sprintf("failed to unmarshal setting: channel_id=%d, error=%v", channel.Id, err))
 			channel.OtherSettings = "{}" // 清空设置以避免后续错误
 			_ = channel.Save()           // 保存修改
+		}
+	}
+	if channel.Type == constant.ChannelTypeBGWHCM && setting.Base64Staging == nil {
+		setting.Base64Staging = &dto.Base64StagingSettings{
+			Enabled:       true,
+			StoragePolicy: StoragePolicyRelayMediaTemp,
 		}
 	}
 	return setting

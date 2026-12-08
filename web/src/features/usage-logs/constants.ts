@@ -217,6 +217,7 @@ export const TASK_PLATFORMS = {
   ALI: '17',
   DOUBAO_VIDEO: '54',
   VOLC_NATIVE: '61',
+  BGWHCM: '62',
 } as const
 
 // ============================================================================

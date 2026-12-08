@@ -30,7 +30,7 @@ var SunoModel2Action = map[string]string{
 
 func ShouldStoreVideoTaskRequestBody(channelType int) bool {
 	switch channelType {
-	case ChannelTypeAli, ChannelTypeDoubaoVideo, ChannelTypeVolcNative:
+	case ChannelTypeAli, ChannelTypeDoubaoVideo, ChannelTypeVolcNative, ChannelTypeBGWHCM:
 		return true
 	default:
 		return false

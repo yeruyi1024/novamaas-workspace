@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/runtimewatch"
+	taskbgwhcm "github.com/QuantumNous/new-api/relay/channel/task/bgwhcm"
 	channelsettings "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -115,9 +116,16 @@ func GetVideoContentInfo(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if channel.Type == constant.ChannelTypeBGWHCM && isBGWHCMTaskExpired(task) {
+		videoProxyError(c, http.StatusGone, "invalid_request_error", "Video content has expired")
+		return
+	}
 
 	response := videoContentInfoResponse{DeliveryMode: channelsettings.VideoContentDeliveryModeProxy}
 	videoURL := strings.TrimSpace(task.GetResultURL())
+	if channel.Type == constant.ChannelTypeBGWHCM {
+		videoURL = strings.TrimSpace(task.PrivateData.ResultURL)
+	}
 	if !shouldRedirectVideoContent(task, channel, videoURL) {
 		common.ApiSuccess(c, response)
 		return
@@ -142,6 +150,11 @@ func VideoProxy(c *gin.Context) {
 	taskID := c.Param("task_id")
 	task, channel, ok := getAuthorizedVideoTask(c)
 	if !ok {
+		return
+	}
+	isBGWHCM := channel.Type == constant.ChannelTypeBGWHCM
+	if isBGWHCM && isBGWHCMTaskExpired(task) {
+		videoProxyError(c, http.StatusGone, "invalid_request_error", "Video content has expired")
 		return
 	}
 	baseURL := channel.GetBaseURL()
@@ -178,6 +191,7 @@ func VideoProxy(c *gin.Context) {
 		return
 	}
 
+	forceServerProxy := false
 	switch channel.Type {
 	case constant.ChannelTypeGemini:
 		apiKey := task.PrivateData.Key
@@ -203,6 +217,20 @@ func VideoProxy(c *gin.Context) {
 	case constant.ChannelTypeOpenAI, constant.ChannelTypeSora:
 		videoURL = fmt.Sprintf("%s/v1/videos/%s/content", baseURL, task.GetUpstreamTaskID())
 		req.Header.Set("Authorization", "Bearer "+channel.Key)
+	case constant.ChannelTypeBGWHCM:
+		videoURL = strings.TrimSpace(task.PrivateData.ResultURL)
+		if videoURL == "" || isTaskProxyContentURL(videoURL, task.TaskID) {
+			resolvedURL, authKey, resolveErr := resolveBGWHCMDownloadURL(channel, task)
+			if resolveErr != nil {
+				logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to resolve BGWHCM download URL for task %s: %s", taskID, resolveErr.Error()))
+				videoProxyError(c, http.StatusBadGateway, "server_error", "Failed to fetch video content")
+				return
+			}
+			videoURL = resolvedURL
+			forceServerProxy = true
+			req.Header.Set("Authorization", "Bearer "+authKey)
+			videoClient.CheckRedirect = bgwhcmSafeRedirectCheck(proxy)
+		}
 	default:
 		// Video URL is stored in PrivateData.ResultURL (fallback to FailReason for old data)
 		videoURL = task.GetResultURL()
@@ -229,9 +257,15 @@ func VideoProxy(c *gin.Context) {
 		return
 	}
 
-	if shouldRedirectVideoContent(task, channel, videoURL) {
+	if !forceServerProxy && shouldRedirectVideoContent(task, channel, videoURL) {
 		c.Header("Cache-Control", "private, no-store")
 		c.Redirect(http.StatusFound, videoURL)
+		return
+	}
+
+	if isBGWHCM && isTaskProxyContentURL(videoURL, task.TaskID) {
+		logger.LogError(c.Request.Context(), fmt.Sprintf("Blocked self-referential video proxy URL for task %s", taskID))
+		videoProxyError(c, http.StatusBadGateway, "server_error", "Failed to fetch video content")
 		return
 	}
 
@@ -240,6 +274,11 @@ func VideoProxy(c *gin.Context) {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to parse URL %s: %s", videoURL, err.Error()))
 		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to create proxy request")
 		return
+	}
+	if isBGWHCM {
+		if rangeHeader := strings.TrimSpace(c.GetHeader("Range")); rangeHeader != "" {
+			req.Header.Set("Range", rangeHeader)
+		}
 	}
 
 	resp, err := client.Do(req)
@@ -250,7 +289,12 @@ func VideoProxy(c *gin.Context) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
+	if isBGWHCM && (resp.StatusCode == http.StatusGone || resp.StatusCode == http.StatusNotFound) {
+		logger.LogError(c.Request.Context(), fmt.Sprintf("Video content expired or unavailable (%d) for task %s", resp.StatusCode, taskID))
+		videoProxyError(c, http.StatusGone, "invalid_request_error", "Video content has expired or is no longer available")
+		return
+	}
+	if resp.StatusCode != http.StatusOK && !(isBGWHCM && resp.StatusCode == http.StatusPartialContent) {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Upstream returned status %d for %s", resp.StatusCode, videoURL))
 		videoProxyError(c, http.StatusBadGateway, "server_error",
 			fmt.Sprintf("Upstream service returned status %d", resp.StatusCode))
@@ -263,7 +307,11 @@ func VideoProxy(c *gin.Context) {
 		}
 	}
 
-	c.Writer.Header().Set("Cache-Control", "public, max-age=86400")
+	if isBGWHCM {
+		c.Writer.Header().Set("Cache-Control", "private, no-store")
+	} else {
+		c.Writer.Header().Set("Cache-Control", "public, max-age=86400")
+	}
 	c.Writer.WriteHeader(resp.StatusCode)
 	if _, err = io.Copy(c.Writer, resp.Body); err != nil {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to stream video content: %s", err.Error()))
@@ -301,4 +349,73 @@ func writeVideoDataURL(c *gin.Context, dataURL string) error {
 	c.Writer.WriteHeader(http.StatusOK)
 	_, err = c.Writer.Write(videoBytes)
 	return err
+}
+
+func isBGWHCMTaskExpired(task *model.Task) bool {
+	if task == nil || len(task.Data) == 0 {
+		return false
+	}
+	var sanitized taskbgwhcm.SanitizedTaskData
+	if err := common.Unmarshal(task.Data, &sanitized); err != nil {
+		return false
+	}
+	expiresAt := strings.TrimSpace(sanitized.ExpiresAt)
+	if expiresAt == "" {
+		return false
+	}
+	parsed, err := time.Parse(time.RFC3339, expiresAt)
+	if err != nil {
+		parsed, err = time.Parse(time.RFC3339Nano, expiresAt)
+		if err != nil {
+			return false
+		}
+	}
+	return time.Now().After(parsed)
+}
+
+func resolveBGWHCMDownloadURL(channel *model.Channel, task *model.Task) (string, string, error) {
+	if channel == nil || task == nil {
+		return "", "", fmt.Errorf("missing channel or task")
+	}
+	var sanitized taskbgwhcm.SanitizedTaskData
+	if len(task.Data) > 0 {
+		_ = common.Unmarshal(task.Data, &sanitized)
+	}
+	dlPath, ok := taskbgwhcm.ValidateRelativeDownloadPath(sanitized.DownloadPath)
+	if !ok {
+		return "", "", fmt.Errorf("missing valid BGWHCM download_path")
+	}
+	origin := strings.TrimRight(strings.TrimSpace(channel.GetBaseURL()), "/")
+	if origin == "" {
+		origin = strings.TrimRight(constant.ChannelBaseURLs[constant.ChannelTypeBGWHCM], "/")
+	}
+	parsedOrigin, err := url.Parse(origin)
+	if err != nil || (parsedOrigin.Scheme != "http" && parsedOrigin.Scheme != "https") || parsedOrigin.Hostname() == "" || parsedOrigin.User != nil {
+		return "", "", fmt.Errorf("invalid BGWHCM channel base URL")
+	}
+	authKey := strings.TrimSpace(task.PrivateData.Key)
+	if authKey == "" {
+		nextKey, _, keyErr := channel.GetNextEnabledKey()
+		if keyErr == nil {
+			authKey = strings.TrimSpace(nextKey)
+		}
+	}
+	if authKey == "" {
+		return "", "", fmt.Errorf("missing BGWHCM channel key")
+	}
+	return origin + dlPath, authKey, nil
+}
+
+func bgwhcmSafeRedirectCheck(proxy string) func(req *http.Request, via []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return fmt.Errorf("stopped after 5 redirects")
+		}
+		// Never forward BGWHCM Authorization credentials to a redirected target.
+		req.Header.Del("Authorization")
+		if err := validateVideoContentURL(req.URL.String(), proxy); err != nil {
+			return fmt.Errorf("redirect target blocked: %w", err)
+		}
+		return nil
+	}
 }

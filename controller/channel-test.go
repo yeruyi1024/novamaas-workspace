@@ -85,6 +85,8 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		// Volc Native accepts only Fire Ark's native /api/v3 routes, which
 		// cannot be represented by the generic channel-test request builder.
 		constant.ChannelTypeVolcNative,
+		// BGWHCM is a video-task-only channel; do not send chat probes or paid video tasks.
+		constant.ChannelTypeBGWHCM,
 	}
 	if lo.Contains(unsupportedTestChannelTypes, channel.Type) {
 		channelTypeName := constant.GetChannelTypeName(channel.Type)

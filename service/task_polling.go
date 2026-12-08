@@ -35,6 +35,10 @@ type TaskPollingAdaptor interface {
 	AdjustBillingOnComplete(task *model.Task, taskResult *relaycommon.TaskInfo) int
 }
 
+type taskDataSanitizer interface {
+	SanitizeTaskData(publicTaskID string, respBody []byte) []byte
+}
+
 // GetTaskAdaptorFunc 由 main 包注入，用于获取指定平台的任务适配器。
 // 打破 service -> relay -> relay/channel -> service 的循环依赖。
 var GetTaskAdaptorFunc func(platform constant.TaskPlatform) TaskPollingAdaptor
@@ -454,6 +458,13 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		logger.LogError(ctx, fmt.Sprintf("Task %s not found in taskM", taskId))
 		return fmt.Errorf("task %s not found", taskId)
 	}
+	if ch.Type == constant.ChannelTypeBGWHCM && task.Status == model.TaskStatusNotStart &&
+		task.SubmitTime > 0 && time.Now().Unix()-task.SubmitTime < 30 {
+		// Pre-submit intent row for an in-flight POST /api/portal/jobs: wait for
+		// the 30s grace window before polling so normal submissions do not race
+		// with the poller or log premature 404s, while crashed submissions still recover.
+		return nil
+	}
 	var pollStatus string
 	var pollHTTPStatus int
 	var pollError string
@@ -466,9 +477,10 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		}
 	}()
 	key := ch.Key
-	// New Volc Native and Ali tasks retain the exact key used at submission. The
-	// selector is a fallback for tasks created before that snapshot existed.
-	if (ch.Type == constant.ChannelTypeVolcNative || ch.Type == constant.ChannelTypeAli) && task.PrivateData.Key == "" {
+	// New Volc Native, Ali, and BGWHCM tasks retain the exact key used at
+	// submission. The selector is a fallback for tasks created before that
+	// snapshot existed.
+	if (ch.Type == constant.ChannelTypeVolcNative || ch.Type == constant.ChannelTypeAli || ch.Type == constant.ChannelTypeBGWHCM) && task.PrivateData.Key == "" {
 		selectedKey, _, keyErr := ch.GetNextEnabledKey()
 		if keyErr != nil {
 			pollError = keyErr.Error()
@@ -497,8 +509,19 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		return fmt.Errorf("readAll failed for task %s: %w", taskId, err)
 	}
 	pollBody = responseBody
+	if ch.Type == constant.ChannelTypeBGWHCM {
+		pollBody = nil
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			if sanitizer, ok := adaptor.(taskDataSanitizer); ok {
+				pollBody = sanitizeBGWHCMPollHistoryBody(sanitizer.SanitizeTaskData(task.TaskID, responseBody))
+			}
+		}
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		pollError = fmt.Sprintf("upstream HTTP %d", resp.StatusCode)
+		if ch.Type == constant.ChannelTypeBGWHCM {
+			return fmt.Errorf("fetchTask upstream HTTP %d for task %s", resp.StatusCode, taskId)
+		}
 		var upstreamError dto.GeneralErrorResponse
 		if common.Unmarshal(responseBody, &upstreamError) == nil {
 			if message := upstreamError.ToMessage(); message != "" {
@@ -535,6 +558,10 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		pollError = "upstream response parser returned no task result"
 		return fmt.Errorf("parseTaskResult failed for task %s: %s", taskId, pollError)
 	}
+	if ch.Type == constant.ChannelTypeBGWHCM && taskResult.TaskID != "" && taskResult.TaskID != task.GetUpstreamTaskID() {
+		pollError = fmt.Sprintf("mismatched upstream task id: got %s", taskResult.TaskID)
+		return fmt.Errorf("parseTaskResult failed for task %s: %s", taskId, pollError)
+	}
 	pollStatus = taskResult.Status
 	if taskResult.Reason != "" {
 		if pollError != "" {
@@ -544,7 +571,11 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		}
 	}
 
-	task.Data = redactVideoResponseBody(responseBody)
+	if sanitizer, ok := adaptor.(taskDataSanitizer); ok {
+		task.Data = sanitizer.SanitizeTaskData(task.TaskID, responseBody)
+	} else {
+		task.Data = redactVideoResponseBody(responseBody)
+	}
 
 	logger.LogDebug(ctx, "updateVideoSingleTask taskResult: %+v", taskResult)
 
@@ -586,7 +617,9 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	case model.TaskStatusQueued:
 		task.Progress = taskcommon.ProgressQueued
 	case model.TaskStatusInProgress:
-		task.Progress = taskcommon.ProgressInProgress
+		if ch.Type != constant.ChannelTypeBGWHCM || task.Progress == "" || task.Progress == "0%" || task.Progress == taskcommon.ProgressSubmitted || task.Progress == taskcommon.ProgressQueued {
+			task.Progress = taskcommon.ProgressInProgress
+		}
 		if task.StartTime == 0 {
 			task.StartTime = now
 		}
@@ -661,6 +694,21 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	}
 
 	return nil
+}
+
+func sanitizeBGWHCMPollHistoryBody(sanitized []byte) []byte {
+	var data map[string]any
+	if err := common.Unmarshal(sanitized, &data); err != nil {
+		return nil
+	}
+	if rawURL, ok := data["video_url"].(string); ok && rawURL != "" {
+		data["video_url"] = relaycommon.SanitizeURLForLog(rawURL)
+	}
+	out, err := common.Marshal(data)
+	if err != nil {
+		return nil
+	}
+	return out
 }
 
 func redactVideoResponseBody(body []byte) []byte {

@@ -169,3 +169,95 @@ func TestTokenFacingTaskDtoLeavesUnrelatedAndLegacyDataUntouched(t *testing.T) {
 	}
 	assert.JSONEq(t, `{"id":"something-else","status":"ok"}`, string(TokenFacingTaskDto(other).Data))
 }
+
+func TestVideoFetchByIDBGWHCMGenericAndOpenAIVideoResponses(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.Channel{}))
+	previousDB := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = previousDB })
+
+	platform := constant.TaskPlatform("62")
+	require.NoError(t, db.Create(&model.Task{
+		TaskID:     "task_bgw_ok",
+		UserId:     12,
+		Platform:   platform,
+		Status:     model.TaskStatusSuccess,
+		Progress:   "100%",
+		CreatedAt:  1700000000,
+		FinishTime: 1700000090,
+		Properties: model.Properties{OriginModelName: "wan3.0-video-720p"},
+		PrivateData: model.TaskPrivateData{
+			UpstreamTaskID: "task_bgw_ok",
+			ResultURL:      "https://media.example.com/clip.mp4",
+		},
+		Data: json.RawMessage(`{"id":"task_bgw_ok","status":"succeeded","progress":100,"video_url":"https://media.example.com/clip.mp4"}`),
+	}).Error)
+
+	require.NoError(t, db.Create(&model.Task{
+		TaskID:     "task_bgw_fail",
+		UserId:     12,
+		Platform:   platform,
+		Status:     model.TaskStatusFailure,
+		Progress:   "100%",
+		FailReason: "参考图片无法读取",
+		CreatedAt:  1700000000,
+		FinishTime: 1700000040,
+		Properties: model.Properties{OriginModelName: "wan3.0-video-720p"},
+		Data:       json.RawMessage(`{"id":"task_bgw_fail","status":"failed","error":"参考图片无法读取"}`),
+	}).Error)
+
+	// 1. /v1/video/generations/:task_id returns both data.url and data.result_url with simplified status.
+	genCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	genCtx.Request = httptest.NewRequest(http.MethodGet, "/v1/video/generations/task_bgw_ok", nil)
+	genCtx.Request.RequestURI = "/v1/video/generations/task_bgw_ok"
+	genCtx.Params = gin.Params{{Key: "task_id", Value: "task_bgw_ok"}}
+	genCtx.Set("id", 12)
+	body, taskErr := videoFetchByIDRespBodyBuilder(genCtx)
+	require.Nil(t, taskErr)
+	assert.Equal(t, "success", gjson.GetBytes(body, "code").String())
+	assert.Equal(t, "task_bgw_ok", gjson.GetBytes(body, "data.task_id").String())
+	assert.Equal(t, "succeeded", gjson.GetBytes(body, "data.status").String())
+	assert.Equal(t, "https://media.example.com/clip.mp4", gjson.GetBytes(body, "data.url").String())
+	assert.Equal(t, "https://media.example.com/clip.mp4", gjson.GetBytes(body, "data.result_url").String())
+	assert.Equal(t, "wan3.0-video-720p", gjson.GetBytes(body, "data.model_name").String())
+	assert.True(t, gjson.GetBytes(body, "data.error").Type == gjson.Null)
+
+	// 2. /v1/videos/:task_id returns OpenAI video object with metadata.url.
+	oaiCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	oaiCtx.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/task_bgw_ok", nil)
+	oaiCtx.Request.RequestURI = "/v1/videos/task_bgw_ok"
+	oaiCtx.Params = gin.Params{{Key: "task_id", Value: "task_bgw_ok"}}
+	oaiCtx.Set("id", 12)
+	oaiBody, taskErr := videoFetchByIDRespBodyBuilder(oaiCtx)
+	require.Nil(t, taskErr)
+	assert.Equal(t, "task_bgw_ok", gjson.GetBytes(oaiBody, "id").String())
+	assert.Equal(t, "completed", gjson.GetBytes(oaiBody, "status").String())
+	assert.Equal(t, "wan3.0-video-720p", gjson.GetBytes(oaiBody, "model").String())
+	assert.Equal(t, int64(1700000090), gjson.GetBytes(oaiBody, "completed_at").Int())
+	assert.Equal(t, "https://media.example.com/clip.mp4", gjson.GetBytes(oaiBody, "metadata.url").String())
+
+	// 3. Failed task exposes error reason and never leaks FailReason as url/result_url.
+	failGenCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	failGenCtx.Request = httptest.NewRequest(http.MethodGet, "/v1/video/generations/task_bgw_fail", nil)
+	failGenCtx.Request.RequestURI = "/v1/video/generations/task_bgw_fail"
+	failGenCtx.Params = gin.Params{{Key: "task_id", Value: "task_bgw_fail"}}
+	failGenCtx.Set("id", 12)
+	failBody, taskErr := videoFetchByIDRespBodyBuilder(failGenCtx)
+	require.Nil(t, taskErr)
+	assert.Equal(t, "failed", gjson.GetBytes(failBody, "data.status").String())
+	assert.Equal(t, "参考图片无法读取", gjson.GetBytes(failBody, "data.error").String())
+	assert.Empty(t, gjson.GetBytes(failBody, "data.url").String())
+	assert.Empty(t, gjson.GetBytes(failBody, "data.result_url").String())
+
+	// 4. Cross-user lookup denied.
+	otherCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	otherCtx.Request = httptest.NewRequest(http.MethodGet, "/v1/video/generations/task_bgw_ok", nil)
+	otherCtx.Request.RequestURI = "/v1/video/generations/task_bgw_ok"
+	otherCtx.Params = gin.Params{{Key: "task_id", Value: "task_bgw_ok"}}
+	otherCtx.Set("id", 99)
+	_, taskErr = videoFetchByIDRespBodyBuilder(otherCtx)
+	require.NotNil(t, taskErr)
+	assert.Equal(t, "task_not_exist", taskErr.Code)
+}

@@ -139,7 +139,7 @@ export function RelayMediaPolicyForm({
                     </FormLabel>
                     <FormDescription>
                       {t(
-                        'A Volc Native or DoubaoVideo channel must also enable Base64 staging before this policy is used.'
+                        'A supported relay channel must also enable Base64 staging before this policy is used.'
                       )}
                     </FormDescription>
                   </div>

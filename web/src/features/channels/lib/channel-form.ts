@@ -21,6 +21,7 @@ import { z } from 'zod'
 import {
   BASE64_STAGING_CHANNEL_TYPES,
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
+  CHANNEL_TYPE_BGWHCM,
   CHANNEL_TYPE_DOUBAO_VIDEO,
   CHANNEL_TYPE_NEW_API,
   CHANNEL_TYPE_VOLC_NATIVE,
@@ -555,7 +556,7 @@ export function transformChannelToFormDefaults(
   let claudeBetaQuery = false
   let disableTaskPollingSleep = false
   let returnTaskIdCompat = false
-  let base64StagingEnabled = false
+  let base64StagingEnabled = channel.type === CHANNEL_TYPE_BGWHCM
   let base64StagingModels = ''
   let videoContentDeliveryMode: 'proxy' | 'redirect' = 'proxy'
   let upstreamModelUpdateCheckEnabled = false
@@ -579,7 +580,9 @@ export function transformChannelToFormDefaults(
       claudeBetaQuery = parsed.claude_beta_query === true
       disableTaskPollingSleep = parsed.disable_task_polling_sleep === true
       returnTaskIdCompat = parsed.return_task_id_compat === true
-      base64StagingEnabled = parsed.base64_staging?.enabled === true
+      if (parsed.base64_staging != null) {
+        base64StagingEnabled = parsed.base64_staging.enabled === true
+      }
       base64StagingModels = Array.isArray(parsed.base64_staging?.models)
         ? parsed.base64_staging.models.join(',')
         : ''
@@ -795,21 +798,26 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     delete settingsObj.return_task_id_compat
   }
 
-  if (
-    BASE64_STAGING_CHANNEL_TYPES.has(formData.type) &&
-    formData.base64_staging_enabled === true
-  ) {
-    settingsObj.base64_staging = {
-      enabled: true,
-      storage_policy: 'relay_media_temp',
-      models: [
-        ...new Set(
-          String(formData.base64_staging_models || '')
-            .split(',')
-            .map((model) => model.trim())
-            .filter(Boolean)
-        ),
-      ],
+  if (BASE64_STAGING_CHANNEL_TYPES.has(formData.type)) {
+    if (formData.base64_staging_enabled === true) {
+      settingsObj.base64_staging = {
+        enabled: true,
+        storage_policy: 'relay_media_temp',
+        models: [
+          ...new Set(
+            String(formData.base64_staging_models || '')
+              .split(',')
+              .map((model) => model.trim())
+              .filter(Boolean)
+          ),
+        ],
+      }
+    } else if (formData.type === CHANNEL_TYPE_BGWHCM) {
+      settingsObj.base64_staging = {
+        enabled: false,
+      }
+    } else if ('base64_staging' in settingsObj) {
+      delete settingsObj.base64_staging
     }
   } else if ('base64_staging' in settingsObj) {
     delete settingsObj.base64_staging

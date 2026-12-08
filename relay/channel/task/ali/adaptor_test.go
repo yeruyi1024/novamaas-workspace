@@ -318,6 +318,14 @@ func TestWan3RequestCompatibility(t *testing.T) {
 			parameters: `{"resolution":"720P","duration":5,"prompt_extend":true}`,
 			media:      true, seconds: 5,
 		},
+		{
+			name:          "tiered 720p 15s 9:16 customer sample mapped to wan3.0-video",
+			body:          `{"model":"wan3.0-video-720p","input":{"prompt":"竖屏实拍，镜头固定。\n0–15秒，窗帘随微风摆动。"},"parameters":{"resolution":"720P","duration":15,"ratio":"9:16"}}`,
+			parameters:    `{"resolution":"720P","duration":15,"ratio":"9:16","prompt_extend":true}`,
+			input:         `{"prompt":"竖屏实拍，镜头固定。\n0–15秒，窗帘随微风摆动。"}`,
+			seconds:       15,
+			upstreamModel: "wan3.0-video",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -328,7 +336,7 @@ func TestWan3RequestCompatibility(t *testing.T) {
 			info := testRelayInfo()
 			adaptor := &TaskAdaptor{}
 			if tt.upstreamModel != "" {
-				c.Set("model_mapping", `{"public-video":"wan3.0-video"}`)
+				c.Set("model_mapping", `{"public-video":"wan3.0-video","wan3.0-video-720p":"wan3.0-video"}`)
 			}
 			require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
 			if tt.upstreamModel != "" {
@@ -459,4 +467,26 @@ func TestWan3ChannelParameterOverrides(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAliWan3UnaffectedByBGWHCMTopLevelFrameAliases(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	body := `{"model":"wan3.0-video","prompt":"a cat","first_frame_image":123,"messages":[{"role":"user","content":"ignored"}]}`
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+
+	info := testRelayInfo()
+	adaptor := &TaskAdaptor{}
+	require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+	assert.Equal(t, constant.TaskActionTextGenerate, info.Action)
+
+	reader, err := adaptor.BuildRequestBody(c, info)
+	require.NoError(t, err)
+	raw, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	var sent wan3VideoRequest
+	require.NoError(t, common.Unmarshal(raw, &sent))
+	assert.Equal(t, "a cat", sent.Input.Prompt)
+	assert.Empty(t, sent.Input.Media)
 }

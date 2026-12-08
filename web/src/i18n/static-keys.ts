@@ -45,6 +45,13 @@ export const STATIC_I18N_KEYS = [
   'Use an upstream model ID or a mapped alias',
   'Use native /api/v3 endpoints. Model mapping rewrites only the top-level model field; parameter overrides are not supported.',
 
+  // BGWHCM channel
+  'BGWHCM',
+  'BGWHCM API Key',
+  'Default: https://www.bgwhcm.com',
+  'Tiered Wan3.0 video models: wan3.0-video-480p, wan3.0-video-720p, wan3.0-video-1080p',
+  'Supports single-clip Wan3.0 video (wan3.0-video-480p/720p/1080p, fixed 2-30s) with public HTTP(S) image, reference audio, file, and link URLs and Base64 image staging (enabled by default). Prime, batch generation, reference video, auto duration, and channel connectivity testing are not supported.',
+
   // Header navigation
   'Home',
   'Console',

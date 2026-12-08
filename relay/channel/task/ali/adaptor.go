@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
+	"github.com/QuantumNous/new-api/relay/channel/task/wan3common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -151,84 +152,11 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	if !strings.HasPrefix(mappedInfo.UpstreamModelName, "wan3.0") {
 		return relaycommon.ValidateMultipartDirect(c, info)
 	}
-	var fields map[string]any
-	if err := common.UnmarshalBodyReusable(c, &fields); err != nil {
-		return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
+	parsed, parseErr := wan3common.ParseRequest(c, info)
+	if parseErr != nil {
+		return parseErr
 	}
-	if len(mappedInfo.ParamOverride) > 0 {
-		// Apply channel rules to the client format before size conversion and
-		// validation. Keep the reusable original body intact for snapshots/retries.
-		storage, err := common.GetBodyStorage(c)
-		if err != nil {
-			return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
-		}
-		body, err := storage.Bytes()
-		if err != nil {
-			return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
-		}
-		body, err = relaycommon.ApplyParamOverrideWithRelayInfo(body, &mappedInfo)
-		if err != nil {
-			if overrideErr, ok := relaycommon.AsParamOverrideReturnError(err); ok {
-				return service.TaskErrorFromAPIError(relaycommon.NewAPIErrorFromParamOverride(overrideErr))
-			}
-			return service.TaskErrorWrapperLocal(err, "invalid_parameter_override", http.StatusBadRequest)
-		}
-		info.ParamOverrideAudit = mappedInfo.ParamOverrideAudit
-		req = relaycommon.TaskSubmitReq{}
-		fields = nil
-		if err := common.Unmarshal(body, &req); err != nil {
-			return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
-		}
-		if err := common.Unmarshal(body, &fields); err != nil {
-			return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
-		}
-		if req.Model != mappedInfo.OriginModelName {
-			return service.TaskErrorWrapperLocal(fmt.Errorf("use model mapping to change the model"), "invalid_parameter_override", http.StatusBadRequest)
-		}
-	}
-	// Legacy metadata wins over official nested fields, which win over flat
-	// fields. Merge individual keys so a nested audio flag does not drop ratio.
-	parameters := make(map[string]any)
-	for _, key := range []string{"audio", "ratio", "resolution", "prompt_extend", "watermark", "seed"} {
-		if value, ok := fields[key]; ok {
-			parameters[key] = value
-		}
-	}
-	if _, exists := fields["duration"]; exists {
-		parameters["duration"] = req.Duration
-	}
-	input := make(map[string]any)
-	for _, source := range []map[string]any{fields, req.Metadata} {
-		for _, key := range []string{"input", "parameters"} {
-			value, exists := source[key]
-			if !exists {
-				continue
-			}
-			nested, ok := value.(map[string]any)
-			if !ok {
-				return service.TaskErrorWrapperLocal(fmt.Errorf("%s must be an object", key), "invalid_request", http.StatusBadRequest)
-			}
-			target := input
-			if key == "parameters" {
-				target = parameters
-			}
-			for name, value := range nested {
-				target[name] = value
-			}
-		}
-	}
-	if req.Metadata == nil {
-		req.Metadata = make(map[string]any)
-	}
-	req.Metadata["input"] = input
-	req.Metadata["parameters"] = parameters
-	if strings.TrimSpace(req.Model) == "" {
-		return service.TaskErrorWrapperLocal(fmt.Errorf("model field is required"), "missing_model", http.StatusBadRequest)
-	}
-	aliReq, err := convertToWan3Request(mappedInfo.UpstreamModelName, req)
-	if err != nil {
-		return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
-	}
+	aliReq := buildAliWan3Request(parsed)
 	if strings.TrimSpace(aliReq.Input.Prompt) == "" && len(aliReq.Input.Media) == 0 {
 		return service.TaskErrorWrapperLocal(fmt.Errorf("prompt or media is required"), "invalid_request", http.StatusBadRequest)
 	}
@@ -237,7 +165,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		info.Action = constant.TaskActionGenerate
 	}
 	a.wan3Request = aliReq
-	c.Set("task_request", req)
+	c.Set("task_request", parsed.TaskReq)
 	return nil
 }
 
@@ -277,37 +205,8 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	return bytes.NewReader(bodyBytes), nil
 }
 
-var (
-	size480p = []string{
-		"832*480",
-		"480*832",
-		"624*624",
-	}
-	size720p = []string{
-		"1280*720",
-		"720*1280",
-		"960*960",
-		"1088*832",
-		"832*1088",
-	}
-	size1080p = []string{
-		"1920*1080",
-		"1080*1920",
-		"1440*1440",
-		"1632*1248",
-		"1248*1632",
-	}
-)
-
 func sizeToResolution(size string) (string, error) {
-	if lo.Contains(size480p, size) {
-		return "480P", nil
-	} else if lo.Contains(size720p, size) {
-		return "720P", nil
-	} else if lo.Contains(size1080p, size) {
-		return "1080P", nil
-	}
-	return "", fmt.Errorf("invalid size: %s", size)
+	return wan3common.SizeToResolution(size)
 }
 
 func ProcessAliOtherRatios(aliReq *AliVideoRequest) (map[string]float64, error) {
@@ -769,111 +668,47 @@ type wan3VideoParameters struct {
 	Seed         *int           `json:"seed,omitempty"`
 }
 
-func convertToWan3Request(upstreamModel string, req relaycommon.TaskSubmitReq) (*wan3VideoRequest, error) {
-	duration := req.Duration
-	if duration == 0 && req.Seconds != "" {
-		var err error
-		duration, err = strconv.Atoi(req.Seconds)
-		if err != nil {
-			return nil, fmt.Errorf("invalid seconds: %w", err)
+func buildAliWan3Request(parsed *wan3common.ParsedRequest) *wan3VideoRequest {
+	duration := parsed.EffectiveDuration()
+	resolution := "720P"
+	if parsed.Resolution != "" {
+		resolution = parsed.Resolution
+	} else if parsed.SizeResolution != "" {
+		resolution = parsed.SizeResolution
+	}
+	ratio := parsed.Ratio
+	if ratio == "" {
+		ratio = parsed.SizeRatio
+	}
+	promptExtend := parsed.PromptExtend
+	if promptExtend == nil {
+		promptExtend = lo.ToPtr(dto.BoolValue(true))
+	}
+
+	var media []AliVideoMedia
+	if len(parsed.Media) > 0 {
+		media = make([]AliVideoMedia, len(parsed.Media))
+		for i, item := range parsed.Media {
+			media[i] = AliVideoMedia{Type: item.Type, URL: item.URL}
 		}
 	}
-	if duration == 0 {
-		duration = 5
-	}
-	request := &wan3VideoRequest{
-		Model: upstreamModel,
-		Input: AliVideoInput{Prompt: req.Prompt, ImgURL: firstTaskImage(req)},
+
+	return &wan3VideoRequest{
+		Model: parsed.UpstreamModel,
+		Input: AliVideoInput{
+			Prompt:         parsed.Prompt,
+			Media:          media,
+			NegativePrompt: parsed.NegativePrompt,
+			Template:       parsed.Template,
+		},
 		Parameters: &wan3VideoParameters{
-			Resolution:   "720P",
-			Size:         req.Size,
+			Resolution:   resolution,
+			Ratio:        ratio,
 			Duration:     &duration,
-			PromptExtend: lo.ToPtr(dto.BoolValue(true)),
+			Audio:        parsed.Audio,
+			PromptExtend: promptExtend,
+			Watermark:    parsed.Watermark,
+			Seed:         parsed.Seed,
 		},
 	}
-	if req.Metadata != nil {
-		metadata, err := common.Marshal(req.Metadata)
-		if err != nil {
-			return nil, err
-		}
-		if err := common.Unmarshal(metadata, request); err != nil {
-			return nil, err
-		}
-	}
-	if request.Model != upstreamModel {
-		return nil, fmt.Errorf("can't change model with metadata")
-	}
-	parameters := request.Parameters
-	if parameters == nil || parameters.Duration == nil {
-		return nil, fmt.Errorf("parameters and duration cannot be null")
-	}
-	if *parameters.Duration < 2 || *parameters.Duration > min(30, relaycommon.MaxTaskDurationSeconds) {
-		return nil, fmt.Errorf("wan3.0 duration must be between 2 and 30 seconds; automatic duration is not supported")
-	}
-	// Convert legacy size into the official resolution and ratio. Explicit
-	// resolution/ratio take precedence over values derived from pixel dimensions.
-	if parameters.Size != "" {
-		parameters.Size = strings.ReplaceAll(strings.ToLower(parameters.Size), "x", "*")
-		pixelSize := strings.Contains(parameters.Size, "*")
-		resolution := strings.ToUpper(parameters.Size)
-		if pixelSize {
-			var err error
-			resolution, err = sizeToResolution(parameters.Size)
-			if err != nil {
-				return nil, err
-			}
-		} else if !strings.HasSuffix(resolution, "P") {
-			resolution += "P"
-		}
-		explicitParameters, _ := req.Metadata["parameters"].(map[string]any)
-		if _, explicitResolution := explicitParameters["resolution"]; !explicitResolution {
-			parameters.Resolution = resolution
-		}
-		if parameters.Ratio == "" && pixelSize {
-			parts := strings.Split(parameters.Size, "*")
-			width, _ := strconv.Atoi(parts[0])
-			height, _ := strconv.Atoi(parts[1])
-			x, y := width, height
-			for y != 0 {
-				x, y = y, x%y
-			}
-			parameters.Ratio = fmt.Sprintf("%d:%d", width/x, height/x)
-			switch parameters.Size {
-			case "832*480":
-				parameters.Ratio = "16:9"
-			case "480*832":
-				parameters.Ratio = "9:16"
-			case "1088*832", "1632*1248":
-				parameters.Ratio = "4:3"
-			case "832*1088", "1248*1632":
-				parameters.Ratio = "3:4"
-			}
-		}
-		parameters.Size = ""
-	}
-	parameters.Resolution = strings.ToUpper(parameters.Resolution)
-	if !lo.Contains([]string{"480P", "720P", "1080P"}, parameters.Resolution) {
-		return nil, fmt.Errorf("wan3.0 resolution must be 480P, 720P, or 1080P")
-	}
-	if parameters.Ratio != "" && !lo.Contains([]string{"adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}, parameters.Ratio) {
-		return nil, fmt.Errorf("invalid wan3.0 ratio")
-	}
-	if len(request.Input.Media) == 0 {
-		firstFrame := firstNonEmpty(request.Input.FirstFrameURL, request.Input.ImgURL, firstTaskImage(req))
-		lastFrame := firstNonEmpty(request.Input.LastFrameURL, secondTaskImage(req))
-		for _, media := range []AliVideoMedia{
-			{Type: "first_frame", URL: firstFrame},
-			{Type: "last_frame", URL: lastFrame},
-			{Type: "reference_audio", URL: request.Input.AudioURL},
-		} {
-			if media.URL != "" {
-				request.Input.Media = append(request.Input.Media, media)
-			}
-		}
-	}
-	request.Input.ImgURL = ""
-	request.Input.FirstFrameURL = ""
-	request.Input.LastFrameURL = ""
-	request.Input.AudioURL = ""
-	return request, nil
 }

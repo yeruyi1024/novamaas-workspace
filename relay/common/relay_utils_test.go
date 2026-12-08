@@ -56,6 +56,25 @@ func TestSanitizeURLForLogKeepsURLWithoutSensitiveQuery(t *testing.T) {
 	assert.Equal(t, rawURL, got)
 }
 
+func TestSanitizeURLForLogMasksAliyunOSSSignedQueryValues(t *testing.T) {
+	rawURL := "https://bucket.oss-cn-hangzhou.aliyuncs.com/temporary/relay-media/bgwhcm/01.png?x-oss-credential=LTAIsecret/20261208/cn-hangzhou/oss/aliyun_v4_request&x-oss-signature=sig123456&x-oss-security-token=sts-secret&OSSAccessKeyId=LTAIv1&x-oss-expires=3600"
+
+	got := SanitizeURLForLog(rawURL)
+
+	assert.NotContains(t, got, "LTAIsecret")
+	assert.NotContains(t, got, "sig123456")
+	assert.NotContains(t, got, "sts-secret")
+	assert.NotContains(t, got, "LTAIv1")
+	parsedURL, err := url.Parse(got)
+	require.NoError(t, err)
+	query := parsedURL.Query()
+	assert.Equal(t, "***masked***", query.Get("x-oss-credential"))
+	assert.Equal(t, "***masked***", query.Get("x-oss-signature"))
+	assert.Equal(t, "***masked***", query.Get("x-oss-security-token"))
+	assert.Equal(t, "***masked***", query.Get("OSSAccessKeyId"))
+	assert.Equal(t, "3600", query.Get("x-oss-expires"))
+}
+
 func TestValidateMultipartDirectNormalizesImageField(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	body := strings.NewReader(`{"model":"wan2.7-i2v","prompt":"animate","image":" https://example.com/first.png "}`)

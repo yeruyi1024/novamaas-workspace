@@ -142,6 +142,7 @@ import {
   BASE64_STAGING_CHANNEL_TYPES,
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
   CHANNEL_STATUS_LABELS,
+  CHANNEL_TYPE_BGWHCM,
   CHANNEL_TYPE_DOUBAO_VIDEO,
   CHANNEL_TYPE_OPTIONS,
   CHANNEL_TYPE_VOLC_NATIVE,
@@ -165,6 +166,7 @@ import {
   transformChannelToFormDefaults,
   type ChannelFormValues,
   deduplicateKeys,
+  getChannelTypeConfig,
   getChannelTypeIcon,
   getKeyPromptForType,
   parseModelsString,
@@ -361,6 +363,8 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     (values.http2_connection_shards != null &&
       values.http2_connection_shards > 1) ||
     values.claude_beta_query ||
+    (BASE64_STAGING_CHANNEL_TYPES.has(values.type) &&
+      values.base64_staging_enabled) ||
     values.upstream_model_update_check_enabled ||
     values.upstream_model_update_auto_sync_enabled ||
     values.upstream_model_update_ignored_models?.trim()
@@ -917,6 +921,10 @@ export function ChannelMutateDrawer({
 
   // Get basic models for the current channel type
   const basicModels = useMemo(() => {
+    const configuredModels = getChannelTypeConfig(currentType).supportedModels
+    if (configuredModels?.length) {
+      return configuredModels
+    }
     if (!allModelsList.length) return []
     // Filter models based on common patterns for specific types
     if (currentType === 1) {
@@ -1054,7 +1062,7 @@ export function ChannelMutateDrawer({
     currentPassThroughBodyEnabled ||
     isKimiPassthrough ||
     currentDisableTaskPollingSleep ||
-    currentBase64StagingEnabled ||
+    (supportsBase64Staging && currentBase64StagingEnabled) ||
     (currentType === CHANNEL_TYPE_DOUBAO_VIDEO &&
       currentVideoContentDeliveryMode === 'redirect') ||
     currentProxy?.trim() ||
@@ -1317,6 +1325,22 @@ export function ChannelMutateDrawer({
       if (!currentBaseUrlValue || currentBaseUrlValue === '') {
         form.setValue('base_url', 'https://ark.cn-beijing.volces.com')
       }
+    }
+
+    if (currentType === CHANNEL_TYPE_BGWHCM) {
+      const currentBaseUrlValue = form.getValues('base_url')
+      if (!currentBaseUrlValue || currentBaseUrlValue === '') {
+        form.setValue('base_url', 'https://www.bgwhcm.com')
+      }
+      if (!form.getFieldState('base64_staging_enabled').isDirty) {
+        form.setValue('base64_staging_enabled', true, {
+          shouldDirty: false,
+        })
+      }
+    } else if (!form.getFieldState('base64_staging_enabled').isDirty) {
+      form.setValue('base64_staging_enabled', false, {
+        shouldDirty: false,
+      })
     }
 
     // Type 18 (Xunfei) - set default other (version)
@@ -4380,7 +4404,7 @@ export function ChannelMutateDrawer({
                                           </FormLabel>
                                           <FormDescription>
                                             {t(
-                                              'Upload Base64 images and videos to private object storage and send signed URLs to Volc Native or DoubaoVideo.'
+                                              'Buckets stay private. The platform uploads Base64 media, sends a signed HTTPS URL upstream, and deletes the object after task completion or the retention deadline.'
                                             )}
                                           </FormDescription>
                                         </div>

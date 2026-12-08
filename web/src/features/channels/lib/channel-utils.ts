@@ -22,6 +22,7 @@ import { formatTimestampToDate } from '@/lib/format'
 import {
   CHANNEL_STATUS_CONFIG,
   CHANNEL_TYPES,
+  CHANNEL_TYPE_BGWHCM,
   CHANNEL_TYPE_VOLC_NATIVE,
   MULTI_KEY_STATUS_CONFIG,
   RESPONSE_TIME_CONFIG,
@@ -139,6 +140,7 @@ export function getChannelTypeIcon(type: number): string {
     55: 'OpenAI', // Sora
     54: 'Doubao', // DoubaoVideo
     56: 'Replicate', // Replicate
+    [CHANNEL_TYPE_BGWHCM]: 'OpenAI', // BGWHCM
 
     // Tools & Platforms
     37: 'Dify', // Dify

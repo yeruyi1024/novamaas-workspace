@@ -82,3 +82,18 @@ type TaskAdaptor interface {
 type OpenAIVideoConverter interface {
 	ConvertToOpenAIVideo(originTask *model.Task) ([]byte, error)
 }
+
+// TaskSubmitLifecycle is an optional interface for task adaptors that handle
+// non-200 submit responses (e.g. 201/202, 409 duplicate_id), submit-unknown
+// recovery on transport/5xx failures, and deferred client response writing
+// after task persistence succeeds.
+type TaskSubmitLifecycle interface {
+	HandleSubmitResult(c *gin.Context, resp *http.Response, reqErr error, info *relaycommon.RelayInfo) (taskID string, taskData []byte, initialStatus model.TaskStatus, pendingReconcile bool, err *taskdto.TaskError)
+	WriteSubmitResponse(c *gin.Context, info *relaycommon.RelayInfo, taskData []byte)
+}
+
+// TaskDataSanitizer is an optional interface for task adaptors that sanitize
+// upstream responses before persisting them to Task.Data.
+type TaskDataSanitizer interface {
+	SanitizeTaskData(publicTaskID string, respBody []byte) []byte
+}

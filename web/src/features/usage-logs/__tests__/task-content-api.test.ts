@@ -43,9 +43,11 @@ describe('task information API', () => {
     ['17', '/v1/video/generations/task%2F1'],
     ['61', '/api/v3/contents/generations/tasks/task%2F1'],
     ['54', '/v1/video/generations/task%2F1'],
+    ['62', '/v1/video/generations/task%2F1'],
   ])(
     'uses the platform endpoint for channel type %s',
     async (platform, path) => {
+      expect(canGetTaskInformation(platform)).toBe(true)
       await getTaskInformation('task/1', platform)
 
       expect(api.get).toHaveBeenCalledWith(path, {

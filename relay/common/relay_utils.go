@@ -88,14 +88,19 @@ func isSensitiveURLQueryKey(key string) bool {
 		"signature",
 		"sig",
 		"awsaccesskeyid",
+		"ossaccesskeyid",
 		"x-amz-credential",
 		"x-amz-security-token",
-		"x-amz-signature":
+		"x-amz-signature",
+		"x-oss-credential",
+		"x-oss-security-token",
+		"x-oss-signature":
 		return true
 	}
 	return strings.Contains(normalized, "token") ||
 		strings.Contains(normalized, "secret") ||
-		strings.Contains(normalized, "signature")
+		strings.Contains(normalized, "signature") ||
+		strings.Contains(normalized, "credential")
 }
 
 func GetAPIVersion(c *gin.Context) string {

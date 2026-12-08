@@ -28,6 +28,7 @@ type RequestError struct {
 const (
 	Base64StagingSourceVolcNative  = "volc-native"
 	Base64StagingSourceDoubaoVideo = "doubao-video"
+	Base64StagingSourceBGWHCM      = "bgwhcm"
 )
 
 func (err *RequestError) Error() string {
@@ -69,13 +70,19 @@ func MaterializeVideoTaskBase64(ctx context.Context, body []byte, userID int, re
 	if userID <= 0 || strings.TrimSpace(taskID) == "" {
 		return nil, 0, &RequestError{StatusCode: http.StatusInternalServerError, Err: errors.New("base64 staging requires an authenticated user and task ID")}
 	}
-	if source != Base64StagingSourceVolcNative && source != Base64StagingSourceDoubaoVideo {
-		return nil, 0, &RequestError{StatusCode: http.StatusInternalServerError, Err: errors.New("unsupported base64 staging source")}
-	}
 	if !gjson.ValidBytes(body) {
 		return nil, 0, &RequestError{StatusCode: http.StatusBadRequest, Err: errors.New("request body must be valid JSON")}
 	}
-	candidateContainers, err := findVideoTaskDataURIContainers(body)
+	var candidateContainers []mediaContainer
+	var err error
+	switch source {
+	case Base64StagingSourceVolcNative, Base64StagingSourceDoubaoVideo:
+		candidateContainers, err = findVideoTaskDataURIContainers(body)
+	case Base64StagingSourceBGWHCM:
+		candidateContainers, err = findBGWHCMMediaDataURIContainers(body)
+	default:
+		return nil, 0, &RequestError{StatusCode: http.StatusInternalServerError, Err: errors.New("unsupported base64 staging source")}
+	}
 	if err != nil {
 		return nil, 0, err
 	}
@@ -183,6 +190,40 @@ func findVideoTaskDataURIContainers(body []byte) ([]mediaContainer, error) {
 				})
 			}
 		}
+	}
+	return containers, nil
+}
+
+func findBGWHCMMediaDataURIContainers(body []byte) ([]mediaContainer, error) {
+	media := gjson.GetBytes(body, "media")
+	if !media.Exists() || media.Type == gjson.Null {
+		return nil, nil
+	}
+	if !media.IsArray() {
+		return nil, &RequestError{StatusCode: http.StatusBadRequest, Err: errors.New("media must be an array")}
+	}
+	containers := make([]mediaContainer, 0)
+	for itemIndex, item := range media.Array() {
+		if !item.IsObject() {
+			return nil, &RequestError{StatusCode: http.StatusBadRequest, Err: fmt.Errorf("media[%d] must be an object", itemIndex)}
+		}
+		urlValue := item.Get("url")
+		if urlValue.Type != gjson.String || strings.TrimSpace(urlValue.String()) == "" {
+			return nil, &RequestError{StatusCode: http.StatusBadRequest, Err: fmt.Errorf("media[%d].url must be a non-empty string", itemIndex)}
+		}
+		rawURL := strings.TrimSpace(urlValue.String())
+		if !strings.HasPrefix(strings.ToLower(rawURL), "data:") {
+			continue
+		}
+		kind := strings.ToLower(strings.TrimSpace(item.Get("kind").String()))
+		if kind != "image" {
+			return nil, &RequestError{StatusCode: http.StatusBadRequest, Err: fmt.Errorf("media[%d] with kind %q does not support base64 staging", itemIndex, kind)}
+		}
+		containers = append(containers, mediaContainer{
+			jsonPath:  fmt.Sprintf("media.%d.url", itemIndex),
+			mediaType: fmt.Sprintf("media[%d]", itemIndex),
+			dataURI:   rawURL,
+		})
 	}
 	return containers, nil
 }

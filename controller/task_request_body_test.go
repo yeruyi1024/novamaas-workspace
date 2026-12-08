@@ -32,6 +32,7 @@ func TestCaptureVideoTaskRequestBodyChannels(t *testing.T) {
 		{name: "Ali Bailian", channelType: constant.ChannelTypeAli, wantBody: true},
 		{name: "DoubaoVideo", channelType: constant.ChannelTypeDoubaoVideo, wantBody: true},
 		{name: "native Ark", channelType: constant.ChannelTypeVolcNative, wantBody: true},
+		{name: "BGWHCM", channelType: constant.ChannelTypeBGWHCM, wantBody: true},
 		{name: "other video channel", channelType: constant.ChannelTypeKling, wantBody: false},
 	}
 
