@@ -114,12 +114,17 @@ func TestChannelValidateSettingsRejectsInvalidVideoContentDeliveryMode(t *testin
 }
 
 func TestChannelValidateSettingsAllowsBase64StagingForVideoChannels(t *testing.T) {
-	for _, channelType := range []int{constant.ChannelTypeVolcNative, constant.ChannelTypeDoubaoVideo} {
+	for _, channelType := range []int{
+		constant.ChannelTypeVolcNative,
+		constant.ChannelTypeDoubaoVideo,
+		constant.ChannelTypeBGWHCM,
+	} {
 		channel := &Channel{Type: channelType}
 		channel.SetOtherSettings(dto.ChannelOtherSettings{
 			Base64Staging: &dto.Base64StagingSettings{
 				Enabled:       true,
 				StoragePolicy: StoragePolicyRelayMediaTemp,
+				Models:        []string{"wan3.0-video-480p"},
 			},
 		})
 
@@ -136,7 +141,55 @@ func TestChannelValidateSettingsRejectsBase64StagingForOtherChannels(t *testing.
 	err := channel.ValidateSettings()
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "Volc Native and DoubaoVideo")
+	assert.Contains(t, err.Error(), "Volc Native, DoubaoVideo, and BGWHCM")
+}
+
+func TestChannelGetOtherSettingsBGWHCMBase64StagingDefaultAndExplicitDisable(t *testing.T) {
+	t.Run("BGWHCM defaults to Base64 staging enabled with relay_media_temp", func(t *testing.T) {
+		for _, rawSettings := range []string{"", "{}"} {
+			ch := &Channel{Type: constant.ChannelTypeBGWHCM, OtherSettings: rawSettings}
+			require.NoError(t, ch.ValidateSettings())
+			got := ch.GetOtherSettings()
+			require.NotNil(t, got.Base64Staging)
+			assert.True(t, got.Base64Staging.Enabled)
+			assert.Equal(t, StoragePolicyRelayMediaTemp, got.Base64Staging.StoragePolicy)
+			assert.True(t, got.IsBase64StagingEnabled("wan3.0-video-480p"))
+		}
+	})
+
+	t.Run("BGWHCM explicit enabled=false overrides default and persists in JSON", func(t *testing.T) {
+		ch := &Channel{Type: constant.ChannelTypeBGWHCM}
+		ch.SetOtherSettings(dto.ChannelOtherSettings{
+			Base64Staging: &dto.Base64StagingSettings{Enabled: false},
+		})
+		assert.JSONEq(t, `{"base64_staging":{"enabled":false}}`, ch.OtherSettings)
+		require.NoError(t, ch.ValidateSettings())
+
+		got := ch.GetOtherSettings()
+		require.NotNil(t, got.Base64Staging)
+		assert.False(t, got.Base64Staging.Enabled)
+		assert.False(t, got.IsBase64StagingEnabled("wan3.0-video-480p"))
+	})
+
+	t.Run("BGWHCM explicit model allowlist is preserved", func(t *testing.T) {
+		ch := &Channel{
+			Type:          constant.ChannelTypeBGWHCM,
+			OtherSettings: `{"base64_staging":{"enabled":true,"models":["wan3.0-video-480p"]}}`,
+		}
+		require.NoError(t, ch.ValidateSettings())
+		got := ch.GetOtherSettings()
+		assert.True(t, got.IsBase64StagingEnabled("wan3.0-video-480p"))
+		assert.False(t, got.IsBase64StagingEnabled("wan3.0-video-720p"))
+	})
+
+	t.Run("Volc Native and DoubaoVideo remain default disabled", func(t *testing.T) {
+		for _, channelType := range []int{constant.ChannelTypeVolcNative, constant.ChannelTypeDoubaoVideo} {
+			ch := &Channel{Type: channelType, OtherSettings: "{}"}
+			got := ch.GetOtherSettings()
+			assert.Nil(t, got.Base64Staging)
+			assert.False(t, got.IsBase64StagingEnabled("doubao-seedance-2-0-260128"))
+		}
+	})
 }
 
 func TestAdvancedCustomChannelRequiresModelListRouteOnlyWhenUpdateChecksEnabled(t *testing.T) {

@@ -24,7 +24,27 @@ type ObjectGetOptions struct {
 	ResponseCacheControl       string
 }
 
+var driverFactory = defaultDriverForProfile
+
+// SetObjectDriverFactoryForTest overrides the storage driver constructor in tests
+// and returns a restore callback.
+func SetObjectDriverFactoryForTest(factory func(*model.StorageProfile, *model.StorageCredential) (ObjectDriver, error)) func() {
+	previous := driverFactory
+	if factory == nil {
+		driverFactory = defaultDriverForProfile
+	} else {
+		driverFactory = factory
+	}
+	return func() {
+		driverFactory = previous
+	}
+}
+
 func driverForProfile(profile *model.StorageProfile, credential *model.StorageCredential) (ObjectDriver, error) {
+	return driverFactory(profile, credential)
+}
+
+func defaultDriverForProfile(profile *model.StorageProfile, credential *model.StorageCredential) (ObjectDriver, error) {
 	if profile == nil {
 		return nil, fmt.Errorf("storage profile is required")
 	}

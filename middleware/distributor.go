@@ -179,6 +179,9 @@ func channelSupportsRequestPath(channel *model.Channel, requestPath string, requ
 	if !constant.VolcNativeChannelMatchesPath(channel.Type, requestPath) {
 		return false
 	}
+	if channel.Type == constant.ChannelTypeBGWHCM {
+		return requestPath == "/v1/videos" || requestPath == "/v1/video/generations"
+	}
 	if channel.Type != constant.ChannelTypeAdvancedCustom {
 		return true
 	}

@@ -123,6 +123,7 @@ const TASK_INFO_PATHS: Record<string, (taskId: string) => string> = {
   [TASK_PLATFORMS.DOUBAO_VIDEO]: (taskId) => `/v1/video/generations/${taskId}`,
   [TASK_PLATFORMS.VOLC_NATIVE]: (taskId) =>
     `/api/v3/contents/generations/tasks/${taskId}`,
+  [TASK_PLATFORMS.BGWHCM]: (taskId) => `/v1/video/generations/${taskId}`,
 }
 
 export function canGetTaskInformation(platform: string): boolean {

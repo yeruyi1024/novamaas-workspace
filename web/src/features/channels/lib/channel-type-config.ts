@@ -16,7 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { CHANNEL_TYPES, CHANNEL_TYPE_VOLC_NATIVE } from '../constants'
+import {
+  CHANNEL_TYPES,
+  CHANNEL_TYPE_BGWHCM,
+  CHANNEL_TYPE_VOLC_NATIVE,
+  CHANNEL_TYPE_WARNINGS,
+} from '../constants'
 
 // ============================================================================
 // Channel Type Configuration
@@ -174,6 +179,24 @@ export const CHANNEL_TYPE_CONFIGS: Record<number, ChannelTypeConfig> = {
       models: 'Use an upstream model ID or a mapped alias',
       other:
         'Use native /api/v3 endpoints. Model mapping rewrites only the top-level model field; parameter overrides are not supported.',
+    },
+  },
+  [CHANNEL_TYPE_BGWHCM]: {
+    id: CHANNEL_TYPE_BGWHCM,
+    name: CHANNEL_TYPES[CHANNEL_TYPE_BGWHCM],
+    icon: 'openai',
+    defaultBaseUrl: 'https://www.bgwhcm.com',
+    supportedModels: [
+      'wan3.0-video-480p',
+      'wan3.0-video-720p',
+      'wan3.0-video-1080p',
+    ],
+    hints: {
+      baseUrl: 'Default: https://www.bgwhcm.com',
+      key: 'BGWHCM API Key',
+      models:
+        'Tiered Wan3.0 video models: wan3.0-video-480p, wan3.0-video-720p, wan3.0-video-1080p',
+      other: CHANNEL_TYPE_WARNINGS[CHANNEL_TYPE_BGWHCM],
     },
   },
 }

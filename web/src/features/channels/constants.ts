@@ -23,10 +23,12 @@ For commercial licensing, please contact support@quantumnous.com
 
 export const CHANNEL_TYPE_NEW_API = 60
 export const CHANNEL_TYPE_VOLC_NATIVE = 61
+export const CHANNEL_TYPE_BGWHCM = 62
 export const CHANNEL_TYPE_DOUBAO_VIDEO = 54
 export const BASE64_STAGING_CHANNEL_TYPES = new Set([
   CHANNEL_TYPE_DOUBAO_VIDEO,
   CHANNEL_TYPE_VOLC_NATIVE,
+  CHANNEL_TYPE_BGWHCM,
 ])
 
 export const CHANNEL_TYPES = {
@@ -88,6 +90,7 @@ export const CHANNEL_TYPES = {
   59: 'Sub2API',
   60: 'New API',
   [CHANNEL_TYPE_VOLC_NATIVE]: 'Volc Native',
+  [CHANNEL_TYPE_BGWHCM]: 'BGWHCM',
 } as const
 
 const CHANNEL_TYPE_DISPLAY_ORDER: number[] = [
@@ -141,6 +144,7 @@ const CHANNEL_TYPE_DISPLAY_ORDER: number[] = [
   54,
   55,
   56,
+  CHANNEL_TYPE_BGWHCM,
 ]
 
 export const CHANNEL_TYPE_OPTIONS: { value: number; label: string }[] = (() => {
@@ -484,11 +488,14 @@ export const TYPE_TO_KEY_PROMPT: Record<number, string> = {
   59: 'Enter API key for this channel',
   60: 'Enter API key for this channel',
   [CHANNEL_TYPE_VOLC_NATIVE]: 'Volcengine Ark API Key',
+  [CHANNEL_TYPE_BGWHCM]: 'BGWHCM API Key',
 }
 
 export const CHANNEL_TYPE_WARNINGS: Record<number, string> = {
   [CHANNEL_TYPE_VOLC_NATIVE]:
     'Use native /api/v3 endpoints. Model mapping rewrites only the top-level model field; parameter overrides are not supported.',
+  [CHANNEL_TYPE_BGWHCM]:
+    'Supports single-clip Wan3.0 video (wan3.0-video-480p/720p/1080p, fixed 2-30s) with public HTTP(S) image, reference audio, file, and link URLs and Base64 image staging (enabled by default). Prime, batch generation, reference video, auto duration, and channel connectivity testing are not supported.',
   3: 'For channels added after May 10, 2025, no need to remove "." from model names during deployment',
   8: 'If connecting to upstream One API or New API relay projects, use OpenAI type instead unless you know what you are doing',
   37: 'Dify channels only support chatflow and agent, and agent does not support images',

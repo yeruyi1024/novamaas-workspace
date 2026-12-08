@@ -182,6 +182,17 @@ func TestVideoProxyPreservesExplicitServerProxyCompatibility(t *testing.T) {
 	assert.EqualValues(t, 1, upstreamRequests.Load())
 }
 
+func TestVideoProxyPreservesAliUpstreamNotFoundResponse(t *testing.T) {
+	db := setupVideoProxyControllerTest(t)
+	upstream := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(upstream.Close)
+	insertVideoProxyTaskForChannel(t, db, constant.ChannelTypeAli, dto.VideoContentDeliveryModeProxy, upstream.URL+"/missing.mp4")
+
+	recorder := runVideoProxyRequest()
+
+	assert.Equal(t, http.StatusBadGateway, recorder.Code)
+}
+
 func TestVideoContentInfoExposesDoubaoRedirectURLAfterAuthorization(t *testing.T) {
 	db := setupVideoProxyControllerTest(t)
 	resultURL := "https://cdn.example.com/video.mp4?signature=test"

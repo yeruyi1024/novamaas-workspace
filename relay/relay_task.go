@@ -26,10 +26,14 @@ import (
 )
 
 type TaskSubmitResult struct {
-	UpstreamTaskID string
-	TaskData       []byte
-	Platform       constant.TaskPlatform
-	Quota          int
+	UpstreamTaskID   string
+	TaskData         []byte
+	Platform         constant.TaskPlatform
+	Quota            int
+	InitialStatus    model.TaskStatus
+	PendingReconcile bool
+	PreInsertedTask  *model.Task
+	WriteResponse    func()
 	//PerCallPrice   types.PriceData
 }
 
@@ -251,14 +255,77 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		if errors.As(err, &codedError) && codedError.ErrorCode() != "" {
 			code = codedError.ErrorCode()
 		}
-		return nil, service.TaskErrorWrapperLocal(err, code, statusCode)
+		taskErr := service.TaskErrorWrapperLocal(err, code, statusCode)
+		var noRetryError interface{ ShouldSkipRetry() bool }
+		if errors.As(err, &noRetryError) && noRetryError.ShouldSkipRetry() {
+			taskErr.SkipRetry = true
+		}
+		return nil, taskErr
 	}
 	// 9. 发送请求
+	lifecycle, hasLifecycle := adaptor.(channel.TaskSubmitLifecycle)
+	var preInsertedTask *model.Task
+	if hasLifecycle && model.DB != nil {
+		preInsertedTask = initPreSubmitTask(c, platform, info)
+		if err := model.DB.Create(preInsertedTask).Error; err != nil {
+			return nil, &dto.TaskError{
+				Code:       "task_persist_failed",
+				Message:    "failed to persist task submission intent",
+				StatusCode: http.StatusInternalServerError,
+				LocalError: true,
+				SkipRetry:  true,
+				Error:      err,
+			}
+		}
+	}
+
 	upstreamStartedAt := time.Now()
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if info.TaskRelayInfo != nil {
 		info.RequestMetrics.UpstreamRequestMilliseconds += time.Since(upstreamStartedAt).Milliseconds()
 	}
+	if hasLifecycle {
+		upstreamTaskID, taskData, initialStatus, pendingReconcile, taskErr := lifecycle.HandleSubmitResult(c, resp, err, info)
+		if taskErr != nil && !pendingReconcile {
+			cleanupPreSubmitTask(preInsertedTask)
+			return nil, taskErr
+		}
+
+		finalQuota := info.PriceData.Quota
+		if taskErr == nil {
+			if adjustedRatios := adaptor.AdjustBillingOnSubmit(info, taskData); len(adjustedRatios) > 0 {
+				if adjustedQuota, ok := recalcQuotaFromRatios(info, adjustedRatios); ok {
+					finalQuota = adjustedQuota
+					info.PriceData.ReplaceOtherRatios(adjustedRatios)
+					info.PriceData.Quota = finalQuota
+				}
+			}
+		}
+
+		otherRatios := info.PriceData.OtherRatios()
+		if otherRatios == nil {
+			otherRatios = map[string]float64{}
+		}
+		ratiosJSON, _ := common.Marshal(otherRatios)
+		c.Header("X-New-Api-Other-Ratios", string(ratiosJSON))
+
+		result := &TaskSubmitResult{
+			UpstreamTaskID:   upstreamTaskID,
+			TaskData:         taskData,
+			Platform:         platform,
+			Quota:            finalQuota,
+			InitialStatus:    initialStatus,
+			PendingReconcile: pendingReconcile,
+			PreInsertedTask:  preInsertedTask,
+		}
+		if taskErr == nil {
+			result.WriteResponse = func() {
+				lifecycle.WriteSubmitResponse(c, info, taskData)
+			}
+		}
+		return result, taskErr
+	}
+
 	if err != nil {
 		return nil, service.TaskErrorWrapper(err, "do_request_failed", http.StatusInternalServerError)
 	}
@@ -298,6 +365,36 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		Platform:       platform,
 		Quota:          finalQuota,
 	}, nil
+}
+
+func initPreSubmitTask(c *gin.Context, platform constant.TaskPlatform, info *relaycommon.RelayInfo) *model.Task {
+	task := model.InitTask(platform, info)
+	task.PrivateData.UpstreamTaskID = info.PublicTaskID
+	task.PrivateData.BillingSource = info.BillingSource
+	task.PrivateData.SubscriptionId = info.SubscriptionId
+	task.PrivateData.TokenId = info.TokenId
+	task.PrivateData.NodeName = common.NodeName
+	task.PrivateData.BillingContext = &model.TaskBillingContext{
+		ModelPrice:      info.PriceData.ModelPrice,
+		GroupRatio:      info.PriceData.GroupRatioInfo.GroupRatio,
+		ModelRatio:      info.PriceData.ModelRatio,
+		OtherRatios:     info.PriceData.OtherRatios(),
+		OriginModelName: info.OriginModelName,
+		PerCallBilling:  common.StringsContains(constant.TaskPricePatches, info.OriginModelName) || info.PriceData.UsePrice,
+		CostDiscount:    info.CostDiscount,
+	}
+	task.Quota = info.PriceData.Quota
+	task.Action = info.Action
+	task.Properties.RequestID = c.GetString(common.RequestIdKey)
+	task.WebhookVersion = 1
+	return task
+}
+
+func cleanupPreSubmitTask(task *model.Task) {
+	if task == nil || task.ID == 0 || model.DB == nil {
+		return
+	}
+	_ = model.DB.Where("id = ? AND status = ?", task.ID, model.TaskStatusNotStart).Delete(&model.Task{}).Error
 }
 
 // recalcQuotaFromRatios 根据 adjustedRatios 重新计算 quota。
@@ -461,6 +558,16 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 		return
 	}
 
+	// BGWHCM 通用查询：直接从本地任务构造与百炼实时查询兼容的精简响应，
+	// 同时提供 data.url 与 data.result_url，避免每次客户 GET 触发额外上游查单。
+	if originTask.Platform == constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeBGWHCM)) {
+		respBody, err = marshalBGWHCMGenericTaskResponse(originTask)
+		if err != nil {
+			taskResp = service.TaskErrorWrapper(err, "marshal_response_failed", http.StatusInternalServerError)
+		}
+		return
+	}
+
 	// 通用 TaskDto 格式
 	respBody, err = common.Marshal(dto.TaskResponse[any]{
 		Code: "success",
@@ -470,6 +577,45 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 		taskResp = service.TaskErrorWrapper(err, "marshal_response_failed", http.StatusInternalServerError)
 	}
 	return
+}
+
+func marshalBGWHCMGenericTaskResponse(task *model.Task) ([]byte, error) {
+	modelName := task.Properties.OriginModelName
+	if modelName == "" {
+		modelName = task.Properties.UpstreamModelName
+	}
+	resultURL := ""
+	if task.Status == model.TaskStatusSuccess {
+		// Read PrivateData.ResultURL directly so FailReason is never exposed as a URL.
+		resultURL = strings.TrimSpace(task.PrivateData.ResultURL)
+	}
+	var errVal any
+	failReason := ""
+	if task.Status == model.TaskStatusFailure {
+		failReason = strings.TrimSpace(task.FailReason)
+		if failReason == "" {
+			failReason = "task failed"
+		}
+		errVal = failReason
+	}
+	out := map[string]any{
+		"task_id":    task.TaskID,
+		"model_name": modelName,
+		"status":     mapTaskStatusToSimple(task.Status),
+		"progress":   task.Progress,
+		"format":     "mp4",
+		"url":        resultURL,
+		"result_url": resultURL,
+		"error":      errVal,
+		"metadata":   nil,
+	}
+	if failReason != "" {
+		out["fail_reason"] = failReason
+	}
+	return common.Marshal(dto.TaskResponse[any]{
+		Code: "success",
+		Data: out,
+	})
 }
 
 // tryRealtimeFetch 尝试从上游实时拉取 Gemini/Vertex/Ali 任务状态。

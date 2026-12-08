@@ -93,7 +93,7 @@ const (
 )
 
 type Base64StagingSettings struct {
-	Enabled       bool     `json:"enabled,omitempty"`
+	Enabled       bool     `json:"enabled"`
 	StoragePolicy string   `json:"storage_policy,omitempty"`
 	Models        []string `json:"models,omitempty"`
 }

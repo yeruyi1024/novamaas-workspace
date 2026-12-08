@@ -568,8 +568,9 @@ func RelayTask(c *gin.Context) {
 	var taskErr *taskdto.TaskError
 	var requestBodyToStore []byte
 	requestBodyStored := false
+	acceptedOrUnknownUpstream := false
 	defer func() {
-		if taskErr != nil && relayInfo.Billing != nil {
+		if taskErr != nil && !acceptedOrUnknownUpstream && relayInfo.Billing != nil {
 			relayInfo.Billing.Refund(c)
 		}
 	}()
@@ -721,14 +722,18 @@ func RelayTask(c *gin.Context) {
 		logger.LogInfo(c, retryLogStr)
 	}
 
-	// ── 成功：结算 + 日志 + 插入任务 ──
-	if taskErr == nil {
+	// ── 成功或提交结果未知待核对：结算 + 日志 + 持久化任务 ──
+	if taskErr == nil || (result != nil && result.PendingReconcile) {
+		acceptedOrUnknownUpstream = true
 		if settleErr := service.SettleBilling(c, relayInfo, result.Quota); settleErr != nil {
 			common.SysError("settle task billing error: " + settleErr.Error())
 		}
 		service.LogTaskConsumption(c, relayInfo)
 
-		task := model.InitTask(result.Platform, relayInfo)
+		task := result.PreInsertedTask
+		if task == nil {
+			task = model.InitTask(result.Platform, relayInfo)
+		}
 		task.PrivateData.UpstreamTaskID = result.UpstreamTaskID
 		task.PrivateData.BillingSource = relayInfo.BillingSource
 		task.PrivateData.SubscriptionId = relayInfo.SubscriptionId
@@ -746,8 +751,15 @@ func RelayTask(c *gin.Context) {
 		task.Quota = result.Quota
 		task.Data = result.TaskData
 		task.Action = relayInfo.Action
+		if result.InitialStatus != "" {
+			task.Status = result.InitialStatus
+		}
 		task.RequestBodyAvailable = requestBodyStored || common.GetContextKeyBool(c, constant.ContextKeyVideoTaskRequestBodyStored)
 		task.Properties.RequestID = c.GetString(common.RequestIdKey)
+		if relayInfo.TaskRelayInfo != nil && relayInfo.RequestMetrics.HasData() {
+			metrics := relayInfo.RequestMetrics
+			task.Properties.RequestMetrics = &metrics
+		}
 		if common.GetContextKeyBool(c, constant.ContextKeyVideoTaskExternalSnapshots) {
 			if common.GetContextKeyBool(c, constant.ContextKeyVideoTaskOriginalCaptured) {
 				task.Properties.SnapshotKinds = append(task.Properties.SnapshotKinds, "original")
@@ -759,13 +771,33 @@ func RelayTask(c *gin.Context) {
 		if evidence, ok := common.GetContextKeyType[model.TaskRequestEvidence](c, constant.ContextKeyVideoTaskRequestEvidence); ok {
 			task.Properties.RequestEvidence = &evidence
 		}
-		if insertErr := task.Insert(); insertErr != nil {
-			common.SysError("insert task error: " + insertErr.Error())
+
+		var persistErr error
+		if result.PreInsertedTask != nil {
+			_, persistErr = task.UpdateWithStatus(model.TaskStatusNotStart)
+		} else {
+			persistErr = task.Insert()
+		}
+		if persistErr != nil {
+			common.SysError(fmt.Sprintf("persist task error (task_id=%s upstream_id=%s user_id=%d channel_id=%d quota=%d request_id=%s): %s",
+				task.TaskID, task.PrivateData.UpstreamTaskID, task.UserId, task.ChannelId, task.Quota, task.Properties.RequestID, persistErr.Error()))
+			if taskErr == nil && result.WriteResponse != nil {
+				taskErr = &taskdto.TaskError{
+					Code:       "task_persist_failed",
+					Message:    "task accepted upstream but failed to persist locally; query or contact support with task_id",
+					Data:       map[string]any{"task_id": task.TaskID},
+					StatusCode: http.StatusInternalServerError,
+					SkipRetry:  true,
+					Error:      persistErr,
+				}
+			}
+		} else if taskErr == nil && result.WriteResponse != nil {
+			result.WriteResponse()
 		}
 	}
 
 	if taskErr != nil {
-		if relayInfo.PublicTaskID != "" && taskErr.StatusCode >= http.StatusBadRequest && taskErr.StatusCode < http.StatusInternalServerError && taskErr.StatusCode != http.StatusRequestTimeout && taskErr.StatusCode != http.StatusTooManyRequests {
+		if (result == nil || !result.PendingReconcile) && relayInfo.PublicTaskID != "" && taskErr.StatusCode >= http.StatusBadRequest && taskErr.StatusCode < http.StatusInternalServerError && taskErr.StatusCode != http.StatusRequestTimeout && taskErr.StatusCode != http.StatusTooManyRequests {
 			storageService.ScheduleTaskCleanup(relayInfo.PublicTaskID, common.GetTimestamp())
 		}
 		respondTaskError(c, taskErr)
@@ -781,7 +813,7 @@ func respondTaskError(c *gin.Context, taskErr *taskdto.TaskError) {
 }
 
 func shouldRetryTaskRelay(c *gin.Context, channelId int, taskErr *taskdto.TaskError, retryTimes int) bool {
-	if taskErr == nil {
+	if taskErr == nil || taskErr.SkipRetry {
 		return false
 	}
 	if service.ShouldSkipRetryAfterChannelAffinityFailure(c) {
