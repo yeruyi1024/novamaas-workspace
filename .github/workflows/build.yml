@@ -4,9 +4,8 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened]
-  pull_request_target:
+  push:
     branches: [main]
-    types: [closed]
   workflow_dispatch:
 
 permissions:
@@ -20,9 +19,42 @@ env:
   GOWORK: 'off'
 
 jobs:
+  release-metadata:
+    name: Resolve merged pull request
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted && !github.event.forced && !github.event.created
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      pull-requests: read
+    outputs:
+      merged_at: ${{ steps.pr.outputs.merged_at }}
+    steps:
+      - name: Look up the PR that merged this commit
+        id: pr
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The push can arrive before GitHub exposes the merged PR via the API.
+          for attempt in 1 2 3; do
+            merged_at=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls?per_page=100" |
+              jq -rs --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+                [.[][] | select(.base.ref == "main" and .base.repo.full_name == $repo
+                  and .merge_commit_sha == $sha and .merged_at != null)]
+                | first | .merged_at // empty
+              ')
+            if [[ -n "$merged_at" ]]; then
+              echo "merged_at=$merged_at" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [[ "$attempt" -lt 3 ]]; then
+              sleep "$((attempt * 5))"
+            fi
+          done
+          echo "No PR merged this commit into main. Skipping package and publish jobs." >> "$GITHUB_STEP_SUMMARY"
+
   backend:
     name: Go checks
-    if: github.event_name != 'pull_request_target' || github.event.pull_request.merged == true
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -97,7 +129,6 @@ jobs:
 
   frontend:
     name: Frontend checks
-    if: github.event_name != 'pull_request_target' || github.event.pull_request.merged == true
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
@@ -116,8 +147,8 @@ jobs:
 
   build:
     name: Package Linux ${{ matrix.arch }}
-    needs: [backend, frontend]
-    if: github.event_name == 'pull_request_target' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'main'
+    needs: [backend, frontend, release-metadata]
+    if: needs.release-metadata.outputs.merged_at != ''
     strategy:
       fail-fast: false
       matrix:
@@ -135,7 +166,7 @@ jobs:
       packages: write
     env:
       ARCH: ${{ matrix.arch }}
-      MERGED_AT: ${{ github.event.pull_request.merged_at }}
+      MERGED_AT: ${{ needs.release-metadata.outputs.merged_at }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -221,8 +252,7 @@ jobs:
 
   publish:
     name: Publish multi-arch image
-    needs: build
-    if: github.event_name == 'pull_request_target' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'main'
+    needs: [build, release-metadata]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -231,7 +261,7 @@ jobs:
       contents: read
       packages: write
     env:
-      MERGED_AT: ${{ github.event.pull_request.merged_at }}
+      MERGED_AT: ${{ needs.release-metadata.outputs.merged_at }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -268,14 +298,14 @@ jobs:
 
   publish-ccr-amd64:
     name: Publish Tencent CCR Linux amd64
-    needs: [backend, frontend]
-    if: github.event_name == 'pull_request_target' && github.event.action == 'closed' && github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'main'
+    needs: [backend, frontend, release-metadata]
+    if: needs.release-metadata.outputs.merged_at != ''
     runs-on: [self-hosted, Linux, X64, novamaas-image]
     timeout-minutes: 45
     permissions:
       contents: read
     env:
-      MERGED_AT: ${{ github.event.pull_request.merged_at }}
+      MERGED_AT: ${{ needs.release-metadata.outputs.merged_at }}
     steps:
       - name: Check out the merged commit with retries
         run: |

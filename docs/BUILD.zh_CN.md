@@ -7,10 +7,13 @@
 | 触发方式 | 检查与打包 | 容器镜像 |
 | --- | --- | --- |
 | 向 `main` 新建或更新 PR | 相同检查；不打包 | 不构建、不发布 |
-| PR 合并到 `main` | Go vet/build/test、前端类型检查和测试；Linux amd64/arm64 打包与启动验证 | GitHub 托管 runner 发布 GHCR amd64/arm64 与多架构镜像；self-hosted runner 独立构建并发布腾讯云 CCR amd64 镜像；标签使用 `build_<UTC 合并时间>_<架构>` |
+| PR 合并产生 `main` 推送 | Go vet/build/test、前端类型检查和测试；Linux amd64/arm64 打包与启动验证 | GitHub 托管 runner 发布 GHCR amd64/arm64 与多架构镜像；self-hosted runner 独立构建并发布腾讯云 CCR amd64 镜像；标签使用 `build_<UTC 合并时间>_<架构>` |
+| 直接推送 `main` | 只执行源码检查；不打包 | 不构建、不发布 |
 | 关闭但未合并 PR | 跳过 | 不构建、不发布 |
 | Actions 页面手动运行 | 只执行源码检查；不打包 | 不构建、不发布 |
-| 直接推送 `main`、发布 Release 或推送 Git Tag | 不触发此工作流 | 不构建、不发布 |
+| 发布 Release 或推送 Git Tag | 不触发此工作流 | 不构建、不发布 |
+
+收到 `main` 的推送事件后，工作流通过 GitHub API 核对推送的提交 SHA 是否为本仓库一个已合并到 `main` 的 PR 的合并提交，并将该 PR 的合并时间传给各发布任务。
 
 构建使用上游 Dockerfile 中固定的 Bun `1.4.0` 和 Go `1.26.1`，执行 `bun install --frozen-lockfile`，保留 `go.mod`、`go.sum` 与 `web/bun.lock`。GHCR 的两种架构分别使用 GitHub 的原生 Linux runner；腾讯云 CCR 的 amd64 镜像使用带有 `self-hosted`、`Linux`、`X64`、`novamaas-image` 标签的自托管 runner。
 
@@ -69,7 +72,7 @@ CI 通过仓库自动提供的 `GITHUB_TOKEN` 和 `packages: write` 权限发布
 - `TENCENT_CCR_USERNAME`：腾讯云账号 ID，即执行 `docker login ccr.ccs.tencentyun.com` 时使用的用户名。
 - `TENCENT_CCR_PASSWORD`：腾讯云容器镜像服务个人版初始化或重置得到的固定登录密码。
 
-不要把真实账号或密码写进工作流、提交记录或普通 GitHub Variables。工作流仅在 PR 已合并到 `main` 的 `closed` 事件中，由 self-hosted CCR 发布任务读取这两个 Secret，因此普通 PR 校验和 GHCR 发布任务都不会接触 CCR 凭据。
+不要把真实账号或密码写进工作流、提交记录或普通 GitHub Variables。工作流确认 `main` 推送的提交来自已合并的 PR，并通过源码检查后，由 self-hosted CCR 发布任务读取这两个 Secret。
 
 腾讯云 CCR 的认证服务要求仓库 scope，而通用 `docker login` 会先发送不带 scope 的探测请求并收到 `no scope specify`。工作流因此将 Secret 写入该任务专用的 `$RUNNER_TEMP` Docker 凭据目录，由后续 `docker push` 或 Buildx 命令按目标仓库申请 scoped token，避免凭据落入 self-hosted 用户的默认 Docker 配置。若这些实际操作返回 `insufficient scope` 或 `unauthorized`，请重新核对账号 ID、个人版固定登录密码，以及 `nova-proj/nova-maas` 的读写权限。
 
