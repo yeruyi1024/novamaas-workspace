@@ -69,6 +69,11 @@ import {
 import { parseTags } from '../lib/filters'
 import { getAvailableGroups, isTokenBasedModel } from '../lib/model-helpers'
 import { formatFixedPrice, formatGroupPrice } from '../lib/price'
+import {
+  formatVideoRatePerSecond,
+  getVideoPricingRows,
+  isVideoPerSecondModel,
+} from '../lib/video-price'
 import type {
   ModelCapability,
   PriceType,
@@ -624,6 +629,67 @@ function PriceSection(props: {
     },
   ]
 
+  if (isVideoPerSecondModel(props.model)) {
+    const videoRows = getVideoPricingRows(
+      props.model.video_pricing,
+      props.model.model_name
+    )
+    const formatOpts = {
+      showRechargePrice: props.showRechargePrice,
+      priceRate: props.priceRate,
+      usdExchangeRate: props.usdExchangeRate,
+      groupRatio: 1,
+    }
+    return (
+      <section>
+        <SectionTitle>{t('Base Price')}</SectionTitle>
+        {videoRows.length === 0 ? (
+          <p className='text-muted-foreground text-sm'>
+            {t('No video per-second rates configured')}
+          </p>
+        ) : (
+          <div className='overflow-hidden rounded-lg border'>
+            <StaticDataTable
+              className='rounded-none border-0'
+              tableClassName='text-sm'
+              headerRowClassName='hover:bg-transparent'
+              data={videoRows}
+              getRowKey={(row) => row.key}
+              columns={[
+                {
+                  id: 'resolution',
+                  header: t('Resolution'),
+                  className:
+                    'text-muted-foreground py-2 text-[10px] font-medium tracking-wider uppercase',
+                  cellClassName: 'py-2.5 font-medium',
+                  cell: (row) => (row.isDefault ? t('Default') : row.resolution),
+                },
+                {
+                  id: 'output',
+                  header: t('Output video price'),
+                  className:
+                    'text-muted-foreground py-2 text-right text-[10px] font-medium tracking-wider uppercase',
+                  cellClassName: 'py-2.5 text-right font-mono tabular-nums',
+                  cell: (row) =>
+                    `${formatVideoRatePerSecond(row.outputPricePerSecond, formatOpts)} / ${t('sec')}`,
+                },
+                {
+                  id: 'input',
+                  header: t('Input reference video price'),
+                  className:
+                    'text-muted-foreground py-2 text-right text-[10px] font-medium tracking-wider uppercase',
+                  cellClassName: 'py-2.5 text-right font-mono tabular-nums',
+                  cell: (row) =>
+                    `${formatVideoRatePerSecond(row.inputVideoPricePerSecond, formatOpts)} / ${t('sec')}`,
+                },
+              ]}
+            />
+          </div>
+        )}
+      </section>
+    )
+  }
+
   if (dynamicSummary) {
     if (dynamicSummary.isSpecialExpression) {
       return (
@@ -909,6 +975,73 @@ function GroupPricingSection(props: {
 
   const thClass =
     'text-muted-foreground py-2 text-[10px] font-medium tracking-wider uppercase'
+
+  if (isVideoPerSecondModel(props.model)) {
+    const videoRows = getVideoPricingRows(
+      props.model.video_pricing,
+      props.model.model_name
+    )
+    return (
+      <section>
+        <SectionTitle>{t('Pricing by Group')}</SectionTitle>
+        <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
+        <div className='space-y-3'>
+          {availableGroups.map((group) => {
+            const ratio = props.groupRatio[group] || 1
+            const formatOpts = {
+              showRechargePrice,
+              priceRate: props.priceRate,
+              usdExchangeRate: props.usdExchangeRate,
+              groupRatio: ratio,
+            }
+            return (
+              <div key={group} className='overflow-hidden rounded-lg border'>
+                <div className='bg-muted/20 flex items-center justify-between gap-3 border-b px-3 py-2'>
+                  <GroupBadge group={group} size='sm' />
+                  <span className='text-muted-foreground font-mono text-xs'>
+                    {ratio}x
+                  </span>
+                </div>
+                <StaticDataTable
+                  className='rounded-none border-0'
+                  tableClassName='text-sm'
+                  headerRowClassName='hover:bg-transparent'
+                  data={videoRows}
+                  getRowKey={(row) => `${group}-${row.key}`}
+                  columns={[
+                    {
+                      id: 'resolution',
+                      header: t('Resolution'),
+                      className: thClass,
+                      cellClassName: 'text-muted-foreground py-2.5',
+                      cell: (row) =>
+                        row.isDefault ? t('Default') : row.resolution,
+                    },
+                    {
+                      id: 'output',
+                      header: t('Output video price'),
+                      className: `${thClass} text-right`,
+                      cellClassName: 'py-2.5 text-right font-mono tabular-nums',
+                      cell: (row) =>
+                        `${formatVideoRatePerSecond(row.outputPricePerSecond, formatOpts)} / ${t('sec')}`,
+                    },
+                    {
+                      id: 'input',
+                      header: t('Input reference video price'),
+                      className: `${thClass} text-right`,
+                      cellClassName: 'py-2.5 text-right font-mono tabular-nums',
+                      cell: (row) =>
+                        `${formatVideoRatePerSecond(row.inputVideoPricePerSecond, formatOpts)} / ${t('sec')}`,
+                    },
+                  ]}
+                />
+              </div>
+            )
+          })}
+        </div>
+      </section>
+    )
+  }
 
   if (isDynamicPricingModel(props.model)) {
     const dynamicTiers = getDynamicPricingTiers(props.model)

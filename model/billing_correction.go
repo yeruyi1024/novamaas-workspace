@@ -258,7 +258,7 @@ func billingCorrectionTaskRequests(scope *gorm.DB, tasks []Task) (map[string]bil
 
 func billingCorrectionTaskPricing(task *Task, current bool, request billingCorrectionVideoRequest) (billingCorrectionPricing, error) {
 	bc := task.PrivateData.BillingContext
-	if bc == nil {
+	if bc == nil || bc.VideoBilling != nil {
 		return billingCorrectionPricing{}, ErrBillingCorrectionBlocked
 	}
 	pricing := billingCorrectionPricing{PricingMode: "per_call", ModelPrice: bc.ModelPrice, ModelRatio: bc.ModelRatio, PerCallBilling: bc.PerCallBilling, OtherRatios: make(map[string]float64, len(bc.OtherRatios))}
@@ -283,7 +283,8 @@ func billingCorrectionTaskPricing(task *Task, current bool, request billingCorre
 	if !current {
 		return pricing, nil
 	}
-	if billing_setting.GetBillingMode(bc.OriginModelName) == billing_setting.BillingModeTieredExpr {
+	mode := billing_setting.GetBillingMode(bc.OriginModelName)
+	if mode == billing_setting.BillingModeTieredExpr || mode == billing_setting.BillingModeVideoPerSecond {
 		return pricing, ErrBillingCorrectionBlocked
 	}
 	price, hasPrice := ratio_setting.GetModelPrice(bc.OriginModelName, false)

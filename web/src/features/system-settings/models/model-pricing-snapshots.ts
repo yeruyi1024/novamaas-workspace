@@ -17,6 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { splitBillingExprAndRequestRules } from '@/features/pricing/lib/billing-expr'
+import {
+  getPrimaryVideoPricingRow,
+  getVideoPricingRows,
+  hasValidVideoPricingConfig,
+} from '@/features/pricing/lib/video-price'
+import type { VideoPricingConfig } from '@/features/pricing/types'
 
 import { safeJsonParse } from '../utils/json-parser'
 import { formatPricingNumber } from './pricing-format'
@@ -32,6 +38,7 @@ export type ModelPricingSnapshotInput = {
   audioCompletionRatio: string
   billingMode: string
   billingExpr: string
+  videoPricing: string
 }
 
 export type ModelPricingSnapshot = {
@@ -47,6 +54,7 @@ export type ModelPricingSnapshot = {
   billingMode?: string
   billingExpr?: string
   requestRuleExpr?: string
+  videoPricing?: VideoPricingConfig
   hasConflict: boolean
 }
 
@@ -61,11 +69,14 @@ export type ModelRow = ModelPricingSnapshot & {
 export const hasPricingValue = (value?: string) =>
   value !== undefined && value !== ''
 
-export const isBasePricingUnset = (snapshot?: ModelPricingSnapshot) =>
-  !snapshot ||
-  (snapshot.billingMode !== 'tiered_expr' &&
-    !hasPricingValue(snapshot.price) &&
-    !hasPricingValue(snapshot.ratio))
+export const isBasePricingUnset = (snapshot?: ModelPricingSnapshot) => {
+  if (!snapshot) return true
+  if (snapshot.billingMode === 'tiered_expr') return false
+  if (snapshot.billingMode === 'video_per_second') {
+    return !hasValidVideoPricingConfig(snapshot.videoPricing)
+  }
+  return !hasPricingValue(snapshot.price) && !hasPricingValue(snapshot.ratio)
+}
 
 const toNumberOrNull = (value?: string) => {
   if (!hasPricingValue(value)) return null
@@ -83,14 +94,16 @@ const ratioToPrice = (ratio?: string, denominator?: string) => {
 export const getModeLabel = (mode?: string) => {
   if (mode === 'per-request') return 'Per-request'
   if (mode === 'tiered_expr') return 'Expression'
+  if (mode === 'video_per_second') return 'Video per-second'
   return 'Per-token'
 }
 
 export const getModeVariant = (
   mode?: string
-): 'warning' | 'info' | 'success' => {
+): 'warning' | 'info' | 'success' | 'purple' => {
   if (mode === 'per-request') return 'warning'
   if (mode === 'tiered_expr') return 'info'
+  if (mode === 'video_per_second') return 'purple'
   return 'success'
 }
 
@@ -109,6 +122,13 @@ export const getPriceSummary = (
   row: ModelPricingSnapshot,
   t: (key: string) => string
 ) => {
+  if (row.billingMode === 'video_per_second') {
+    const primary = getPrimaryVideoPricingRow(row.videoPricing, row.name)
+    if (!primary) return t('Unset price')
+    const outPrice = formatPricingNumber(primary.outputPricePerSecond)
+    const inPrice = formatPricingNumber(primary.inputVideoPricePerSecond)
+    return `${primary.isDefault ? t('Default') : primary.resolution}: $${outPrice}/s · ${t('Input video')} $${inPrice}/s`
+  }
   if (row.billingMode === 'tiered_expr') {
     return getExpressionSummary(row, t)
   }
@@ -137,6 +157,16 @@ export const getPriceDetail = (
   row: ModelPricingSnapshot,
   t: (key: string) => string
 ) => {
+  if (row.billingMode === 'video_per_second') {
+    const videoRows = getVideoPricingRows(row.videoPricing, row.name)
+    if (videoRows.length === 0) return t('No video per-second rates configured')
+    return videoRows
+      .map(
+        (item) =>
+          `${item.isDefault ? t('Default') : item.resolution} $${formatPricingNumber(item.outputPricePerSecond)}/$${formatPricingNumber(item.inputVideoPricePerSecond)}`
+      )
+      .join(' · ')
+  }
   if (row.billingMode === 'tiered_expr') {
     return row.requestRuleExpr
       ? t('Includes request rules')
@@ -174,6 +204,7 @@ export const buildModelSnapshots = ({
   audioCompletionRatio,
   billingMode,
   billingExpr,
+  videoPricing,
 }: ModelPricingSnapshotInput): ModelPricingSnapshot[] => {
   const priceMap = safeJsonParse<Record<string, number>>(modelPrice, {
     fallback: {},
@@ -215,6 +246,13 @@ export const buildModelSnapshots = ({
     fallback: {},
     context: 'billing expression',
   })
+  const videoPricingMap = safeJsonParse<Record<string, VideoPricingConfig>>(
+    videoPricing,
+    {
+      fallback: {},
+      context: 'video pricing',
+    }
+  )
 
   const modelNames = new Set([
     ...Object.keys(priceMap),
@@ -227,9 +265,10 @@ export const buildModelSnapshots = ({
     ...Object.keys(audioCompletionMap),
     ...Object.keys(billingModeMap),
     ...Object.keys(billingExprMap),
+    ...Object.keys(videoPricingMap),
   ])
 
-  return Array.from(modelNames).map((name) => {
+  return [...modelNames].map((name) => {
     const price = priceMap[name]?.toString() || ''
     const ratio = ratioMap[name]?.toString() || ''
     const cache = cacheMap[name]?.toString() || ''
@@ -240,6 +279,22 @@ export const buildModelSnapshots = ({
     const audioCompletion = audioCompletionMap[name]?.toString() || ''
 
     const modeForModel = billingModeMap[name]
+    if (modeForModel === 'video_per_second') {
+      return {
+        name,
+        billingMode: 'video_per_second',
+        videoPricing: videoPricingMap[name],
+        price,
+        ratio,
+        cacheRatio: cache,
+        createCacheRatio: createCache,
+        completionRatio: completion,
+        imageRatio: image,
+        audioRatio: audio,
+        audioCompletionRatio: audioCompletion,
+        hasConflict: false,
+      }
+    }
     if (modeForModel === 'tiered_expr') {
       const fullExpr = billingExprMap[name] || ''
       const { billingExpr: pureExpr, requestRuleExpr } =
@@ -299,5 +354,6 @@ export const getSnapshotSignature = (snapshot?: ModelPricingSnapshot) => {
     billingMode: snapshot.billingMode || 'per-token',
     billingExpr: snapshot.billingExpr || '',
     requestRuleExpr: snapshot.requestRuleExpr || '',
+    videoPricing: snapshot.videoPricing ?? null,
   })
 }

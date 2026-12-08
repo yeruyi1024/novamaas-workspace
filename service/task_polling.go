@@ -20,6 +20,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	storageService "github.com/QuantumNous/new-api/service/storage"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/samber/lo"
@@ -684,7 +685,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	}
 
 	if shouldSettle {
-		settleTaskBillingOnComplete(ctx, adaptor, task, taskResult)
+		settleTaskBillingOnCompleteWithChannel(ctx, ch, adaptor, task, taskResult)
 	}
 	if shouldRefund {
 		RefundTaskQuota(ctx, task, task.FailReason)
@@ -746,11 +747,21 @@ func truncateBase64(s string) string {
 }
 
 // settleTaskBillingOnComplete 任务完成时的统一计费调整。
-// 优先级：1. adaptor.AdjustBillingOnComplete 返回正数 → 使用 adaptor 计算的额度
-//
-//  2. taskResult.TotalTokens > 0 → 按 token 重算
-//  3. 都不满足 → 保持预扣额度不变
+// 优先级：
+//  0. video_per_second 模式任务 → 按实际输出+输入视频秒数与分辨率差额结算
+//  1. 按次计费的任务 → 跳过差额结算
+//  2. adaptor.AdjustBillingOnComplete 返回正数 → 使用 adaptor 计算的额度
+//  3. taskResult.TotalTokens > 0 → 按 token 重算
+//  4. 都不满足 → 保持预扣额度不变
 func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) {
+	settleTaskBillingOnCompleteWithChannel(ctx, nil, adaptor, task, taskResult)
+}
+
+func settleTaskBillingOnCompleteWithChannel(ctx context.Context, ch *model.Channel, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) {
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.VideoBilling != nil {
+		settleVideoPerSecondTask(ctx, ch, task, taskResult)
+		return
+	}
 	// 0. 按次计费的任务不做差额结算
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.PerCallBilling {
 		logger.LogInfo(ctx, fmt.Sprintf("任务 %s 按次计费，跳过差额结算", task.TaskID))
@@ -767,4 +778,242 @@ func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor
 		return
 	}
 	// 3. 无调整，保持预扣额度
+}
+
+func settleVideoPerSecondTask(ctx context.Context, ch *model.Channel, task *model.Task, taskResult *relaycommon.TaskInfo) {
+	if task == nil || task.PrivateData.BillingContext == nil || task.PrivateData.BillingContext.VideoBilling == nil {
+		return
+	}
+	bc := task.PrivateData.BillingContext
+	vb := bc.VideoBilling
+	if vb.SettlementStatus == "settled" {
+		return
+	}
+
+	var vu *relaycommon.TaskVideoUsage
+	if taskResult != nil {
+		vu = taskResult.VideoUsage
+	}
+
+	var (
+		actualOutputSeconds float64
+		outputSource        string
+		actualResolution    string
+	)
+
+	isBGWHCM := ch != nil && ch.Type == constant.ChannelTypeBGWHCM
+	if isBGWHCM {
+		// Third-party BGWHCM: verify actual delivered video artifact first, then fall back to tasks[0].seconds (never gen_seconds).
+		if probeInfo, probeErr := probeDeliveredTaskVideo(ctx, ch, task, taskResult); probeErr == nil {
+			actualOutputSeconds = probeInfo.DurationSeconds
+			outputSource = "probed_output_media"
+			if res, ok := billing_setting.ResolutionFromDimensions(probeInfo.Width, probeInfo.Height); ok {
+				actualResolution = res
+			}
+		} else if vu != nil && vu.HasOutputDuration && vu.OutputVideoSeconds > 0 {
+			actualOutputSeconds = vu.OutputVideoSeconds
+			outputSource = "upstream_usage"
+		} else {
+			failVideoPerSecondSettlement(ctx, task, vb, fmt.Sprintf("missing trusted BGWHCM output video duration: probe failed (%v) and upstream tasks[0].seconds unavailable", probeErr))
+			return
+		}
+		if actualResolution == "" && vu != nil && vu.Resolution != "" {
+			actualResolution = vu.Resolution
+		}
+	} else {
+		// Bailian / Ali & standard providers: prefer upstream usage, then fall back to delivered video probe.
+		if vu != nil && vu.HasOutputDuration && vu.OutputVideoSeconds > 0 {
+			actualOutputSeconds = vu.OutputVideoSeconds
+			outputSource = "upstream_usage"
+			actualResolution = vu.Resolution
+		} else if probeInfo, probeErr := probeDeliveredTaskVideo(ctx, ch, task, taskResult); probeErr == nil {
+			actualOutputSeconds = probeInfo.DurationSeconds
+			outputSource = "probed_output_media"
+			if res, ok := billing_setting.ResolutionFromDimensions(probeInfo.Width, probeInfo.Height); ok {
+				actualResolution = res
+			}
+		} else {
+			failVideoPerSecondSettlement(ctx, task, vb, fmt.Sprintf("missing trusted output video duration: upstream usage unavailable and output video probe failed (%v)", probeErr))
+			return
+		}
+	}
+
+	if actualResolution == "" {
+		actualResolution = vb.SentResolution
+	}
+	normResolution, resOK := billing_setting.NormalizeVideoResolution(actualResolution)
+	if !resOK {
+		failVideoPerSecondSettlement(ctx, task, vb, fmt.Sprintf("invalid actual output video resolution %q", actualResolution))
+		return
+	}
+	if actualOutputSeconds <= 0 || actualOutputSeconds > float64(relaycommon.MaxTaskDurationSeconds) {
+		failVideoPerSecondSettlement(ctx, task, vb, fmt.Sprintf("actual output video duration %.3fs out of valid bounds", actualOutputSeconds))
+		return
+	}
+
+	snapshot := vb.Snapshot(taskModelName(task))
+	rate, rateOK := snapshot.RateForResolution(normResolution)
+	if !rateOK {
+		failVideoPerSecondSettlement(ctx, task, vb, fmt.Sprintf("frozen video_per_second pricing has no rate for actual resolution %s", normResolution))
+		return
+	}
+
+	var (
+		actualInputSeconds float64
+		inputSource        string
+	)
+	if !vb.HasInputVideo {
+		actualInputSeconds = 0
+		inputSource = "none"
+	} else if vu != nil && vu.HasInputDuration && vu.InputVideoSeconds > 0 {
+		actualInputSeconds = vu.InputVideoSeconds
+		inputSource = "upstream_usage"
+	} else if vb.InputDurationSource == "probed_input_media" && vb.ProbedInputVideoSeconds > 0 {
+		// Supplier did not return positive input video usage (e.g. supplier does not charge input video),
+		// so settle using the verified probed duration captured at submit time.
+		actualInputSeconds = vb.ProbedInputVideoSeconds
+		inputSource = "probed_input_media"
+	} else if rate.InputVideoPricePerSecond == 0 {
+		actualInputSeconds = 0
+		inputSource = "input_price_zero"
+	} else {
+		failVideoPerSecondSettlement(ctx, task, vb, "input reference video has positive price but no trusted input video duration is available at completion")
+		return
+	}
+	if actualInputSeconds < 0 || actualInputSeconds > float64(relaycommon.MaxTaskDurationSeconds) {
+		failVideoPerSecondSettlement(ctx, task, vb, fmt.Sprintf("actual input video duration %.3fs out of valid bounds", actualInputSeconds))
+		return
+	}
+
+	actualQuota, clamp, err := billing_setting.CalculateVideoPerSecondQuota(
+		actualOutputSeconds,
+		actualInputSeconds,
+		vb.HasInputVideo,
+		rate,
+		bc.GroupRatio,
+	)
+	if err != nil {
+		failVideoPerSecondSettlement(ctx, task, vb, "calculate actual video_per_second quota failed: "+err.Error())
+		return
+	}
+
+	vb.ActualResolution = normResolution
+	vb.ActualOutputSeconds = actualOutputSeconds
+	vb.ActualInputVideoSeconds = actualInputSeconds
+	vb.OutputDurationSource = outputSource
+	vb.ActualInputSource = inputSource
+	vb.ActualQuota = actualQuota
+
+	reason := fmt.Sprintf("video_per_second结算：resolution=%s, output=%.3fs×$%g/s (%s)",
+		normResolution, actualOutputSeconds, rate.OutputPricePerSecond, outputSource)
+	if vb.HasInputVideo {
+		reason = fmt.Sprintf("%s, input=%.3fs×$%g/s (%s)",
+			reason, actualInputSeconds, rate.InputVideoPricePerSecond, inputSource)
+	}
+
+	if err := recalculateTaskQuota(ctx, task, actualQuota, reason, clamp); err != nil {
+		failVideoPerSecondSettlement(ctx, task, vb, "delta settlement failed: "+err.Error())
+		return
+	}
+
+	vb.SettlementStatus = "settled"
+	vb.SettlementError = ""
+	vb.SettledAt = common.GetTimestamp()
+	persistTaskPrivateData(ctx, task)
+}
+
+func probeDeliveredTaskVideo(ctx context.Context, ch *model.Channel, task *model.Task, taskResult *relaycommon.TaskInfo) (common.VideoProbeInfo, error) {
+	proxy := ""
+	if ch != nil {
+		proxy = strings.TrimSpace(ch.GetSetting().Proxy)
+	}
+
+	type probeCandidate struct {
+		url        string
+		authHeader string
+	}
+	var candidates []probeCandidate
+	addCandidate := func(u, auth string) {
+		u = strings.TrimSpace(u)
+		if u == "" || (!strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://")) {
+			return
+		}
+		for _, existing := range candidates {
+			if existing.url == u {
+				return
+			}
+		}
+		candidates = append(candidates, probeCandidate{url: u, authHeader: auth})
+	}
+
+	var downloadPath string
+	if taskResult != nil && taskResult.VideoUsage != nil {
+		addCandidate(taskResult.VideoUsage.RawOutputURL, "")
+		downloadPath = strings.TrimSpace(taskResult.VideoUsage.DownloadPath)
+	}
+	if taskResult != nil {
+		addCandidate(taskResult.Url, "")
+	}
+	if downloadPath == "" && len(task.Data) > 0 {
+		var sanitized struct {
+			VideoURL     string `json:"video_url"`
+			DownloadPath string `json:"download_path"`
+		}
+		if common.Unmarshal(task.Data, &sanitized) == nil {
+			addCandidate(sanitized.VideoURL, "")
+			downloadPath = strings.TrimSpace(sanitized.DownloadPath)
+		}
+	}
+	if downloadPath != "" && strings.HasPrefix(downloadPath, "/") {
+		baseURL := ""
+		if ch != nil {
+			baseURL = strings.TrimRight(strings.TrimSpace(ch.GetBaseURL()), "/")
+		}
+		if baseURL == "" && ch != nil && ch.Type == constant.ChannelTypeBGWHCM {
+			baseURL = constant.ChannelBaseURLs[constant.ChannelTypeBGWHCM]
+		}
+		if baseURL != "" {
+			key := strings.TrimSpace(task.PrivateData.Key)
+			if key == "" && ch != nil {
+				key = strings.TrimSpace(ch.Key)
+			}
+			auth := ""
+			if key != "" {
+				auth = "Bearer " + key
+			}
+			addCandidate(baseURL+downloadPath, auth)
+		}
+	}
+
+	if len(candidates) == 0 {
+		return common.VideoProbeInfo{}, errors.New("no deliverable output video URL available to probe")
+	}
+	var lastErr error
+	for _, cand := range candidates {
+		info, err := ProbeVideoURL(ctx, cand.url, VideoProbeOptions{
+			Proxy:      proxy,
+			AuthHeader: cand.authHeader,
+		})
+		if err == nil {
+			return info, nil
+		}
+		lastErr = err
+	}
+	return common.VideoProbeInfo{}, lastErr
+}
+
+func failVideoPerSecondSettlement(ctx context.Context, task *model.Task, vb *model.VideoPerSecondBillingContext, errMsg string) {
+	vb.SettlementStatus = "failed"
+	vb.SettlementError = errMsg
+	logger.LogError(ctx, fmt.Sprintf("video_per_second settlement failed for task %s (pre-consume quota %d retained): %s", task.TaskID, task.Quota, errMsg))
+	persistTaskPrivateData(ctx, task)
+}
+
+func persistTaskPrivateData(ctx context.Context, task *model.Task) {
+	if task == nil || task.ID == 0 || model.DB == nil {
+		return
+	}
+	if err := model.DB.Model(&model.Task{}).Where("id = ?", task.ID).Update("private_data", task.PrivateData).Error; err != nil {
+		logger.LogError(ctx, fmt.Sprintf("persist video_per_second billing state failed for task %s: %s", task.TaskID, err.Error()))
+	}
 }

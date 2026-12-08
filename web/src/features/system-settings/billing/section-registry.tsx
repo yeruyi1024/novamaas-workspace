@@ -39,6 +39,7 @@ const getModelDefaults = (settings: BillingSettings) => ({
   ExposeRatioEnabled: settings.ExposeRatioEnabled,
   BillingMode: settings['billing_setting.billing_mode'],
   BillingExpr: settings['billing_setting.billing_expr'],
+  VideoPricing: settings['billing_setting.video_pricing'],
 })
 
 const getGroupDefaults = (settings: BillingSettings) => ({

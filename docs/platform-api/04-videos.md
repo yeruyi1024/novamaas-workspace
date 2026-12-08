@@ -376,6 +376,20 @@ Wan3 渠道的参数覆盖在请求格式转换和参数校验前执行。条件
 
 百炼旧模型（例如 Wan2.5）关闭音频仍使用 `metadata.parameters.audio: false`，类型及支持范围保持原有适配器行为。媒体类型和素材限制见[Wan3.0 官方文档](https://help.aliyun.com/zh/model-studio/wan3-video-generation-api-reference)。
 
+#### 百炼 Wan3.0 与 HappyWan 的素材转存
+
+| 请求素材 | Wan3.0 | HappyWan |
+| --- | --- | --- |
+| 首帧、尾帧、参考图片 | 可传 Base64 或 URL | 可传 Base64 或 URL |
+| 参考视频 | Base64 由网关转存为 HTTPS URL | Base64 由网关转存为 HTTPS URL |
+| 参考音频 | Base64 由网关转存为 HTTPS URL | 可传 Base64 或 URL |
+
+Base64 以 `data:<MIME>;base64,<数据>` 放在 `input.media[].url`，或放在兼容的 `metadata.input.media[].url`。已有的外部 HTTPS URL 可直接传入。百炼上传接口返回的 `oss://dashscope-instant/...` 也可以直接传入。平台自己的私有 OSS 对象使用网关签发的 HTTPS URL。Wan3.0 的文档和网页素材使用 URL。
+
+管理员在「系统设置 → 存储 → 对象存储」保存并测试阿里云 OSS 配置，再到「中转媒体临时存储」绑定该配置并启用。使用百炼可访问的公网 OSS Endpoint，Bucket 可以保持私有。签名有效期应覆盖上游排队和读取素材的时间，保留时间至少等于签名有效期。请求大小还受网关策略和模型素材限制约束。临时存储未启用时，需要转存的请求会返回明确错误。
+
+[Wan3.0 素材格式](https://help.aliyun.com/zh/model-studio/wan3-video-generation-api-reference) · [HappyWan 素材格式](https://help.aliyun.com/zh/model-studio/happywan-video-generation-api-reference)
+
 #### Wan3.0 分档模型（`wan3.0-video-480p` / `wan3.0-video-720p` / `wan3.0-video-1080p`）
 
 如需按分辨率分档调用 Wan3.0 视频生成，可直接使用以下三档公开模型：
@@ -391,8 +405,8 @@ Wan3 渠道的参数覆盖在请求格式转换和参数校验前执行。条件
 | 维度 | 当前支持 | 暂不支持（明确报错，不降级成文生） |
 | --- | --- | --- |
 | 模型 | `wan3.0-video-480p`、`wan3.0-video-720p`、`wan3.0-video-1080p` | `wan3.0-video-prime` 系列 |
-| 生成模式 | 文生视频、首帧图生视频、首尾帧图生视频、多参考图/参考音频生视频（最多 10 张 `reference_image`、最多 5 条 `reference_audio`，支持单独参考音频或与 `reference_image` 按序混用），参考文件 `file`、参考网页 `link`（二选一，最多一项，可与参考图和参考音频混用） | 参考视频（`reference_video`）、视频重绘、首尾帧与参考图、参考音频、文件或网页混用 |
-| 素材格式 | 公网可访问的 `http://` / `https://` 图片、参考音频、文件及网页 URL；默认支持有效图片 `data:image/<jpeg\|png\|webp>;base64,...`（由平台私有对象存储暂存为限时签名 HTTPS URL 后提交上游，原始 Base64 不透传上游） | `multipart/form-data`、音频/文件/网页 Base64、渠道显式关闭暂存/未命中模型白名单或平台未配置暂存策略时的图片 `data:` URI、非图片或类型不匹配的 Base64、`oss://`、`asset://` |
+| 生成模式 | 文生视频、首帧或首尾帧图生视频、参考图／参考音频／参考视频生视频、参考文件或网页 | 视频重绘、首尾帧与参考素材混用 |
+| 素材格式 | 公网 HTTP(S) 图片、音频、参考视频、文件和网页 URL；启用临时存储后，图片、音频和参考视频的合法 Base64 会转为限时签名 HTTPS URL | `multipart/form-data`、文件或网页 Base64、`oss://`、`asset://` |
 | 兼容入参别名 | 除 `input.media` 及 `image` / `images` / `input.first_frame_url` / `input.last_frame_url` / `input.img_url` / `input.audio_url` 外，支持顶层 `first_frame_image`（首帧）与 `last_frame_image`（尾帧）；`input.audio_url` 在未提供显式 `input.media` 时回退为 `reference_audio`（公网 HTTP(S) 音频 URL）；提示词以 `input.prompt` / 顶层 `prompt` 为准，不解析顶层 `messages` | 非法字段类型/空值、`first_frame_image` / `last_frame_image` 与其他同槽位旧图片字段混用冲突、仅传尾帧无首帧、首尾帧与 `input.audio_url` / `reference_audio` 混用 |
 | 时长与数量 | 固定 `2`～`30` 秒整数（默认 `5` 秒），单次固定生成 `1` 条；参考音频时长等媒体约束由上游校验 | 自动时长（`-1`）、批量生成（`n > 1` / `copies > 1`） |
 | 分辨率与比例 | `parameters.resolution` 需与所选模型档位一致（缺省时按模型档位补齐）；`ratio` 支持 `adaptive`、`21:9`、`16:9`、`4:3`、`1:1`、`3:4`、`9:16` | 模型档位与 `resolution` / `size` 冲突 |
@@ -400,8 +414,8 @@ Wan3 渠道的参数覆盖在请求格式转换和参数校验前执行。条件
 
 > [!NOTE]
 > - 显式非空 `input.media` 优先于所有兼容图片/音频别名（包括 `first_frame_image` / `last_frame_image` / `image` / `images` / `input.audio_url`），不会重复叠加素材；未传显式 `input.media` 时，同一帧槽位不得同时通过多个别名传入。
-> - 仅实际传入图片 Base64 时才触发私有对象存储暂存上传，正常公网图片、参考音频、文件及网页 URL 零上传；暂存校验失败、渠道显式关闭/未配置暂存或上传失败时直接返回错误并退还预扣额度，绝不降级为文生视频。管理员可在请求快照中查看授权原始请求体及 URL 签名已脱敏的上游请求体。
-> - 分档模型按“对应分辨率档位单价 × 时长（秒）”在提交时预扣费（参考音频、文件与网页素材均不改变计费规则）；任务最终失败时平台自动全额退还预扣额度。
+> - 公网媒体和网页链接按原地址发给上游。图片、参考音频和参考视频以 Base64 传入时，网关使用「中转媒体临时存储」上传并签名。需要暂存时，策略禁用、输入非法或上传失败会返回错误，相关预扣按任务失败流程退还。上游请求快照会隐藏敏感签名。
+> - 启用视频按秒计费且输入视频单价大于零时，网关在提交前读取可信视频时长，并把输入费用计入预扣。公开视频链接仍保持原样。任务最终失败时平台退还预扣额度。
 
 文档或网页通过 `input.media` 传入对象。例如 `{"type":"file","url":"https://example.com/guide.pdf"}` 或 `{"type":"link","url":"https://example.com/article"}`。文档可用 PDF、PPTX 等上游支持的格式，网页需无需登录即可读取。网关使用公开 URL 透传给上游处理，并按生成视频的时长计费。
 

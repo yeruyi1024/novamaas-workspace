@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	storageService "github.com/QuantumNous/new-api/service/storage"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -227,8 +229,8 @@ func TestRejectsUnsupportedModelsParamsAndMedia(t *testing.T) {
 		{"duration float", `{"model":"wan3.0-video-720p","input":{"prompt":"p"},"parameters":{"duration":5.5}}`, "", "", "integer"},
 		{"prompt_extend", `{"model":"wan3.0-video-720p","input":{"prompt":"p"},"parameters":{"prompt_extend":true}}`, "", "", "prompt_extend"},
 		{"watermark", `{"model":"wan3.0-video-720p","input":{"prompt":"p"},"parameters":{"watermark":false}}`, "", "", "watermark"},
-		{"reference_video", `{"model":"wan3.0-video-720p","input":{"prompt":"p","media":[{"type":"reference_video","url":"https://media.example.com/v.mp4"}]}}`, "", "", "reference_video"},
-		{"reference_audio base64 rejected", `{"model":"wan3.0-video-720p","input":{"prompt":"p","media":[{"type":"reference_audio","url":"data:audio/mp3;base64,AAAA"}]}}`, "", "", "base64/data URI"},
+		{"reference_video private URL", `{"model":"wan3.0-video-720p","input":{"prompt":"p","media":[{"type":"reference_video","url":"http://127.0.0.1/v.mp4"}]}}`, "", "", "private or local"},
+		{"reference_audio MIME mismatch", `{"model":"wan3.0-video-720p","input":{"prompt":"p","media":[{"type":"reference_audio","url":"data:video/mp4;base64,AAAA"}]}}`, "", "", "audio media"},
 		{"file and link", `{"model":"wan3.0-video-720p","input":{"prompt":"p","media":[{"type":"file","url":"https://media.example.com/a.pdf"},{"type":"link","url":"https://media.example.com/p"}]}}`, "", "", "mutually exclusive"},
 		{"duplicate document", `{"model":"wan3.0-video-720p","input":{"media":[{"type":"file","url":"https://media.example.com/a.pdf"},{"type":"file","url":"https://media.example.com/b.pdf"}]}}`, "", "", "only one file or link"},
 		{"document forbids disabling prompt rewrite", `{"model":"wan3.0-video-720p","input":{"media":[{"type":"file","url":"https://media.example.com/a.pdf"}]},"parameters":{"prompt_extend":false}}`, "", "", "require prompt_extend=true"},
@@ -1027,7 +1029,7 @@ func TestReferenceAudioMappingOrderLimitsAndConflicts(t *testing.T) {
 		assert.False(t, gjson.GetBytes(raw, "media.3.role").Exists())
 	})
 
-	t.Run("rejects >5 reference_audio, first/last conflicts, audio Base64, and non-public schemes", func(t *testing.T) {
+	t.Run("rejects >5 reference_audio, first/last conflicts, and non-public schemes", func(t *testing.T) {
 		sixAudios := make([]map[string]string, 6)
 		for i := range sixAudios {
 			sixAudios[i] = map[string]string{"type": "reference_audio", "url": fmt.Sprintf("https://media.example.com/%d.mp3", i+1)}
@@ -1044,8 +1046,6 @@ func TestReferenceAudioMappingOrderLimitsAndConflicts(t *testing.T) {
 			{"first_frame + last_frame + reference_audio", `{"model":"wan3.0-video-720p","input":{"prompt":"p","media":[{"type":"first_frame","url":"https://media.example.com/a.png"},{"type":"last_frame","url":"https://media.example.com/b.png"},{"type":"reference_audio","url":"https://media.example.com/a.mp3"}]}}`, "cannot be combined"},
 			{"first_frame_image + input.audio_url conflict", `{"model":"wan3.0-video-720p","prompt":"p","first_frame_image":"https://media.example.com/a.png","input":{"audio_url":"https://media.example.com/a.mp3"}}`, "cannot be combined"},
 			{"image + input.audio_url conflict", `{"model":"wan3.0-video-720p","prompt":"p","image":"https://media.example.com/a.png","input":{"audio_url":"https://media.example.com/a.mp3"}}`, "cannot be combined"},
-			{"audio data URI in input.media", `{"model":"wan3.0-video-720p","input":{"prompt":"p","media":[{"type":"reference_audio","url":"data:audio/mpeg;base64,SUQz"}]}}`, "base64/data URI"},
-			{"audio data URI in input.audio_url", `{"model":"wan3.0-video-720p","input":{"prompt":"p","audio_url":"data:audio/wav;base64,UklGRg=="}}`, "base64/data URI"},
 			{"oss scheme audio", `{"model":"wan3.0-video-720p","input":{"prompt":"p","media":[{"type":"reference_audio","url":"oss://bucket/a.mp3"}]}}`, "oss://"},
 			{"asset scheme audio", `{"model":"wan3.0-video-720p","input":{"prompt":"p","media":[{"type":"reference_audio","url":"asset://audio-1"}]}}`, "asset://"},
 			{"ftp scheme audio", `{"model":"wan3.0-video-720p","input":{"prompt":"p","media":[{"type":"reference_audio","url":"ftp://media.example.com/a.mp3"}]}}`, "http or https"},
@@ -1067,4 +1067,149 @@ func TestReferenceAudioMappingOrderLimitsAndConflicts(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestBGWHCMVideoPerSecondBillingAndAliases(t *testing.T) {
+	t.Run("public alias mapped to wan3.0-video-720p is accepted and estimated", func(t *testing.T) {
+		c, _ := newJSONContext(t, "/v1/videos", `{"model":"happywan-720p","input":{"prompt":"a dog"},"parameters":{"duration":8}}`)
+		c.Set("model_mapping", `{"happywan-720p":"wan3.0-video-720p"}`)
+		info := newTestRelayInfo("https://www.bgwhcm.com", "key")
+		a := &TaskAdaptor{}
+		a.Init(info)
+		require.Nil(t, a.ValidateRequestAndSetAction(c, info))
+
+		snapshot := &billing_setting.VideoPricingSnapshot{
+			ModelName: "happywan-720p",
+			Rates: map[string]billing_setting.VideoPerSecondRate{
+				"720P": {OutputPricePerSecond: 0.12, InputVideoPricePerSecond: 0.04},
+			},
+		}
+		est, taskErr := a.EstimateVideoPerSecondBilling(c, info, snapshot)
+		require.Nil(t, taskErr)
+		assert.Equal(t, "720P", est.SentResolution)
+		assert.InDelta(t, 8.0, est.PreConsumeOutputSeconds, 1e-6)
+		assert.False(t, est.HasInputVideo)
+	})
+
+	t.Run("mismatched alias resolution suffix is rejected", func(t *testing.T) {
+		c, _ := newJSONContext(t, "/v1/videos", `{"model":"happywan-480p","input":{"prompt":"a dog"}}`)
+		c.Set("model_mapping", `{"happywan-480p":"wan3.0-video-1080p"}`)
+		info := newTestRelayInfo("https://www.bgwhcm.com", "key")
+		a := &TaskAdaptor{}
+		a.Init(info)
+		taskErr := a.ValidateRequestAndSetAction(c, info)
+		require.NotNil(t, taskErr)
+		assert.Equal(t, "invalid_model_mapping", taskErr.Code)
+	})
+
+	t.Run("ParseTaskResult extracts fractional tasks[0].seconds and ignores gen_seconds", func(t *testing.T) {
+		a := &TaskAdaptor{}
+		body := []byte(`{
+			"id": "task_bgw_1",
+			"status": "completed",
+			"resolution": "720P",
+			"tasks": [{
+				"index": 0,
+				"status": "completed",
+				"seconds": 5.4,
+				"gen_seconds": 42.8,
+				"video_url": "https://cdn.bgwhcm.example/out.mp4",
+				"download_url": "/api/portal/tasks/t1/download"
+			}]
+		}`)
+		res, err := a.ParseTaskResult(body)
+		require.NoError(t, err)
+		require.NotNil(t, res.VideoUsage)
+		assert.True(t, res.VideoUsage.HasOutputDuration)
+		assert.InDelta(t, 5.4, res.VideoUsage.OutputVideoSeconds, 1e-6)
+		assert.Equal(t, "720P", res.VideoUsage.Resolution)
+		assert.Equal(t, "https://cdn.bgwhcm.example/out.mp4", res.VideoUsage.RawOutputURL)
+		assert.Equal(t, "/api/portal/tasks/t1/download", res.VideoUsage.DownloadPath)
+	})
+}
+
+func TestReferenceVideoUsesDirectURLOrStagesOnlyInlineMedia(t *testing.T) {
+	video := []byte{0, 0, 0, 20, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 0, 0, 'm', 'p', '4', '2'}
+	videoURI := "data:video/mp4;base64," + base64.StdEncoding.EncodeToString(video)
+	audioURI := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString([]byte("RIFF\x24\x00\x00\x00WAVEfmt "))
+	const publicVideo = "https://media.example.com/reference.mp4?x-oss-signature=customer-signature"
+	const publicLink = "https://example.com/reference"
+	for _, tc := range []struct {
+		name     string
+		extra    string
+		staging  bool
+		wantPuts int
+		invalid  bool
+	}{
+		{name: "public video and webpage stay unchanged with staging off"},
+		{name: "mixed request stages inline video and audio only", staging: true, wantPuts: 2,
+			extra: fmt.Sprintf(`,{"type":"reference_video","url":%q},{"type":"reference_audio","url":%q}`, videoURI, audioURI)},
+		{name: "inline video needs staging", invalid: true,
+			extra: fmt.Sprintf(`,{"type":"reference_video","url":%q}`, videoURI)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, driver := setupBGWHCMStorageTestEnv(t, tc.staging)
+			body := fmt.Sprintf(`{"model":"wan3.0-video-720p","input":{"prompt":"p","media":[{"type":"reference_video","url":%q},{"type":"link","url":%q}%s]}}`, publicVideo, publicLink, tc.extra)
+			c, _ := newJSONContext(t, "/v1/videos", body)
+			info := newDisabledStagingRelayInfo()
+			if tc.staging {
+				info = newStagingRelayInfo("wan3.0-video-720p")
+			}
+			adaptor := &TaskAdaptor{}
+			adaptor.Init(info)
+			taskErr := adaptor.ValidateRequestAndSetAction(c, info)
+			if tc.invalid {
+				require.NotNil(t, taskErr)
+				assert.Contains(t, taskErr.Message, "public http(s) URL")
+				assert.Zero(t, driver.putCount)
+				return
+			}
+			require.Nil(t, taskErr)
+			assert.Equal(t, constant.TaskActionReferenceGenerate, info.Action)
+			raw, err := io.ReadAll(mustReader(t, adaptor, c, info))
+			require.NoError(t, err)
+			var sent JobRequest
+			require.NoError(t, common.Unmarshal(raw, &sent))
+			require.Len(t, sent.Media, 2+tc.wantPuts)
+			assert.Equal(t, Media{Kind: "video", URL: publicVideo}, sent.Media[0])
+			assert.Equal(t, Media{Kind: "link", URL: publicLink}, sent.Media[1])
+			if tc.staging {
+				assert.Equal(t, "video", sent.Media[2].Kind)
+				assert.Equal(t, "audio", sent.Media[3].Kind)
+				assert.Contains(t, sent.Media[2].URL, "https://oss-mock.example.com/")
+				assert.Contains(t, sent.Media[3].URL, "https://oss-mock.example.com/")
+			}
+			assert.Equal(t, tc.wantPuts, driver.putCount)
+			assert.NotContains(t, string(raw), "base64,")
+			assert.NotContains(t, common.GetContextKeyString(c, constant.ContextKeyVideoTaskUpstreamRequestBody), "customer-signature")
+		})
+	}
+}
+
+func TestReferenceVideoEstimateIncludesProbedInputSeconds(t *testing.T) {
+	// Minimal ISO BMFF movie metadata with a 2.5 s duration.
+	video := make([]byte, 132)
+	copy(video[:20], []byte{0, 0, 0, 16, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'})
+	binary.BigEndian.PutUint32(video[16:20], 116)
+	copy(video[20:], "moov")
+	binary.BigEndian.PutUint32(video[24:28], 108)
+	copy(video[28:], "mvhd")
+	binary.BigEndian.PutUint32(video[44:48], 1000)
+	binary.BigEndian.PutUint32(video[48:52], 2500)
+	a := &TaskAdaptor{jobRequest: &JobRequest{
+		Duration: 5, Resolution: "720P",
+		Media: []Media{{Kind: "video", URL: "data:video/mp4;base64," + base64.StdEncoding.EncodeToString(video)}},
+	}}
+	c, _ := newJSONContext(t, "/v1/videos", `{}`)
+	snapshot := &billing_setting.VideoPricingSnapshot{
+		ModelName: "wan3.0-video-720p",
+		Rates:     map[string]billing_setting.VideoPerSecondRate{"720P": {InputVideoPricePerSecond: 0.1, OutputPricePerSecond: 0.2}},
+	}
+	estimate, taskErr := a.EstimateVideoPerSecondBilling(c, nil, snapshot)
+	require.Nil(t, taskErr)
+	require.NotNil(t, estimate)
+	assert.True(t, estimate.HasInputVideo)
+	assert.Equal(t, "probed_input_media", estimate.InputDurationSource)
+	assert.Equal(t, 2.5, estimate.PreConsumeInputSeconds)
+	assert.Equal(t, 5.0, estimate.PreConsumeOutputSeconds)
 }

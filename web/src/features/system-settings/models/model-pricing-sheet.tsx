@@ -68,20 +68,24 @@ import {
   EMPTY_LANE_PRICES,
   buildPreviewRows,
   createInitialLaneState,
+  createInitialVideoPricingDraft,
   createModelPricingSchema,
   hasValue,
   laneConfigs,
   numericDraftRegex,
   ratioFieldByLane,
   toNumberOrNull,
+  videoPricingDraftToConfig,
   type LaneKey,
   type ModelPricingFormValues,
   type ModelRatioData,
   type PricingMode,
+  type VideoPricingDraft,
 } from './model-pricing-core'
 import { PriceInput, PriceLane } from './model-pricing-inputs'
 import { formatPricingNumber } from './pricing-format'
 import { TieredPricingEditor } from './tiered-pricing-editor'
+import { VideoPricingEditor } from './video-pricing-editor'
 
 export type { ModelRatioData } from './model-pricing-core'
 
@@ -155,6 +159,10 @@ export const ModelPricingEditorPanel = forwardRef<
   })
   const [billingExpr, setBillingExpr] = useState('')
   const [requestRuleExpr, setRequestRuleExpr] = useState('')
+  const [videoPricingDraft, setVideoPricingDraft] = useState<VideoPricingDraft>(
+    () => createInitialVideoPricingDraft(null)
+  )
+  const [videoPricingError, setVideoPricingError] = useState('')
   const [editorReloadToken, setEditorReloadToken] = useState(0)
   const isEditMode = !!editData
 
@@ -188,15 +196,21 @@ export const ModelPricingEditorPanel = forwardRef<
         audioRatio: editData.audioRatio || '',
         audioCompletionRatio: editData.audioCompletionRatio || '',
       })
-      setPricingMode(
-        editData.billingMode === 'tiered_expr'
-          ? 'tiered_expr'
-          : editData.price
-            ? 'per-request'
-            : 'per-token'
-      )
+      let nextMode: PricingMode = 'per-token'
+      if (editData.billingMode === 'video_per_second') {
+        nextMode = 'video_per_second'
+      } else if (editData.billingMode === 'tiered_expr') {
+        nextMode = 'tiered_expr'
+      } else if (editData.price) {
+        nextMode = 'per-request'
+      }
+      setPricingMode(nextMode)
       setBillingExpr(editData.billingExpr || '')
       setRequestRuleExpr(editData.requestRuleExpr || '')
+      setVideoPricingDraft(
+        createInitialVideoPricingDraft(editData.videoPricing, editData.name)
+      )
+      setVideoPricingError('')
     } else {
       form.reset({
         name: '',
@@ -212,6 +226,8 @@ export const ModelPricingEditorPanel = forwardRef<
       setPricingMode('per-token')
       setBillingExpr('')
       setRequestRuleExpr('')
+      setVideoPricingDraft(createInitialVideoPricingDraft(null))
+      setVideoPricingError('')
     }
 
     setPromptPrice(nextLaneState.promptPrice)
@@ -335,6 +351,7 @@ export const ModelPricingEditorPanel = forwardRef<
   const handleModeChange = (value: string) => {
     const nextMode = value as PricingMode
     setPricingMode(nextMode)
+    setVideoPricingError('')
     if (nextMode === 'tiered_expr' && !billingExpr) {
       setBillingExpr('tier("base", p * 0 + c * 0)')
     }
@@ -351,7 +368,8 @@ export const ModelPricingEditorPanel = forwardRef<
         promptPrice,
         lanePrices,
         laneEnabled,
-        t
+        t,
+        videoPricingDraft
       ),
     [
       billingExpr,
@@ -361,6 +379,7 @@ export const ModelPricingEditorPanel = forwardRef<
       promptPrice,
       requestRuleExpr,
       t,
+      videoPricingDraft,
       watchedValues,
     ]
   )
@@ -411,6 +430,21 @@ export const ModelPricingEditorPanel = forwardRef<
   }, [editData, laneEnabled, lanePrices, pricingMode, promptPrice, t])
 
   const validatePricingValues = useCallback(() => {
+    if (pricingMode === 'video_per_second') {
+      const parsed = videoPricingDraftToConfig(
+        videoPricingDraft,
+        form.getValues('name')
+      )
+      if (!parsed.config) {
+        setVideoPricingError(
+          t(parsed.errorKey || 'Invalid video per-second pricing configuration.')
+        )
+        return false
+      }
+      setVideoPricingError('')
+      return true
+    }
+
     if (
       pricingMode === 'per-token' &&
       toNumberOrNull(promptPrice) === null &&
@@ -436,7 +470,15 @@ export const ModelPricingEditorPanel = forwardRef<
     }
 
     return true
-  }, [form, laneEnabled, lanePrices, pricingMode, promptPrice, t])
+  }, [
+    form,
+    laneEnabled,
+    lanePrices,
+    pricingMode,
+    promptPrice,
+    t,
+    videoPricingDraft,
+  ])
 
   const buildSubmitData = useCallback(
     (values: ModelPricingFormValues) => {
@@ -456,11 +498,14 @@ export const ModelPricingEditorPanel = forwardRef<
       if (pricingMode === 'tiered_expr') {
         data.billingExpr = billingExpr
         data.requestRuleExpr = requestRuleExpr
+      } else if (pricingMode === 'video_per_second') {
+        const parsed = videoPricingDraftToConfig(videoPricingDraft, values.name)
+        data.videoPricing = parsed.config
       }
 
       return data
     },
-    [billingExpr, pricingMode, requestRuleExpr]
+    [billingExpr, pricingMode, requestRuleExpr, videoPricingDraft]
   )
 
   useImperativeHandle(
@@ -544,7 +589,7 @@ export const ModelPricingEditorPanel = forwardRef<
                   onValueChange={handleModeChange}
                   className='gap-4'
                 >
-                  <TabsList className='grid w-full grid-cols-3'>
+                  <TabsList className='grid w-full grid-cols-2 sm:grid-cols-4'>
                     <TabsTrigger value='per-token'>
                       {t('Per-token')}
                     </TabsTrigger>
@@ -553,6 +598,9 @@ export const ModelPricingEditorPanel = forwardRef<
                     </TabsTrigger>
                     <TabsTrigger value='tiered_expr'>
                       {t('Expression')}
+                    </TabsTrigger>
+                    <TabsTrigger value='video_per_second'>
+                      {t('Video per-second')}
                     </TabsTrigger>
                   </TabsList>
 
@@ -650,6 +698,18 @@ export const ModelPricingEditorPanel = forwardRef<
                         onRequestRuleExprChange={setRequestRuleExpr}
                       />
                     </FieldGroup>
+                  </TabsContent>
+
+                  <TabsContent value='video_per_second' className='pt-0'>
+                    <VideoPricingEditor
+                      modelName={watchedValues.name}
+                      draft={videoPricingDraft}
+                      errorMessage={videoPricingError}
+                      onChange={(next) => {
+                        setVideoPricingDraft(next)
+                        if (videoPricingError) setVideoPricingError('')
+                      }}
+                    />
                   </TabsContent>
                 </Tabs>
               </FieldGroup>

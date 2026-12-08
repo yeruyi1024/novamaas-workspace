@@ -20,6 +20,9 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -191,36 +194,47 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		info.PublicTaskID = model.GenerateTaskID()
 	}
 
-	// 4. 价格计算：基础模型价格
+	// 4. 价格计算与计费估算
 	info.OriginModelName = modelName
-	priceData, err := helper.ModelPriceHelperPerCall(c, info)
-	if err != nil {
-		return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest)
-	}
-	info.PriceData = priceData
+	info.VideoPerSecondBilling = nil
+	if billing_setting.GetBillingMode(modelName) == billing_setting.BillingModeVideoPerSecond {
+		if taskErr := prepareVideoPerSecondBilling(c, info, adaptor, modelName); taskErr != nil {
+			return nil, taskErr
+		}
+	} else {
+		priceData, err := helper.ModelPriceHelperPerCall(c, info)
+		if err != nil {
+			return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest)
+		}
+		info.PriceData = priceData
 
-	// 5. 计费估算：让适配器根据用户请求提供 OtherRatios（时长、分辨率等）
-	//    必须在 ModelPriceHelperPerCall 之后调用（它会重建 PriceData）。
-	//    ResolveOriginTask 可能已在 remix 路径中预设了 OtherRatios，此处合并。
-	if estimatedRatios := adaptor.EstimateBilling(c, info); len(estimatedRatios) > 0 {
-		for k, v := range estimatedRatios {
-			info.PriceData.AddOtherRatio(k, v)
+		// 5. 计费估算：让适配器根据用户请求提供 OtherRatios（时长、分辨率等）
+		//    必须在 ModelPriceHelperPerCall 之后调用（它会重建 PriceData）。
+		//    ResolveOriginTask 可能已在 remix 路径中预设了 OtherRatios，此处合并。
+		if estimatedRatios := adaptor.EstimateBilling(c, info); len(estimatedRatios) > 0 {
+			for k, v := range estimatedRatios {
+				info.PriceData.AddOtherRatio(k, v)
+			}
+		}
+
+		// 6. 将 OtherRatios 应用到基础额度（饱和转换，防止溢出成负数）
+		if !common.StringsContains(constant.TaskPricePatches, modelName) {
+			quotaWithRatios := info.PriceData.ApplyOtherRatiosToFloat(float64(info.PriceData.Quota))
+			quota, clamp := common.QuotaFromFloatChecked(quotaWithRatios)
+			info.PriceData.Quota = quota
+			noteTaskQuotaClamp(info, clamp)
 		}
 	}
 
-	// 6. 将 OtherRatios 应用到基础额度（饱和转换，防止溢出成负数）
-	if !common.StringsContains(constant.TaskPricePatches, modelName) {
-		quotaWithRatios := info.PriceData.ApplyOtherRatiosToFloat(float64(info.PriceData.Quota))
-		quota, clamp := common.QuotaFromFloatChecked(quotaWithRatios)
-		info.PriceData.Quota = quota
-		noteTaskQuotaClamp(info, clamp)
-	}
-
-	// 7. 预扣费（仅首次 — 重试时 info.Billing 已存在，跳过）
+	// 7. 预扣费（首次预扣；若跨渠道/分组重试导致所需预扣额升高，追加补扣预留）
 	if info.Billing == nil && !info.PriceData.FreeModel {
 		info.ForcePreConsume = true
 		if apiErr := service.PreConsumeBilling(c, info.PriceData.Quota, info); apiErr != nil {
 			return nil, service.TaskErrorFromAPIError(apiErr)
+		}
+	} else if info.Billing != nil && !info.PriceData.FreeModel && info.PriceData.Quota > info.Billing.GetPreConsumedQuota() {
+		if reserveErr := info.Billing.Reserve(info.PriceData.Quota); reserveErr != nil {
+			return nil, service.TaskErrorWrapperLocal(reserveErr, "insufficient_user_quota", http.StatusForbidden)
 		}
 	}
 
@@ -292,7 +306,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		}
 
 		finalQuota := info.PriceData.Quota
-		if taskErr == nil {
+		if taskErr == nil && info.VideoPerSecondBilling == nil {
 			if adjustedRatios := adaptor.AdjustBillingOnSubmit(info, taskData); len(adjustedRatios) > 0 {
 				if adjustedQuota, ok := recalcQuotaFromRatios(info, adjustedRatios); ok {
 					finalQuota = adjustedQuota
@@ -350,12 +364,14 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 
 	// 11. 提交后计费调整：让适配器根据上游实际返回调整 OtherRatios
 	finalQuota := info.PriceData.Quota
-	if adjustedRatios := adaptor.AdjustBillingOnSubmit(info, taskData); len(adjustedRatios) > 0 {
-		if adjustedQuota, ok := recalcQuotaFromRatios(info, adjustedRatios); ok {
-			// 基于调整后的 ratios 重新计算 quota
-			finalQuota = adjustedQuota
-			info.PriceData.ReplaceOtherRatios(adjustedRatios)
-			info.PriceData.Quota = finalQuota
+	if info.VideoPerSecondBilling == nil {
+		if adjustedRatios := adaptor.AdjustBillingOnSubmit(info, taskData); len(adjustedRatios) > 0 {
+			if adjustedQuota, ok := recalcQuotaFromRatios(info, adjustedRatios); ok {
+				// 基于调整后的 ratios 重新计算 quota
+				finalQuota = adjustedQuota
+				info.PriceData.ReplaceOtherRatios(adjustedRatios)
+				info.PriceData.Quota = finalQuota
+			}
 		}
 	}
 
@@ -367,14 +383,88 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	}, nil
 }
 
-func initPreSubmitTask(c *gin.Context, platform constant.TaskPlatform, info *relaycommon.RelayInfo) *model.Task {
-	task := model.InitTask(platform, info)
-	task.PrivateData.UpstreamTaskID = info.PublicTaskID
-	task.PrivateData.BillingSource = info.BillingSource
-	task.PrivateData.SubscriptionId = info.SubscriptionId
-	task.PrivateData.TokenId = info.TokenId
-	task.PrivateData.NodeName = common.NodeName
-	task.PrivateData.BillingContext = &model.TaskBillingContext{
+func prepareVideoPerSecondBilling(
+	c *gin.Context,
+	info *relaycommon.RelayInfo,
+	adaptor channel.TaskAdaptor,
+	modelName string,
+) *dto.TaskError {
+	snapshot, ok := billing_setting.ResolveVideoPricingSnapshot(modelName)
+	if !ok {
+		return service.TaskErrorWrapperLocal(
+			fmt.Errorf("model %q has video_per_second billing enabled without valid pricing configuration", modelName),
+			"video_pricing_not_configured",
+			http.StatusBadRequest,
+		)
+	}
+	videoAdaptor, ok := adaptor.(channel.VideoPerSecondBillingAdaptor)
+	if !ok {
+		return service.TaskErrorWrapperLocal(
+			fmt.Errorf("channel %s does not support video_per_second billing", adaptor.GetChannelName()),
+			"unsupported_video_billing_channel",
+			http.StatusBadRequest,
+		)
+	}
+	estimate, taskErr := videoAdaptor.EstimateVideoPerSecondBilling(c, info, snapshot)
+	if taskErr != nil {
+		return taskErr
+	}
+	rate, ok := snapshot.RateForResolution(estimate.SentResolution)
+	if !ok {
+		return service.TaskErrorWrapperLocal(
+			fmt.Errorf("video_per_second pricing has no rate configured for model %q at resolution %s", modelName, estimate.SentResolution),
+			"video_pricing_resolution_not_configured",
+			http.StatusBadRequest,
+		)
+	}
+
+	groupRatioInfo := helper.HandleGroupRatio(c, info)
+	quota, clamp, err := billing_setting.CalculateVideoPerSecondQuota(
+		estimate.PreConsumeOutputSeconds,
+		estimate.PreConsumeInputSeconds,
+		estimate.HasInputVideo,
+		rate,
+		groupRatioInfo.GroupRatio,
+	)
+	if err != nil {
+		return service.TaskErrorWrapperLocal(err, "video_billing_calculation_error", http.StatusBadRequest)
+	}
+	if clamp != nil {
+		return service.TaskErrorWrapperLocal(
+			fmt.Errorf("computed video pre-consume quota exceeds maximum allowed limit"),
+			"quota_overflow",
+			http.StatusBadRequest,
+		)
+	}
+
+	freeModel := false
+	if !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume {
+		if groupRatioInfo.GroupRatio == 0 || snapshot.IsCompletelyFree() {
+			quota = 0
+			freeModel = true
+		}
+	}
+
+	info.PriceData = hosttypes.PriceData{
+		FreeModel:         freeModel,
+		ModelPrice:        rate.OutputPricePerSecond,
+		GroupRatioInfo:    groupRatioInfo,
+		UsePrice:          false,
+		Quota:             quota,
+		QuotaToPreConsume: quota,
+	}
+	info.VideoPerSecondBilling = &relaycommon.VideoPerSecondBillingState{
+		PricingSnapshot: snapshot,
+		Estimate:        estimate,
+		PreConsumeRate:  rate,
+		PreConsumeQuota: quota,
+	}
+	return nil
+}
+
+// BuildTaskBillingContext snapshots the billing context from RelayInfo onto a Task.
+func BuildTaskBillingContext(info *relaycommon.RelayInfo) *model.TaskBillingContext {
+	bc := &model.TaskBillingContext{
 		ModelPrice:      info.PriceData.ModelPrice,
 		GroupRatio:      info.PriceData.GroupRatioInfo.GroupRatio,
 		ModelRatio:      info.PriceData.ModelRatio,
@@ -383,6 +473,43 @@ func initPreSubmitTask(c *gin.Context, platform constant.TaskPlatform, info *rel
 		PerCallBilling:  common.StringsContains(constant.TaskPricePatches, info.OriginModelName) || info.PriceData.UsePrice,
 		CostDiscount:    info.CostDiscount,
 	}
+	if vb := info.VideoPerSecondBilling; vb != nil && vb.PricingSnapshot != nil && vb.Estimate != nil {
+		rates := make(map[string]billing_setting.VideoPerSecondRate, len(vb.PricingSnapshot.Rates))
+		for res, rate := range vb.PricingSnapshot.Rates {
+			rates[res] = rate
+		}
+		var defaultRate *billing_setting.VideoPerSecondRate
+		if vb.PricingSnapshot.Default != nil {
+			copied := *vb.PricingSnapshot.Default
+			defaultRate = &copied
+		}
+		bc.PerCallBilling = false
+		bc.VideoBilling = &model.VideoPerSecondBillingContext{
+			Rates:                   rates,
+			DefaultRate:             defaultRate,
+			SentResolution:          vb.Estimate.SentResolution,
+			RequestedOutputSeconds:  vb.Estimate.RequestedOutputSeconds,
+			OutputAutoDuration:      vb.Estimate.OutputAutoDuration,
+			PreConsumeOutputSeconds: vb.Estimate.PreConsumeOutputSeconds,
+			HasInputVideo:           vb.Estimate.HasInputVideo,
+			InputVideoCount:         vb.Estimate.InputVideoCount,
+			ProbedInputVideoSeconds: vb.Estimate.ProbedInputVideoSeconds,
+			PreConsumeInputSeconds:  vb.Estimate.PreConsumeInputSeconds,
+			InputDurationSource:     vb.Estimate.InputDurationSource,
+			PreConsumeQuota:         info.PriceData.Quota,
+		}
+	}
+	return bc
+}
+
+func initPreSubmitTask(c *gin.Context, platform constant.TaskPlatform, info *relaycommon.RelayInfo) *model.Task {
+	task := model.InitTask(platform, info)
+	task.PrivateData.UpstreamTaskID = info.PublicTaskID
+	task.PrivateData.BillingSource = info.BillingSource
+	task.PrivateData.SubscriptionId = info.SubscriptionId
+	task.PrivateData.TokenId = info.TokenId
+	task.PrivateData.NodeName = common.NodeName
+	task.PrivateData.BillingContext = BuildTaskBillingContext(info)
 	task.Quota = info.PriceData.Quota
 	task.Action = info.Action
 	task.Properties.RequestID = c.GetString(common.RequestIdKey)

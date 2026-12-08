@@ -19,6 +19,15 @@ For commercial licensing, please contact support@quantumnous.com
 import * as z from 'zod'
 
 import { combineBillingExpr } from '@/features/pricing/lib/billing-expr'
+import {
+  inferVideoResolutionTierFromModelName,
+  VIDEO_RESOLUTION_TIERS,
+  type VideoResolutionTier,
+} from '@/features/pricing/lib/video-price'
+import type {
+  VideoPerSecondRate,
+  VideoPricingConfig,
+} from '@/features/pricing/types'
 
 import { formatPricingNumber } from './pricing-format'
 
@@ -39,7 +48,24 @@ export type ModelPricingFormValues = z.infer<
   ReturnType<typeof createModelPricingSchema>
 >
 
-export type PricingMode = 'per-token' | 'per-request' | 'tiered_expr'
+export type PricingMode =
+  | 'per-token'
+  | 'per-request'
+  | 'tiered_expr'
+  | 'video_per_second'
+
+export type VideoResolutionDraftItem = {
+  enabled: boolean
+  outputPrice: string
+  inputVideoPrice: string
+}
+
+export type VideoPricingDraft = {
+  useDefaultRate: boolean
+  defaultOutputPrice: string
+  defaultInputVideoPrice: string
+  resolutions: Record<VideoResolutionTier, VideoResolutionDraftItem>
+}
 
 export type LaneKey =
   | 'completion'
@@ -62,6 +88,7 @@ export type ModelRatioData = {
   billingMode?: PricingMode
   billingExpr?: string
   requestRuleExpr?: string
+  videoPricing?: VideoPricingConfig
 }
 
 export type PreviewRow = {
@@ -207,6 +234,203 @@ export function createInitialLaneState(data?: ModelRatioData | null) {
   }
 }
 
+export function createInitialVideoPricingDraft(
+  config?: VideoPricingConfig | null,
+  modelName?: string | null
+): VideoPricingDraft {
+  const resolutions = {} as Record<
+    VideoResolutionTier,
+    VideoResolutionDraftItem
+  >
+  for (const tier of VIDEO_RESOLUTION_TIERS) {
+    const rate = config?.resolutions?.[tier]
+    resolutions[tier] = rate
+      ? {
+          enabled: true,
+          outputPrice: formatPricingNumber(rate.output_price_per_second),
+          inputVideoPrice: formatPricingNumber(
+            rate.input_video_price_per_second
+          ),
+        }
+      : {
+          enabled: false,
+          outputPrice: '',
+          inputVideoPrice: '',
+        }
+  }
+
+  const defaultOut = config?.output_price_per_second
+  const hasDefault =
+    typeof defaultOut === 'number' && Number.isFinite(defaultOut)
+  const defaultIn = config?.input_video_price_per_second
+  const hasDefaultInput =
+    hasDefault && typeof defaultIn === 'number' && Number.isFinite(defaultIn)
+
+  const aliasTier = inferVideoResolutionTierFromModelName(modelName)
+  if (aliasTier) {
+    // Legacy alias configs that only set a flat/default rate apply strictly to their own tier.
+    if (!resolutions[aliasTier].enabled && hasDefault) {
+      resolutions[aliasTier] = {
+        enabled: true,
+        outputPrice: formatPricingNumber(defaultOut),
+        inputVideoPrice: hasDefaultInput ? formatPricingNumber(defaultIn) : '',
+      }
+    }
+    return {
+      useDefaultRate: false,
+      defaultOutputPrice: '',
+      defaultInputVideoPrice: '',
+      resolutions,
+    }
+  }
+
+  return {
+    useDefaultRate: hasDefault,
+    defaultOutputPrice: hasDefault ? formatPricingNumber(defaultOut) : '',
+    defaultInputVideoPrice: hasDefaultInput
+      ? formatPricingNumber(defaultIn)
+      : '',
+    resolutions,
+  }
+}
+
+function parseVideoRateStrings(
+  outputRaw: string,
+  inputRaw: string,
+  outputErrorKey: string,
+  inputErrorKey: string
+): { rate?: VideoPerSecondRate; errorKey?: string } {
+  const outputPrice = toNumberOrNull(outputRaw)
+  if (outputPrice === null || outputPrice < 0) {
+    return { errorKey: outputErrorKey }
+  }
+  const inputVideoPrice =
+    inputRaw.trim() === '' ? 0 : toNumberOrNull(inputRaw)
+  if (inputVideoPrice === null || inputVideoPrice < 0) {
+    return { errorKey: inputErrorKey }
+  }
+  return {
+    rate: {
+      output_price_per_second: outputPrice,
+      input_video_price_per_second: inputVideoPrice,
+    },
+  }
+}
+
+export function getEffectiveAliasVideoRateDraft(
+  draft: VideoPricingDraft,
+  aliasTier: VideoResolutionTier
+): { outputPrice: string; inputVideoPrice: string } {
+  const item = draft.resolutions[aliasTier]
+  if (
+    item.enabled ||
+    item.outputPrice.trim() !== '' ||
+    item.inputVideoPrice.trim() !== ''
+  ) {
+    return {
+      outputPrice: item.outputPrice,
+      inputVideoPrice: item.inputVideoPrice,
+    }
+  }
+  if (draft.useDefaultRate) {
+    return {
+      outputPrice: draft.defaultOutputPrice,
+      inputVideoPrice: draft.defaultInputVideoPrice,
+    }
+  }
+  return { outputPrice: '', inputVideoPrice: '' }
+}
+
+export function videoPricingDraftToConfig(
+  draft: VideoPricingDraft,
+  modelName?: string | null
+): {
+  config?: VideoPricingConfig
+  errorKey?: string
+} {
+  const resolutions: Record<string, VideoPerSecondRate> = {}
+  const aliasTier = inferVideoResolutionTierFromModelName(modelName)
+
+  if (aliasTier) {
+    const active = getEffectiveAliasVideoRateDraft(draft, aliasTier)
+    const parsedActive = parseVideoRateStrings(
+      active.outputPrice,
+      active.inputVideoPrice,
+      'Enter a valid non-negative output video price for each enabled resolution.',
+      'Enter a valid non-negative input reference video price for each enabled resolution.'
+    )
+    if (!parsedActive.rate) {
+      return { errorKey: parsedActive.errorKey }
+    }
+    resolutions[aliasTier] = parsedActive.rate
+
+    // Preserve any hidden legacy rates on other resolutions so editing an alias never silently alters them.
+    for (const tier of VIDEO_RESOLUTION_TIERS) {
+      if (tier === aliasTier) continue
+      const item = draft.resolutions[tier]
+      if (!item.enabled) continue
+      const parsedHidden = parseVideoRateStrings(
+        item.outputPrice,
+        item.inputVideoPrice,
+        'Enter a valid non-negative output video price for each enabled resolution.',
+        'Enter a valid non-negative input reference video price for each enabled resolution.'
+      )
+      if (!parsedHidden.rate) {
+        return { errorKey: parsedHidden.errorKey }
+      }
+      resolutions[tier] = parsedHidden.rate
+    }
+
+    return { config: { resolutions } }
+  }
+
+  for (const tier of VIDEO_RESOLUTION_TIERS) {
+    const item = draft.resolutions[tier]
+    if (!item.enabled) continue
+    const parsed = parseVideoRateStrings(
+      item.outputPrice,
+      item.inputVideoPrice,
+      'Enter a valid non-negative output video price for each enabled resolution.',
+      'Enter a valid non-negative input reference video price for each enabled resolution.'
+    )
+    if (!parsed.rate) {
+      return { errorKey: parsed.errorKey }
+    }
+    resolutions[tier] = parsed.rate
+  }
+
+  const config: VideoPricingConfig = {}
+  if (Object.keys(resolutions).length > 0) {
+    config.resolutions = resolutions
+  }
+
+  if (draft.useDefaultRate) {
+    const parsedDefault = parseVideoRateStrings(
+      draft.defaultOutputPrice,
+      draft.defaultInputVideoPrice,
+      'Enter a valid non-negative default output video price.',
+      'Enter a valid non-negative default input reference video price.'
+    )
+    if (!parsedDefault.rate) {
+      return { errorKey: parsedDefault.errorKey }
+    }
+    config.output_price_per_second = parsedDefault.rate.output_price_per_second
+    config.input_video_price_per_second =
+      parsedDefault.rate.input_video_price_per_second
+  }
+
+  if (
+    !config.resolutions &&
+    config.output_price_per_second === undefined
+  ) {
+    return {
+      errorKey: 'Enable at least one resolution tier or default video rate.',
+    }
+  }
+
+  return { config }
+}
+
 export function buildPreviewRows(
   values: ModelPricingFormValues,
   mode: PricingMode,
@@ -215,8 +439,71 @@ export function buildPreviewRows(
   promptPrice: string,
   lanePrices: Record<LaneKey, string>,
   laneEnabled: Record<LaneKey, boolean>,
-  t: (key: string) => string
+  t: (key: string) => string,
+  videoPricingDraft?: VideoPricingDraft
 ): PreviewRow[] {
+  if (mode === 'video_per_second') {
+    const rows: PreviewRow[] = [
+      { key: 'mode', label: 'BillingMode', value: 'video_per_second' },
+    ]
+    const pushRateRow = (
+      key: string,
+      label: string,
+      outputPrice: string,
+      inputVideoPrice: string
+    ) => {
+      const outStr = outputPrice ? `$${outputPrice}/s` : t('Empty')
+      const inStr = inputVideoPrice !== '' ? `$${inputVideoPrice}/s` : '$0/s'
+      rows.push({
+        key,
+        label,
+        value: `${t('Output')} ${outStr} · ${t('Input video')} ${inStr}`,
+      })
+    }
+    if (videoPricingDraft) {
+      const aliasTier = inferVideoResolutionTierFromModelName(values.name)
+      for (const tier of VIDEO_RESOLUTION_TIERS) {
+        if (aliasTier === tier) {
+          const active = getEffectiveAliasVideoRateDraft(
+            videoPricingDraft,
+            aliasTier
+          )
+          pushRateRow(
+            `video-${tier}`,
+            tier,
+            active.outputPrice,
+            active.inputVideoPrice
+          )
+          continue
+        }
+        const item = videoPricingDraft.resolutions[tier]
+        if (!item.enabled) continue
+        pushRateRow(
+          `video-${tier}`,
+          tier,
+          item.outputPrice,
+          item.inputVideoPrice
+        )
+      }
+      if (!aliasTier && videoPricingDraft.useDefaultRate) {
+        pushRateRow(
+          'video-default',
+          t('Default rate'),
+          videoPricingDraft.defaultOutputPrice,
+          videoPricingDraft.defaultInputVideoPrice
+        )
+      }
+    }
+    if (rows.length === 1) {
+      rows.push({
+        key: 'video-empty',
+        label: t('Rates'),
+        value: t('Empty'),
+      })
+    }
+    return rows
+  }
+
   if (mode === 'tiered_expr') {
     const effectiveExpr = combineBillingExpr(billingExpr, requestRuleExpr)
     return [

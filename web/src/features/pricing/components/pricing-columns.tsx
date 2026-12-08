@@ -40,6 +40,13 @@ import {
   formatRequestPrice,
   stripTrailingZeros,
 } from '../lib/price'
+import {
+  formatVideoRatePerSecond,
+  getPrimaryVideoPricingRow,
+  getVideoDisplayGroupRatio,
+  getVideoPricingRows,
+  isVideoPerSecondModel,
+} from '../lib/video-price'
 import type { PricingModel, TokenUnit } from '../types'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
 
@@ -114,6 +121,55 @@ export function usePricingColumns(
       ),
       cell: ({ row }) => {
         const model = row.original
+        if (isVideoPerSecondModel(model)) {
+          const primary = getPrimaryVideoPricingRow(
+            model.video_pricing,
+            model.model_name
+          )
+          const allRows = getVideoPricingRows(
+            model.video_pricing,
+            model.model_name
+          )
+          if (!primary) {
+            return (
+              <span className='text-muted-foreground text-xs'>
+                {t('Video per-second')}
+              </span>
+            )
+          }
+          const groupRatio = getVideoDisplayGroupRatio(model, selectedGroup)
+          const formatOpts = {
+            showRechargePrice,
+            priceRate,
+            usdExchangeRate,
+            groupRatio,
+          }
+          const outFormatted = formatVideoRatePerSecond(
+            primary.outputPricePerSecond,
+            formatOpts
+          )
+          const inFormatted = formatVideoRatePerSecond(
+            primary.inputVideoPricePerSecond,
+            formatOpts
+          )
+          const tierLabel = primary.isDefault
+            ? t('Default')
+            : primary.resolution
+          return (
+            <div className='max-w-full min-w-0'>
+              <span className='font-mono text-sm tabular-nums'>
+                {outFormatted}
+                <span className='text-muted-foreground/40 mx-1'>/</span>
+                {inFormatted}
+              </span>
+              <div className='text-muted-foreground/50 text-[10px]'>
+                {tierLabel} · / {t('sec')}
+                {allRows.length > 1 &&
+                  ` · ${t('{{count}} tiers', { count: allRows.length })}`}
+              </div>
+            </div>
+          )
+        }
         const dynamicSummary = getDynamicPricingSummary(model, {
           tokenUnit,
           showRechargePrice,
@@ -243,6 +299,9 @@ export function usePricingColumns(
       header: t('Cached'),
       cell: ({ row }) => {
         const model = row.original
+        if (isVideoPerSecondModel(model)) {
+          return <span className='text-muted-foreground/40'>-</span>
+        }
         const dynamicSummary = getDynamicPricingSummary(model, {
           tokenUnit,
           showRechargePrice,

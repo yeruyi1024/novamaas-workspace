@@ -1,20 +1,34 @@
 package ali
 
 import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
+	storageService "github.com/QuantumNous/new-api/service/storage"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/abema/go-mp4"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+	"gorm.io/gorm"
 )
 
 func testRelayInfo() *relaycommon.RelayInfo {
@@ -489,4 +503,626 @@ func TestAliWan3UnaffectedByBGWHCMTopLevelFrameAliases(t *testing.T) {
 	require.NoError(t, common.Unmarshal(raw, &sent))
 	assert.Equal(t, "a cat", sent.Input.Prompt)
 	assert.Empty(t, sent.Input.Media)
+}
+
+type aliTestWriteSeeker struct {
+	buf []byte
+	pos int64
+}
+
+func (m *aliTestWriteSeeker) Write(p []byte) (int, error) {
+	end := m.pos + int64(len(p))
+	if end > int64(len(m.buf)) {
+		grown := make([]byte, end)
+		copy(grown, m.buf)
+		m.buf = grown
+	}
+	copy(m.buf[m.pos:], p)
+	m.pos = end
+	return len(p), nil
+}
+
+func (m *aliTestWriteSeeker) Seek(offset int64, whence int) (int64, error) {
+	switch whence {
+	case io.SeekStart:
+		m.pos = offset
+	case io.SeekCurrent:
+		m.pos += offset
+	case io.SeekEnd:
+		m.pos = int64(len(m.buf)) + offset
+	}
+	return m.pos, nil
+}
+
+func buildAliTestMP4DataURI(t *testing.T, timescale, duration uint32, width, height uint16) string {
+	t.Helper()
+	var buf aliTestWriteSeeker
+	w := mp4.NewWriter(&buf)
+	writeBox := func(boxType mp4.BoxType, payload mp4.IBox) {
+		_, err := w.StartBox(&mp4.BoxInfo{Type: boxType})
+		require.NoError(t, err)
+		if payload != nil {
+			_, err = mp4.Marshal(w, payload, mp4.Context{})
+			require.NoError(t, err)
+		}
+		_, err = w.EndBox()
+		require.NoError(t, err)
+	}
+	writeBox(mp4.BoxTypeFtyp(), &mp4.Ftyp{
+		MajorBrand:   [4]byte{'i', 's', 'o', 'm'},
+		MinorVersion: 512,
+	})
+	_, err := w.StartBox(&mp4.BoxInfo{Type: mp4.BoxTypeMoov()})
+	require.NoError(t, err)
+	writeBox(mp4.BoxTypeMvhd(), &mp4.Mvhd{
+		Timescale:   timescale,
+		DurationV0:  duration,
+		Rate:        0x00010000,
+		Volume:      0x0100,
+		Matrix:      [9]int32{0x00010000, 0, 0, 0, 0x00010000, 0, 0, 0, 0x40000000},
+		NextTrackID: 2,
+	})
+	_, err = w.StartBox(&mp4.BoxInfo{Type: mp4.BoxTypeTrak()})
+	require.NoError(t, err)
+	writeBox(mp4.BoxTypeTkhd(), &mp4.Tkhd{
+		TrackID:    1,
+		DurationV0: duration,
+		Matrix:     [9]int32{0x00010000, 0, 0, 0, 0x00010000, 0, 0, 0, 0x40000000},
+		Width:      uint32(width) << 16,
+		Height:     uint32(height) << 16,
+	})
+	_, err = w.EndBox()
+	require.NoError(t, err)
+	_, err = w.EndBox()
+	require.NoError(t, err)
+	return "data:video/mp4;base64," + base64.StdEncoding.EncodeToString(buf.buf)
+}
+
+func TestAliHappyWanAndVideoPerSecondBillingEstimate(t *testing.T) {
+	bs := config.GlobalConfig.Get("billing_setting").(*billing_setting.BillingSetting)
+	prevModes := bs.BillingMode
+	prevVideo := bs.VideoPricing
+	t.Cleanup(func() {
+		bs.BillingMode = prevModes
+		bs.VideoPricing = prevVideo
+	})
+	bs.BillingMode = map[string]string{
+		"happywan":          billing_setting.BillingModeVideoPerSecond,
+		"wan3.0-video-480p": billing_setting.BillingModeVideoPerSecond,
+	}
+	bs.VideoPricing = map[string]billing_setting.VideoPricingConfig{
+		"happywan": {
+			Resolutions: map[string]billing_setting.VideoPerSecondRate{
+				"480P":  {OutputPricePerSecond: 0.05, InputVideoPricePerSecond: 0.02},
+				"720P":  {OutputPricePerSecond: 0.10, InputVideoPricePerSecond: 0.04},
+				"1080P": {OutputPricePerSecond: 0.20, InputVideoPricePerSecond: 0.08},
+			},
+		},
+		"wan3.0-video-480p": {
+			OutputPricePerSecond:     lo.ToPtr(0.05),
+			InputVideoPricePerSecond: lo.ToPtr(0.02),
+		},
+	}
+
+	t.Run("happywan probes fractional input reference video and allows auto duration -1", func(t *testing.T) {
+		videoURI := buildAliTestMP4DataURI(t, 1000, 4350, 1280, 720)
+		body := `{"model":"happywan","input":{"prompt":"continue motion","media":[{"type":"reference_video","url":"` + videoURI + `"}]},"parameters":{"duration":-1,"resolution":"1080p"}}`
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		t.Cleanup(func() { common.CleanupBodyStorage(c) })
+
+		info := testRelayInfo()
+		adaptor := &TaskAdaptor{}
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+
+		snapshot, ok := billing_setting.ResolveVideoPricingSnapshot("happywan")
+		require.True(t, ok)
+		est, taskErr := adaptor.EstimateVideoPerSecondBilling(c, info, snapshot)
+		require.Nil(t, taskErr)
+		assert.Equal(t, "1080P", est.SentResolution)
+		assert.True(t, est.OutputAutoDuration)
+		assert.InDelta(t, 30.0, est.PreConsumeOutputSeconds, 1e-6)
+		assert.True(t, est.HasInputVideo)
+		assert.Equal(t, 1, est.InputVideoCount)
+		assert.InDelta(t, 4.35, est.ProbedInputVideoSeconds, 1e-6)
+		assert.InDelta(t, 4.35, est.PreConsumeInputSeconds, 1e-6)
+		assert.Equal(t, "probed_input_media", est.InputDurationSource)
+
+		// The estimate sees the raw data URI before the storage-backed outbound
+		// step, which is covered by the controller integration test.
+		raw, err := common.Marshal(adaptor.wan3Request)
+		require.NoError(t, err)
+		var sent wan3VideoRequest
+		require.NoError(t, common.Unmarshal(raw, &sent))
+		assert.Equal(t, "happywan", sent.Model)
+		assert.Equal(t, "1080P", sent.Parameters.Resolution)
+		require.NotNil(t, sent.Parameters.Duration)
+		assert.Equal(t, -1, *sent.Parameters.Duration)
+	})
+
+	t.Run("oss:// input video uses conservative reserve instead of zero", func(t *testing.T) {
+		body := `{"model":"happywan","input":{"prompt":"ref","media":[{"type":"reference_video","url":"oss://dashscope-instant/clip.mp4"}]},"parameters":{"duration":5,"resolution":"720P"}}`
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		t.Cleanup(func() { common.CleanupBodyStorage(c) })
+
+		info := testRelayInfo()
+		adaptor := &TaskAdaptor{}
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+
+		snapshot, ok := billing_setting.ResolveVideoPricingSnapshot("happywan")
+		require.True(t, ok)
+		est, taskErr := adaptor.EstimateVideoPerSecondBilling(c, info, snapshot)
+		require.Nil(t, taskErr)
+		assert.True(t, est.HasInputVideo)
+		assert.Equal(t, 0.0, est.ProbedInputVideoSeconds)
+		assert.InDelta(t, 30.0, est.PreConsumeInputSeconds, 1e-6)
+		assert.Equal(t, "oss_conservative_reserve", est.InputDurationSource)
+	})
+
+	t.Run("unprobable input reference video is rejected instead of billed free", func(t *testing.T) {
+		body := `{"model":"happywan","input":{"prompt":"ref","media":[{"type":"reference_video","url":"data:video/mp4;base64,bm90LWEtdmlkZW8="}]},"parameters":{"duration":5,"resolution":"720P"}}`
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		t.Cleanup(func() { common.CleanupBodyStorage(c) })
+
+		info := testRelayInfo()
+		adaptor := &TaskAdaptor{}
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+
+		snapshot, ok := billing_setting.ResolveVideoPricingSnapshot("happywan")
+		require.True(t, ok)
+		_, taskErr := adaptor.EstimateVideoPerSecondBilling(c, info, snapshot)
+		require.NotNil(t, taskErr)
+		assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
+		assert.Equal(t, "invalid_input_video", taskErr.Code)
+	})
+
+	t.Run("resolution alias omitting resolution sends 720P and rejects when only 480P is priced", func(t *testing.T) {
+		body := `{"model":"wan3.0-video-480p","input":{"prompt":"omitted resolution"}}`
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set("model_mapping", `{"wan3.0-video-480p":"wan3.0-video"}`)
+		t.Cleanup(func() { common.CleanupBodyStorage(c) })
+
+		info := testRelayInfo()
+		adaptor := &TaskAdaptor{}
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+
+		snapshot, ok := billing_setting.ResolveVideoPricingSnapshot("wan3.0-video-480p")
+		require.True(t, ok)
+		_, taskErr := adaptor.EstimateVideoPerSecondBilling(c, info, snapshot)
+		require.NotNil(t, taskErr)
+		assert.Equal(t, "video_pricing_resolution_not_configured", taskErr.Code)
+	})
+
+	t.Run("ParseTaskResult extracts fractional output and input video durations plus SR", func(t *testing.T) {
+		adaptor := &TaskAdaptor{}
+		resp := []byte(`{
+			"request_id": "req-1",
+			"output": {
+				"task_id": "ali-1",
+				"task_status": "SUCCEEDED",
+				"video_url": "https://cdn.example.com/out.mp4"
+			},
+			"usage": {
+				"video_count": 1,
+				"duration": 6.45,
+				"SR": 1080,
+				"output_video_duration": 6.45,
+				"input_video_duration": 4.35
+			}
+		}`)
+		res, err := adaptor.ParseTaskResult(resp)
+		require.NoError(t, err)
+		require.NotNil(t, res.VideoUsage)
+		assert.True(t, res.VideoUsage.HasOutputDuration)
+		assert.InDelta(t, 6.45, res.VideoUsage.OutputVideoSeconds, 1e-6)
+		assert.True(t, res.VideoUsage.HasInputDuration)
+		assert.InDelta(t, 4.35, res.VideoUsage.InputVideoSeconds, 1e-6)
+		assert.Equal(t, "1080P", res.VideoUsage.Resolution)
+		assert.Equal(t, "https://cdn.example.com/out.mp4", res.VideoUsage.RawOutputURL)
+	})
+}
+
+func TestHappyWanCanonicalMediaRequestPreservesURLAndMasksSnapshotSignature(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{
+		"model":"happywan-720p",
+		"input":{"prompt":"animate","media":[{"type":"reference_video","url":"https://example.com/clip.mp4?x-oss-signature=private"}]},
+		"parameters":{"duration":5,"resolution":"720P","reference_task_type":"reference"}
+	}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	info := testRelayInfo()
+	c.Set("model_mapping", `{"happywan-720p":"happywan"}`)
+	adaptor := &TaskAdaptor{}
+	require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+	assert.Equal(t, constant.TaskActionGenerate, info.Action)
+	info.IsModelMapped = true
+	info.UpstreamModelName = "happywan"
+	body, err := adaptor.BuildRequestBody(c, info)
+	require.NoError(t, err)
+	outbound, err := io.ReadAll(body)
+	require.NoError(t, err)
+	assert.Contains(t, string(outbound), "x-oss-signature=private")
+	assert.Contains(t, string(outbound), `"reference_task_type":"reference"`)
+	assert.NotContains(t, string(outbound), "prompt_extend")
+	snapshot := common.GetContextKeyString(c, constant.ContextKeyVideoTaskUpstreamRequestBody)
+	assert.Contains(t, snapshot, "x-oss-signature=")
+	assert.NotContains(t, snapshot, "private")
+}
+
+type aliMockStorageDriver struct {
+	objects     map[string][]byte
+	putCount    int
+	failPut     bool
+	failPresign bool
+	presignURL  string
+}
+
+func (d *aliMockStorageDriver) PutObject(_ context.Context, objectKey, _ string, _ int64, body io.Reader) (string, error) {
+	d.putCount++
+	if d.failPut {
+		return "", errors.New("mock oss put failed")
+	}
+	payload, err := io.ReadAll(body)
+	if err != nil {
+		return "", err
+	}
+	d.objects[objectKey] = payload
+	return fmt.Sprintf("etag-%d", d.putCount), nil
+}
+
+func (d *aliMockStorageDriver) GetObject(_ context.Context, objectKey string) (io.ReadCloser, error) {
+	payload, ok := d.objects[objectKey]
+	if !ok {
+		return nil, errors.New("not found")
+	}
+	return io.NopCloser(bytes.NewReader(payload)), nil
+}
+
+func (d *aliMockStorageDriver) PresignGet(_ context.Context, objectKey string, ttl time.Duration, _ ...storageService.ObjectGetOptions) (string, error) {
+	if d.failPresign {
+		return "", errors.New("mock oss presign failed")
+	}
+	if d.presignURL != "" {
+		return d.presignURL, nil
+	}
+	return fmt.Sprintf("https://private-bucket.oss-cn-hangzhou.aliyuncs.com/%s?x-oss-credential=fixture-oss-access-id/20261208/cn-hangzhou/oss/aliyun_v4_request&x-oss-signature=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&x-oss-expires=%d",
+		strings.TrimLeft(objectKey, "/"), int64(ttl/time.Second)), nil
+}
+
+func (d *aliMockStorageDriver) DeleteObject(_ context.Context, objectKey string) error {
+	delete(d.objects, objectKey)
+	return nil
+}
+
+func setupAliStorageTestEnv(t *testing.T, policyEnabled bool) (*gorm.DB, *aliMockStorageDriver) {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(
+		&model.StorageProfile{},
+		&model.StorageCredential{},
+		&model.StoragePolicy{},
+		&model.StorageObject{},
+	))
+	prevDB := model.DB
+	prevDBType := common.MainDatabaseType()
+	model.DB = db
+	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+	driver := &aliMockStorageDriver{objects: make(map[string][]byte)}
+	restoreDriver := storageService.SetObjectDriverFactoryForTest(func(*model.StorageProfile, *model.StorageCredential) (storageService.ObjectDriver, error) {
+		return driver, nil
+	})
+	t.Cleanup(func() {
+		restoreDriver()
+		model.DB = prevDB
+		common.SetMainDatabaseType(prevDBType)
+	})
+
+	profile := &model.StorageProfile{
+		Name:         "ali-test-oss",
+		ProviderType: model.StorageProviderAliyunOSS,
+		Status:       model.StorageProfileStatusEnabled,
+		Endpoint:     "https://oss-cn-hangzhou.aliyuncs.com",
+		Region:       "cn-hangzhou",
+		Bucket:       "private-bucket",
+		Config:       "{}",
+	}
+	require.NoError(t, db.Create(profile).Error)
+	credential := &model.StorageCredential{
+		StorageProfileID: profile.ID,
+		AuthType:         model.StorageCredentialAuthEnvironment,
+		Version:          1,
+		Status:           model.StorageCredentialStatusActive,
+	}
+	require.NoError(t, db.Create(credential).Error)
+	policy := model.DefaultRelayMediaStoragePolicy()
+	policy.StorageProfileID = profile.ID
+	policy.Enabled = policyEnabled
+	require.NoError(t, db.Create(policy).Error)
+	return db, driver
+}
+
+func TestAliOSSInputCompatibilityHeadersStagingAndErrors(t *testing.T) {
+	videoDataURI := buildAliTestMP4DataURI(t, 1000, 3500, 1280, 720)
+	pngDataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a})
+	rawMP3 := []byte{0xFF, 0xFB, 0x90, 0x00, 0x01, 0x02, 0x03, 0x04}
+	audioMP3URI := "data:audio/mp3;base64," + base64.StdEncoding.EncodeToString(rawMP3)
+	wavDataURI := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString([]byte("RIFF\x24\x00\x00\x00WAVEfmt "))
+
+	newInfo := func(taskID string) *relaycommon.RelayInfo {
+		return &relaycommon.RelayInfo{
+			UserId:        7,
+			RequestId:     "req-" + taskID,
+			ChannelMeta:   &relaycommon.ChannelMeta{},
+			TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: taskID},
+		}
+	}
+
+	t.Run("public HTTPS URL with long signature stays intact outbound while masked in snapshot without OSS upload", func(t *testing.T) {
+		_, driver := setupAliStorageTestEnv(t, false) // OSS disabled
+		longSig := strings.Repeat("a1b2c3d4", 8)      // 64 chars (longer than ***masked***)
+		publicURL := "https://cdn.example.com/ref.mp4?x-oss-credential=LTAI-long-cred&x-oss-signature=" + longSig
+
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(fmt.Sprintf(`{
+			"model":"happywan",
+			"input":{"prompt":"p","media":[{"type":"reference_video","url":%q}]},
+			"parameters":{"duration":5,"resolution":"720P"}
+		}`, publicURL)))
+		c.Request.Header.Set("Content-Type", "application/json")
+		t.Cleanup(func() { common.CleanupBodyStorage(c) })
+
+		info := newInfo("task_public_sig")
+		adaptor := &TaskAdaptor{apiKey: "ali-key"}
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+		reader, err := adaptor.BuildRequestBody(c, info)
+		require.NoError(t, err)
+		outbound, err := io.ReadAll(reader)
+		require.NoError(t, err)
+
+		assert.Zero(t, driver.putCount, "public HTTPS URL must never upload to OSS")
+		assert.Equal(t, publicURL, gjson.GetBytes(outbound, "input.media.0.url").String(), "outbound body must not be mutated by snapshot masking")
+
+		req := httptest.NewRequest(http.MethodPost, "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis", nil)
+		require.NoError(t, adaptor.BuildRequestHeader(c, req, info))
+		assert.Empty(t, req.Header.Get("X-DashScope-OssResourceResolve"), "must not set OssResourceResolve without oss:// input")
+
+		snapshot := common.GetContextKeyString(c, constant.ContextKeyVideoTaskUpstreamRequestBody)
+		assert.NotContains(t, snapshot, longSig)
+		assert.NotContains(t, snapshot, "LTAI-long-cred")
+		assert.False(t, common.GetContextKeyBool(c, constant.ContextKeyTemporaryMediaConverted))
+	})
+
+	t.Run("oss://dashscope-instant URI passes through verbatim and sets X-DashScope-OssResourceResolve header", func(t *testing.T) {
+		_, driver := setupAliStorageTestEnv(t, false) // OSS disabled
+		ossURI := "oss://dashscope-instant/2026-12-08/clip.mp4"
+
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(fmt.Sprintf(`{
+			"model":"wan3.0-video",
+			"input":{"prompt":"p","media":[{"type":"reference_video","url":%q}]},
+			"parameters":{"duration":5,"resolution":"720P"}
+		}`, ossURI)))
+		c.Request.Header.Set("Content-Type", "application/json")
+		t.Cleanup(func() { common.CleanupBodyStorage(c) })
+
+		info := newInfo("task_oss_passthrough")
+		adaptor := &TaskAdaptor{apiKey: "ali-key"}
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+		reader, err := adaptor.BuildRequestBody(c, info)
+		require.NoError(t, err)
+		outbound, err := io.ReadAll(reader)
+		require.NoError(t, err)
+
+		assert.Zero(t, driver.putCount)
+		assert.Equal(t, ossURI, gjson.GetBytes(outbound, "input.media.0.url").String())
+
+		req := httptest.NewRequest(http.MethodPost, "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis", nil)
+		require.NoError(t, adaptor.BuildRequestHeader(c, req, info))
+		assert.Equal(t, "enable", req.Header.Get("X-DashScope-OssResourceResolve"))
+	})
+
+	t.Run("wan3 stages video and audio base64 (including input.audio_url) while keeping image base64 direct; retry reuses cache", func(t *testing.T) {
+		_, driver := setupAliStorageTestEnv(t, true)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(fmt.Sprintf(`{
+			"model":"wan3.0-video",
+			"input":{"prompt":"p","media":[
+				{"type":"first_frame","url":%q},
+				{"type":"reference_video","url":%q},
+				{"type":"reference_audio","url":%q}
+			]},
+			"parameters":{"duration":5,"resolution":"720P"}
+		}`, pngDataURI, videoDataURI, audioMP3URI)))
+		c.Request.Header.Set("Content-Type", "application/json")
+		t.Cleanup(func() { common.CleanupBodyStorage(c) })
+
+		info := newInfo("task_wan3_stage")
+		adaptor := &TaskAdaptor{apiKey: "ali-key"}
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+		reader1, err := adaptor.BuildRequestBody(c, info)
+		require.NoError(t, err)
+		outbound1, err := io.ReadAll(reader1)
+		require.NoError(t, err)
+
+		assert.Equal(t, 2, driver.putCount)
+		assert.Equal(t, pngDataURI, gjson.GetBytes(outbound1, "input.media.0.url").String())
+		stagedVideoURL := gjson.GetBytes(outbound1, "input.media.1.url").String()
+		stagedAudioURL := gjson.GetBytes(outbound1, "input.media.2.url").String()
+		assert.NoError(t, storageService.ValidateSignedHTTPSURL(stagedVideoURL))
+		assert.NoError(t, storageService.ValidateSignedHTTPSURL(stagedAudioURL))
+		assert.Contains(t, stagedVideoURL, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+		assert.True(t, common.GetContextKeyBool(c, constant.ContextKeyTemporaryMediaConverted))
+		assert.Equal(t, 2, common.GetContextKeyInt(c, constant.ContextKeyTemporaryMediaConvertedCount))
+
+		snapshot := common.GetContextKeyString(c, constant.ContextKeyVideoTaskUpstreamRequestBody)
+		assert.NotContains(t, snapshot, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+		assert.NotContains(t, snapshot, "fixture-oss-access-id")
+		assert.Contains(t, snapshot, "https://private-bucket.oss-cn-hangzhou.aliyuncs.com/")
+
+		// Second BuildRequestBody reuses cached staged body without re-uploading
+		reader2, err := adaptor.BuildRequestBody(c, info)
+		require.NoError(t, err)
+		outbound2, err := io.ReadAll(reader2)
+		require.NoError(t, err)
+		assert.Equal(t, 2, driver.putCount)
+		assert.Equal(t, string(outbound1), string(outbound2))
+	})
+
+	t.Run("happywan passes through audio and image base64 directly even when OSS is disabled", func(t *testing.T) {
+		_, driver := setupAliStorageTestEnv(t, false) // OSS disabled
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(fmt.Sprintf(`{
+			"model":"happywan",
+			"input":{"prompt":"p","media":[
+				{"type":"reference_image","url":%q},
+				{"type":"reference_audio","url":%q}
+			]},
+			"parameters":{"duration":5,"resolution":"720P"}
+		}`, pngDataURI, wavDataURI)))
+		c.Request.Header.Set("Content-Type", "application/json")
+		t.Cleanup(func() { common.CleanupBodyStorage(c) })
+
+		info := newInfo("task_hw_direct")
+		adaptor := &TaskAdaptor{apiKey: "ali-key"}
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+		reader, err := adaptor.BuildRequestBody(c, info)
+		require.NoError(t, err)
+		outbound, err := io.ReadAll(reader)
+		require.NoError(t, err)
+
+		assert.Zero(t, driver.putCount)
+		assert.Equal(t, pngDataURI, gjson.GetBytes(outbound, "input.media.0.url").String())
+		assert.Equal(t, wavDataURI, gjson.GetBytes(outbound, "input.media.1.url").String())
+	})
+
+	t.Run("legacy input.audio_url base64 stages on wan3 and passes through on happywan", func(t *testing.T) {
+		_, driver := setupAliStorageTestEnv(t, true)
+		for _, tc := range []struct {
+			model      string
+			wantStaged bool
+		}{
+			{model: "wan3.0-video", wantStaged: true},
+			{model: "happywan", wantStaged: false},
+		} {
+			beforePuts := driver.putCount
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(fmt.Sprintf(`{
+				"model":%q,
+				"input":{"prompt":"p","audio_url":%q},
+				"parameters":{"duration":5,"resolution":"720P"}
+			}`, tc.model, audioMP3URI)))
+			c.Request.Header.Set("Content-Type", "application/json")
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+
+			info := newInfo("task_audio_alias_" + tc.model)
+			adaptor := &TaskAdaptor{apiKey: "ali-key"}
+			require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+			reader, err := adaptor.BuildRequestBody(c, info)
+			require.NoError(t, err)
+			outbound, err := io.ReadAll(reader)
+			require.NoError(t, err)
+
+			assert.Equal(t, "reference_audio", gjson.GetBytes(outbound, "input.media.0.type").String())
+			gotURL := gjson.GetBytes(outbound, "input.media.0.url").String()
+			if tc.wantStaged {
+				assert.Equal(t, beforePuts+1, driver.putCount)
+				assert.NoError(t, storageService.ValidateSignedHTTPSURL(gotURL))
+			} else {
+				assert.Equal(t, beforePuts, driver.putCount)
+				assert.Equal(t, audioMP3URI, gotURL)
+			}
+		}
+	})
+
+	t.Run("OSS disabled, upload failure, presign failure, and invalid signed URL return explicit non-retriable errors", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			enabled     bool
+			failPut     bool
+			failPresign bool
+			presignURL  string
+			wantStatus  int
+			wantCode    string
+		}{
+			{
+				name:       "policy disabled",
+				enabled:    false,
+				wantStatus: http.StatusServiceUnavailable,
+				wantCode:   "base64_staging_unavailable",
+			},
+			{
+				name:       "upload failed",
+				enabled:    true,
+				failPut:    true,
+				wantStatus: http.StatusBadGateway,
+				wantCode:   "base64_staging_failed",
+			},
+			{
+				name:        "presign failed",
+				enabled:     true,
+				failPresign: true,
+				wantStatus:  http.StatusBadGateway,
+				wantCode:    "base64_staging_failed",
+			},
+			{
+				name:       "non-https presign URL",
+				enabled:    true,
+				presignURL: "http://private-bucket.oss-cn-hangzhou.aliyuncs.com/a.mp4?x-oss-signature=abc",
+				wantStatus: http.StatusBadGateway,
+				wantCode:   "base64_staging_failed",
+			},
+			{
+				name:       "unsigned https presign URL",
+				enabled:    true,
+				presignURL: "https://private-bucket.oss-cn-hangzhou.aliyuncs.com/a.mp4",
+				wantStatus: http.StatusBadGateway,
+				wantCode:   "base64_staging_failed",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, driver := setupAliStorageTestEnv(t, tc.enabled)
+				driver.failPut = tc.failPut
+				driver.failPresign = tc.failPresign
+				driver.presignURL = tc.presignURL
+
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(fmt.Sprintf(`{
+					"model":"happywan",
+					"input":{"prompt":"p","media":[{"type":"reference_video","url":%q}]},
+					"parameters":{"duration":5,"resolution":"720P"}
+				}`, videoDataURI)))
+				c.Request.Header.Set("Content-Type", "application/json")
+				t.Cleanup(func() { common.CleanupBodyStorage(c) })
+
+				info := newInfo("task_err_" + strings.ReplaceAll(tc.name, " ", "_"))
+				adaptor := &TaskAdaptor{apiKey: "ali-key"}
+				require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+				_, err := adaptor.BuildRequestBody(c, info)
+				require.Error(t, err)
+
+				var statusErr interface{ HTTPStatusCode() int }
+				require.ErrorAs(t, err, &statusErr)
+				assert.Equal(t, tc.wantStatus, statusErr.HTTPStatusCode())
+
+				var codedErr interface{ ErrorCode() string }
+				require.ErrorAs(t, err, &codedErr)
+				assert.Equal(t, tc.wantCode, codedErr.ErrorCode())
+
+				var noRetryErr interface{ ShouldSkipRetry() bool }
+				require.ErrorAs(t, err, &noRetryErr)
+				assert.True(t, noRetryErr.ShouldSkipRetry())
+			})
+		}
+	})
 }

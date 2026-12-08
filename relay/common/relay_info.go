@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
@@ -162,6 +163,10 @@ type RelayInfo struct {
 	// and again before settlement. Non-nil only when billing mode is "tiered_expr".
 	TieredBillingSnapshot *billingexpr.BillingSnapshot
 	BillingRequestInput   *billingexpr.RequestInput
+
+	// VideoPerSecondBilling holds the active video_per_second pricing snapshot and
+	// pre-consume estimate for video task models configured in video_per_second mode.
+	VideoPerSecondBilling *VideoPerSecondBillingState
 
 	Request dto.Request
 
@@ -950,16 +955,48 @@ func (t *TaskSubmitReq) UnmarshalMetadata(v any) error {
 	return nil
 }
 
+type TaskVideoUsage struct {
+	OutputVideoSeconds float64 `json:"output_video_seconds,omitempty"`
+	InputVideoSeconds  float64 `json:"input_video_seconds,omitempty"`
+	HasOutputDuration  bool    `json:"has_output_duration,omitempty"`
+	HasInputDuration   bool    `json:"has_input_duration,omitempty"`
+	Resolution         string  `json:"resolution,omitempty"`
+	RawOutputURL       string  `json:"raw_output_url,omitempty"`
+	DownloadPath       string  `json:"download_path,omitempty"`
+}
+
+// VideoPerSecondEstimate captures adaptor-extracted video billing inputs before pre-consume.
+type VideoPerSecondEstimate struct {
+	SentResolution          string
+	RequestedOutputSeconds  float64
+	OutputAutoDuration      bool
+	PreConsumeOutputSeconds float64
+	HasInputVideo           bool
+	InputVideoCount         int
+	ProbedInputVideoSeconds float64
+	PreConsumeInputSeconds  float64
+	InputDurationSource     string
+}
+
+// VideoPerSecondBillingState stores the active video_per_second snapshot and estimate on RelayInfo.
+type VideoPerSecondBillingState struct {
+	PricingSnapshot *billing_setting.VideoPricingSnapshot
+	Estimate        *VideoPerSecondEstimate
+	PreConsumeRate  billing_setting.VideoPerSecondRate
+	PreConsumeQuota int
+}
+
 type TaskInfo struct {
-	Code             int    `json:"code"`
-	TaskID           string `json:"task_id"`
-	Status           string `json:"status"`
-	Reason           string `json:"reason,omitempty"`
-	Url              string `json:"url,omitempty"`
-	RemoteUrl        string `json:"remote_url,omitempty"`
-	Progress         string `json:"progress,omitempty"`
-	CompletionTokens int    `json:"completion_tokens,omitempty"` // 用于按倍率计费
-	TotalTokens      int    `json:"total_tokens,omitempty"`      // 用于按倍率计费
+	Code             int             `json:"code"`
+	TaskID           string          `json:"task_id"`
+	Status           string          `json:"status"`
+	Reason           string          `json:"reason,omitempty"`
+	Url              string          `json:"url,omitempty"`
+	RemoteUrl        string          `json:"remote_url,omitempty"`
+	Progress         string          `json:"progress,omitempty"`
+	CompletionTokens int             `json:"completion_tokens,omitempty"` // 用于按倍率计费
+	TotalTokens      int             `json:"total_tokens,omitempty"`      // 用于按倍率计费
+	VideoUsage       *TaskVideoUsage `json:"video_usage,omitempty"`       // 视频按秒结算用量（含输入参考视频）
 }
 
 func FailTaskInfo(reason string) *TaskInfo {
