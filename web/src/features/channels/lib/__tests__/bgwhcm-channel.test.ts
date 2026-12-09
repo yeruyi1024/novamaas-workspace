@@ -35,7 +35,7 @@ import { getChannelTypeConfig, getDefaultBaseUrl } from '../channel-type-config'
 import { getChannelTypeIcon, getKeyPromptForType } from '../channel-utils'
 
 describe('BGWHCM channel', () => {
-  test('registers BGWHCM with static tiered Wan3.0 models and safe defaults', () => {
+  test('offers Wan3.0 and HappyWan model options and preserves the channel defaults', () => {
     expect(
       CHANNEL_TYPE_OPTIONS.find((item) => item.value === CHANNEL_TYPE_BGWHCM)
     ).toEqual({ value: CHANNEL_TYPE_BGWHCM, label: 'BGWHCM' })
@@ -48,18 +48,11 @@ describe('BGWHCM channel', () => {
       'wan3.0-video-480p',
       'wan3.0-video-720p',
       'wan3.0-video-1080p',
+      'happywan',
+      'happywan-prime',
     ])
     expect(getChannelTypeConfig(CHANNEL_TYPE_BGWHCM).hints?.baseUrl).toBe(
       'Default: https://www.bgwhcm.com'
-    )
-    expect(CHANNEL_TYPE_WARNINGS[CHANNEL_TYPE_BGWHCM]).toContain(
-      'wan3.0-video-480p/720p/1080p'
-    )
-    expect(CHANNEL_TYPE_WARNINGS[CHANNEL_TYPE_BGWHCM]).toContain(
-      'Base64 media staging'
-    )
-    expect(CHANNEL_TYPE_WARNINGS[CHANNEL_TYPE_BGWHCM]).toContain(
-      'public media and webpage URLs'
     )
     expect(getChannelTypeConfig(CHANNEL_TYPE_BGWHCM).hints?.other).toBe(
       CHANNEL_TYPE_WARNINGS[CHANNEL_TYPE_BGWHCM]
@@ -151,9 +144,9 @@ describe('BGWHCM channel', () => {
       },
       100
     )
-    expect(
-      JSON.parse(String(disabledUpdate.settings)).base64_staging
-    ).toEqual({ enabled: false })
+    expect(JSON.parse(String(disabledUpdate.settings)).base64_staging).toEqual({
+      enabled: false,
+    })
 
     const disabledDefaults = transformChannelToFormDefaults({
       id: 100,

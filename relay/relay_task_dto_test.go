@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -135,6 +137,7 @@ func TestVideoFetchByIDRefreshesAliTaskFromUpstream(t *testing.T) {
 	assert.Equal(t, "Bearer submission-key", receivedAuthorization)
 	assert.Equal(t, "succeeded", gjson.GetBytes(body, "data.status").String())
 	assert.Equal(t, "https://cdn.example.com/ali.mp4", gjson.GetBytes(body, "data.url").String())
+	assert.JSONEq(t, `{"duration":null,"input_video_duration":null,"output_video_duration":null,"video_count":null,"SR":null,"fps":null,"ratio":null}`, gjson.GetBytes(body, "data.usage").Raw)
 
 	var reloaded model.Task
 	require.NoError(t, db.First(&reloaded, task.ID).Error)
@@ -191,6 +194,10 @@ func TestVideoFetchByIDBGWHCMGenericAndOpenAIVideoResponses(t *testing.T) {
 		PrivateData: model.TaskPrivateData{
 			UpstreamTaskID: "task_bgw_ok",
 			ResultURL:      "https://media.example.com/clip.mp4",
+			BillingContext: &model.TaskBillingContext{VideoBilling: &model.VideoPerSecondBillingContext{
+				ActualResolution: "720P", ActualOutputSeconds: 2.042, HasInputVideo: true,
+				ActualInputVideoSeconds: 3, ActualInputSource: "probed_input_media",
+			}},
 		},
 		Data: json.RawMessage(`{"id":"task_bgw_ok","status":"succeeded","progress":100,"video_url":"https://media.example.com/clip.mp4"}`),
 	}).Error)
@@ -223,6 +230,7 @@ func TestVideoFetchByIDBGWHCMGenericAndOpenAIVideoResponses(t *testing.T) {
 	assert.Equal(t, "https://media.example.com/clip.mp4", gjson.GetBytes(body, "data.result_url").String())
 	assert.Equal(t, "wan3.0-video-720p", gjson.GetBytes(body, "data.model_name").String())
 	assert.True(t, gjson.GetBytes(body, "data.error").Type == gjson.Null)
+	assert.JSONEq(t, `{"duration":5.042,"input_video_duration":3,"output_video_duration":2.042,"video_count":1,"SR":720,"fps":null,"ratio":null}`, gjson.GetBytes(body, "data.usage").Raw)
 
 	// 2. /v1/videos/:task_id returns OpenAI video object with metadata.url.
 	oaiCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -237,6 +245,8 @@ func TestVideoFetchByIDBGWHCMGenericAndOpenAIVideoResponses(t *testing.T) {
 	assert.Equal(t, "wan3.0-video-720p", gjson.GetBytes(oaiBody, "model").String())
 	assert.Equal(t, int64(1700000090), gjson.GetBytes(oaiBody, "completed_at").Int())
 	assert.Equal(t, "https://media.example.com/clip.mp4", gjson.GetBytes(oaiBody, "metadata.url").String())
+	assert.Equal(t, "2.042", gjson.GetBytes(oaiBody, "seconds").String())
+	assert.False(t, gjson.GetBytes(oaiBody, "usage").Exists())
 
 	// 3. Failed task exposes error reason and never leaks FailReason as url/result_url.
 	failGenCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -250,6 +260,7 @@ func TestVideoFetchByIDBGWHCMGenericAndOpenAIVideoResponses(t *testing.T) {
 	assert.Equal(t, "参考图片无法读取", gjson.GetBytes(failBody, "data.error").String())
 	assert.Empty(t, gjson.GetBytes(failBody, "data.url").String())
 	assert.Empty(t, gjson.GetBytes(failBody, "data.result_url").String())
+	assert.Equal(t, "null", gjson.GetBytes(failBody, "data.usage").Raw)
 
 	// 4. Cross-user lookup denied.
 	otherCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -260,4 +271,89 @@ func TestVideoFetchByIDBGWHCMGenericAndOpenAIVideoResponses(t *testing.T) {
 	_, taskErr = videoFetchByIDRespBodyBuilder(otherCtx)
 	require.NotNil(t, taskErr)
 	assert.Equal(t, "task_not_exist", taskErr.Code)
+}
+
+func TestVideoQueryReturnsAliUsageFromLiveAndStoredResults(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.Channel{}))
+	oldDB := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = oldDB })
+	service.InitHttpClient()
+
+	const live = `{"model":"happywan","request_id":"vendor-private-request","output":{"task_id":"vendor-live","task_status":"SUCCEEDED","video_url":"https://media.example.com/live.mp4"},"usage":{"duration":2,"input_video_duration":0,"output_video_duration":2,"fps":24,"ratio":"16:9","SR":480,"video_count":1,"balance":200}}`
+	const stored = `{"output":{"task_status":"SUCCEEDED","video_url":"https://media.example.com/stored.mp4"},"usage":{"duration":5.25,"input_video_duration":3,"output_video_duration":2.25,"fps":"24","ratio":"1:1","SR":720,"video_count":1}}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/tasks/vendor-live" {
+			http.NotFound(w, r) // The stored task's upstream query has expired.
+			return
+		}
+		_, _ = w.Write([]byte(live))
+	}))
+	t.Cleanup(upstream.Close)
+	baseURL := upstream.URL
+	ch := model.Channel{Type: constant.ChannelTypeAli, Name: "ali", Key: "fixture-key", BaseURL: &baseURL}
+	require.NoError(t, db.Create(&ch).Error)
+
+	for _, tc := range []struct {
+		id, upstreamID string
+		state          model.TaskStatus
+		data           string
+		usage, seconds string
+	}{
+		{
+			id: "task_happywan_live", upstreamID: "vendor-live", state: model.TaskStatusInProgress,
+			data:  `{"output":{"task_status":"RUNNING"}}`,
+			usage: `{"duration":2,"input_video_duration":0,"output_video_duration":2,"fps":24,"ratio":"16:9","SR":480,"video_count":1}`, seconds: "2",
+		},
+		{
+			id: "task_happywan_stored", upstreamID: "vendor-expired", state: model.TaskStatusSuccess,
+			data:  stored,
+			usage: `{"duration":5.25,"input_video_duration":3,"output_video_duration":2.25,"fps":24,"ratio":"1:1","SR":720,"video_count":1}`, seconds: "2.25",
+		},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			require.NoError(t, db.Create(&model.Task{
+				TaskID: tc.id, UserId: 12, ChannelId: ch.Id, Status: tc.state,
+				Progress: "30%", CreatedAt: 1700000000, UpdatedAt: 1700000100,
+				Platform: constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeAli)),
+				Data:     json.RawMessage(tc.data), Properties: model.Properties{OriginModelName: "happywan-480p"},
+				PrivateData: model.TaskPrivateData{UpstreamTaskID: tc.upstreamID, Key: "fixture-key"},
+			}).Error)
+			for _, route := range []string{"/v1/video/generations/", "/v1/videos/"} {
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodGet, route+tc.id, nil)
+				c.Params = gin.Params{{Key: "task_id", Value: tc.id}}
+				c.Set("id", 12)
+				body, taskErr := videoFetchByIDRespBodyBuilder(c)
+				require.Nil(t, taskErr)
+				if route == "/v1/videos/" {
+					assert.False(t, gjson.GetBytes(body, "usage").Exists())
+					assert.Equal(t, tc.seconds, gjson.GetBytes(body, "seconds").String())
+					assert.Equal(t, tc.id, gjson.GetBytes(body, "id").String())
+					assert.EqualValues(t, 30, gjson.GetBytes(body, "progress").Int())
+					assert.EqualValues(t, 1700000100, gjson.GetBytes(body, "completed_at").Int())
+					assert.NotEmpty(t, gjson.GetBytes(body, "metadata.url").String())
+				} else {
+					assert.JSONEq(t, tc.usage, gjson.GetBytes(body, "data.usage").Raw)
+					assert.Equal(t, tc.id, gjson.GetBytes(body, "data.task_id").String())
+					assert.Equal(t, "happywan-480p", gjson.GetBytes(body, "data.model_name").String())
+					assert.Equal(t, "30%", gjson.GetBytes(body, "data.progress").String())
+					if tc.state == model.TaskStatusInProgress {
+						assert.Equal(t, "succeeded", gjson.GetBytes(body, "data.status").String())
+						assert.Equal(t, "https://media.example.com/live.mp4", gjson.GetBytes(body, "data.url").String())
+						assert.Equal(t, gjson.GetBytes(body, "data.url").String(), gjson.GetBytes(body, "data.result_url").String())
+					} else {
+						assert.Equal(t, string(model.TaskStatusSuccess), gjson.GetBytes(body, "data.status").String())
+						assert.EqualValues(t, ch.Id, gjson.GetBytes(body, "data.channel_id").Int())
+						assert.Equal(t, "SUCCEEDED", gjson.GetBytes(body, "data.data.output.task_status").String())
+					}
+				}
+			}
+			var row model.Task
+			require.NoError(t, db.Where("task_id = ?", tc.id).First(&row).Error)
+			assert.Equal(t, tc.state, row.Status, "user query must not bypass settlement on a newly completed task")
+		})
+	}
 }

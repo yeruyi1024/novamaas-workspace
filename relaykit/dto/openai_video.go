@@ -30,6 +30,12 @@ type OpenAIVideo struct {
 	Metadata           map[string]any    `json:"metadata,omitempty"`
 }
 
+func (m *OpenAIVideo) SetDurationSeconds(seconds *float64) {
+	if seconds != nil && *seconds > 0 {
+		m.Seconds = strconv.FormatFloat(*seconds, 'f', -1, 64)
+	}
+}
+
 func (m *OpenAIVideo) SetProgressStr(progress string) {
 	progress = strings.TrimSuffix(progress, "%")
 	m.Progress, _ = strconv.Atoi(progress)

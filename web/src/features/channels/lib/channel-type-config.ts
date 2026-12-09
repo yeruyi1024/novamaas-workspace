@@ -190,12 +190,14 @@ export const CHANNEL_TYPE_CONFIGS: Record<number, ChannelTypeConfig> = {
       'wan3.0-video-480p',
       'wan3.0-video-720p',
       'wan3.0-video-1080p',
+      'happywan',
+      'happywan-prime',
     ],
     hints: {
       baseUrl: 'Default: https://www.bgwhcm.com',
       key: 'BGWHCM API Key',
       models:
-        'Tiered Wan3.0 video models: wan3.0-video-480p, wan3.0-video-720p, wan3.0-video-1080p',
+        'Wan3.0 tiers: wan3.0-video-480p, wan3.0-video-720p, wan3.0-video-1080p. HappyWan: happywan, happywan-prime.',
       other: CHANNEL_TYPE_WARNINGS[CHANNEL_TYPE_BGWHCM],
     },
   },

@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	DefaultDurationSeconds = 5
-	MinDurationSeconds     = 2
-	MaxDurationSeconds     = 30
+	DefaultDurationSeconds     = 5
+	MinDurationSeconds         = 2
+	MaxDurationSeconds         = 30
+	MaxHappyWanDurationSeconds = 45
 )
 
 var (
@@ -71,7 +72,12 @@ type ParsedRequest struct {
 }
 
 type ParseOptions struct {
-	AllowAutoDuration bool
+	AllowAutoDuration     bool
+	AllowHappyWanDuration bool
+}
+
+func IsHappyWanModel(model string) bool {
+	return model == "happywan" || model == "happywan-prime"
 }
 
 func (p *ParsedRequest) EffectiveDuration() int {
@@ -297,7 +303,7 @@ func ParseBodyWithOptions(body []byte, originModel, upstreamModel string, opts P
 
 	// Merge parameters: flat -> parameters -> metadata.parameters.
 	mergedParams := make(map[string]json.RawMessage)
-	for _, key := range []string{"audio", "ratio", "resolution", "size", "prompt_extend", "watermark", "seed"} {
+	for _, key := range []string{"audio", "ratio", "resolution", "size", "prompt_extend", "watermark", "seed", "reference_task_type", "output_format", "return_last_frame"} {
 		if raw, ok := topRaw[key]; ok {
 			mergedParams[key] = raw
 		}
@@ -481,11 +487,13 @@ func parseParameterFields(parsed *ParsedRequest, mergedParams map[string]json.Ra
 		}
 		parsed.Duration = &v
 	}
+	maxDuration, family := MaxDurationSeconds, "wan3.0"
+	if opts.AllowHappyWanDuration && IsHappyWanModel(parsed.UpstreamModel) {
+		maxDuration, family = MaxHappyWanDurationSeconds, "HappyWan"
+	}
 	effDur := parsed.EffectiveDuration()
-	if !(opts.AllowAutoDuration && parsed.IsAutoDuration()) {
-		if effDur < MinDurationSeconds || effDur > min(MaxDurationSeconds, relaycommon.MaxTaskDurationSeconds) {
-			return fmt.Errorf("wan3.0 duration must be between 2 and 30 seconds; automatic duration is not supported")
-		}
+	if !(opts.AllowAutoDuration && parsed.IsAutoDuration()) && (effDur < MinDurationSeconds || effDur > min(maxDuration, relaycommon.MaxTaskDurationSeconds)) {
+		return fmt.Errorf("%s duration must be between %d and %d seconds", family, MinDurationSeconds, maxDuration)
 	}
 
 	if rawSize, ok := mergedParams["size"]; ok {

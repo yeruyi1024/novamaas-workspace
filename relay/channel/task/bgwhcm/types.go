@@ -10,23 +10,31 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 )
 
 const (
-	ChannelName              = "bgwhcm"
-	MaxPromptRunes           = 20000
-	MaxReferenceImages       = 10
-	MaxReferenceAudios       = 5
-	MaxReferenceVideos       = 5
-	MaxReferenceVideoSeconds = 15
-	MaxTotalMedia            = 20
-	MaxResponseBodyBytes     = 4 << 20
+	ChannelName                      = "bgwhcm"
+	MaxPromptRunes                   = 20000
+	MaxReferenceImages               = 10
+	MaxReferenceAudios               = 5
+	MaxReferenceVideos               = 5
+	MaxReferenceVideoSeconds         = 15
+	MaxTotalMedia                    = 20
+	maxHappyWanReferenceImages       = 50
+	maxHappyWanReferenceVideos       = 10
+	maxHappyWanReferenceAudios       = 10
+	maxHappyWanTotalMedia            = maxHappyWanReferenceImages + maxHappyWanReferenceVideos + maxHappyWanReferenceAudios
+	maxHappyWanReferenceVideoSeconds = 45
+	MaxResponseBodyBytes             = 4 << 20
 )
 
 var ModelList = []string{
 	"wan3.0-video-480p",
 	"wan3.0-video-720p",
 	"wan3.0-video-1080p",
+	"happywan",
+	"happywan-prime",
 }
 
 var modelResolutionTier = map[string]string{
@@ -42,6 +50,7 @@ func ResolutionTierForModel(modelName string) (string, bool) {
 
 // JobRequest is the outbound whitelist payload sent to POST /api/portal/jobs.
 type JobRequest struct {
+	Model      string  `json:"model,omitempty"`
 	ID         string  `json:"id"`
 	Prompt     string  `json:"prompt,omitempty"`
 	Copies     int     `json:"copies"`
@@ -76,6 +85,7 @@ type JobTask struct {
 
 // JobResponse intentionally omits supplier balance/cost/refund/account fields.
 type JobResponse struct {
+	Model      string    `json:"model,omitempty"`
 	ID         string    `json:"id"`
 	JobID      string    `json:"job_id,omitempty"`
 	Status     string    `json:"status,omitempty"`
@@ -102,6 +112,9 @@ type SanitizedTaskData struct {
 	ErrorCode        string `json:"error_code,omitempty"`
 	Error            string `json:"error,omitempty"`
 	ReconcilePending bool   `json:"reconcile_pending,omitempty"`
+
+	OutputVideoDuration float64 `json:"output_video_duration,omitempty"`
+	Resolution          string  `json:"resolution,omitempty"`
 }
 
 func IsDataURI(raw string) bool {
@@ -289,6 +302,12 @@ func SanitizeJobResponse(publicTaskID string, respBody []byte) []byte {
 			sanitized.DownloadPath = dlPath
 		}
 		sanitized.ExpiresAt = strings.TrimSpace(item.ExpiresAt)
+		if sanitized.Status == "succeeded" {
+			if item.Seconds > 0 && item.Seconds <= relaycommon.MaxTaskDurationSeconds {
+				sanitized.OutputVideoDuration = item.Seconds
+			}
+			sanitized.Resolution, _ = billing_setting.NormalizeVideoResolution(job.Resolution)
+		}
 		if sanitized.Status == "failed" {
 			code, msg := extractErrorCodeAndMessage(item.Error, item.ErrorCode, item.Message)
 			if code != "" && !looksLikeBillingOrBalanceLeak(code) {
