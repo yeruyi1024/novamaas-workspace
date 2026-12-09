@@ -1213,3 +1213,186 @@ func TestReferenceVideoEstimateIncludesProbedInputSeconds(t *testing.T) {
 	assert.Equal(t, 2.5, estimate.PreConsumeInputSeconds)
 	assert.Equal(t, 5.0, estimate.PreConsumeOutputSeconds)
 }
+
+func TestHappyWanPrimeAndLegacyWan3Requests(t *testing.T) {
+	cases := []struct {
+		name           string
+		body           string
+		wantErrCode    string
+		wantErrContain string
+		wantAction     string
+		wantModel      string
+		wantPrompt     string
+		wantRes        string
+		wantRatio      string
+		wantDur        int
+		wantAudio      *bool
+		wantMedia      []Media
+	}{
+		{
+			name: "happywan-prime explicit 1080P 45s audio false ordered media omits seed",
+			body: `{
+				"model": "happywan-prime",
+				"input": {
+					"prompt": "多素材镜头",
+					"media": [
+						{"type": "reference_image", "url": "https://media.example.com/char.png"},
+						{"type": "reference_audio", "url": "https://media.example.com/bgm.mp3"},
+						{"type": "reference_video", "url": "https://media.example.com/motion.mp4"}
+					]
+				},
+				"parameters": {
+					"resolution": "1080P",
+					"ratio": "16:9",
+					"duration": 45,
+					"audio": false,
+					"seed": 42
+				}
+			}`,
+			wantAction: constant.TaskActionReferenceGenerate,
+			wantModel:  "happywan-prime",
+			wantPrompt: "多素材镜头",
+			wantRes:    "1080P",
+			wantRatio:  "16:9",
+			wantDur:    45,
+			wantAudio:  ptr(false),
+			wantMedia: []Media{
+				{Kind: "image", Role: "ref", URL: "https://media.example.com/char.png"},
+				{Kind: "audio", URL: "https://media.example.com/bgm.mp3"},
+				{Kind: "video", URL: "https://media.example.com/motion.mp4"},
+			},
+		},
+		{
+			name: "happywan-prime explicit 720P 45s omits seed",
+			body: `{
+				"model": "happywan-prime",
+				"input": {"prompt": "雪夜长镜头"},
+				"parameters": {"resolution": "720P", "ratio": "9:16", "duration": 45, "audio": false, "seed": 0}
+			}`,
+			wantAction: constant.TaskActionTextGenerate,
+			wantModel:  "happywan-prime",
+			wantPrompt: "雪夜长镜头",
+			wantRes:    "720P",
+			wantRatio:  "9:16",
+			wantDur:    45,
+			wantAudio:  ptr(false),
+		},
+		{
+			name: "happywan-prime explicit 480P 45s omits seed",
+			body: `{
+				"model": "happywan-prime",
+				"input": {"prompt": "标清镜头"},
+				"parameters": {"resolution": "480P", "duration": 45, "audio": false, "seed": 7}
+			}`,
+			wantAction: constant.TaskActionTextGenerate,
+			wantModel:  "happywan-prime",
+			wantPrompt: "标清镜头",
+			wantRes:    "480P",
+			wantRatio:  "adaptive",
+			wantDur:    45,
+			wantAudio:  ptr(false),
+		},
+		{
+			name: "happywan-prime default resolution 480P 45s omits seed",
+			body: `{
+				"model": "happywan-prime",
+				"input": {"prompt": "默认清晰度镜头"},
+				"parameters": {"duration": 45, "audio": false, "seed": 99}
+			}`,
+			wantAction: constant.TaskActionTextGenerate,
+			wantModel:  "happywan-prime",
+			wantPrompt: "默认清晰度镜头",
+			wantRes:    "480P",
+			wantRatio:  "adaptive",
+			wantDur:    45,
+			wantAudio:  ptr(false),
+		},
+		{
+			name:           "happywan-prime rejects 46s duration",
+			body:           `{"model":"happywan-prime","input":{"prompt":"超时镜头"},"parameters":{"resolution":"720P","duration":46}}`,
+			wantErrContain: "duration",
+		},
+		{
+			name:           "happywan-prime rejects file document media",
+			body:           `{"model":"happywan-prime","input":{"prompt":"文档镜头","media":[{"type":"file","url":"https://media.example.com/guide.pdf"}]},"parameters":{"resolution":"720P","duration":10}}`,
+			wantErrCode:    "invalid_media",
+			wantErrContain: "file media is not supported by BGWHCM HappyWan",
+		},
+		{
+			name:           "happywan-prime rejects link document media",
+			body:           `{"model":"happywan-prime","input":{"prompt":"网页镜头","media":[{"type":"link","url":"https://media.example.com/guide"}]},"parameters":{"resolution":"720P","duration":10}}`,
+			wantErrCode:    "invalid_media",
+			wantErrContain: "link media is not supported by BGWHCM HappyWan",
+		},
+		{
+			name: "legacy wan3 request still omits model",
+			body: `{
+				"model": "wan3.0-video-720p",
+				"input": {"prompt": "夕阳下的海滩"},
+				"parameters": {"resolution": "720P", "ratio": "16:9", "duration": 15}
+			}`,
+			wantAction: constant.TaskActionTextGenerate,
+			wantPrompt: "夕阳下的海滩",
+			wantRes:    "720P",
+			wantRatio:  "16:9",
+			wantDur:    15,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newJSONContext(t, "/v1/videos", tc.body)
+			info := newTestRelayInfo("https://www.bgwhcm.com", "key")
+			a := &TaskAdaptor{}
+			a.Init(info)
+
+			taskErr := a.ValidateRequestAndSetAction(c, info)
+			if tc.wantErrContain != "" {
+				require.NotNil(t, taskErr)
+				assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
+				if tc.wantErrCode != "" {
+					assert.Equal(t, tc.wantErrCode, taskErr.Code)
+				}
+				assert.Contains(t, strings.ToLower(taskErr.Message), strings.ToLower(tc.wantErrContain))
+				assert.Nil(t, a.jobRequest)
+				return
+			}
+
+			require.Nil(t, taskErr)
+			assert.Equal(t, tc.wantAction, info.Action)
+			assert.Equal(t, map[string]float64{"seconds": float64(tc.wantDur)}, a.EstimateBilling(c, info))
+
+			raw, err := io.ReadAll(mustReader(t, a, c, info))
+			require.NoError(t, err)
+			assert.False(t, gjson.GetBytes(raw, "input").Exists())
+			assert.False(t, gjson.GetBytes(raw, "parameters").Exists())
+			assert.False(t, gjson.GetBytes(raw, "seed").Exists())
+
+			var sent JobRequest
+			require.NoError(t, common.Unmarshal(raw, &sent))
+			assert.Equal(t, info.PublicTaskID, sent.ID)
+			assert.Equal(t, 1, sent.Copies)
+			assert.Equal(t, tc.wantPrompt, sent.Prompt)
+			assert.Equal(t, tc.wantRes, sent.Resolution)
+			assert.Equal(t, tc.wantRatio, sent.Ratio)
+			assert.Equal(t, tc.wantDur, sent.Duration)
+			assert.Equal(t, tc.wantAudio, sent.Audio)
+			assert.Nil(t, sent.Seed)
+			require.NotNil(t, sent.Moderation)
+			assert.True(t, *sent.Moderation)
+			assert.Equal(t, tc.wantMedia, sent.Media)
+
+			if tc.wantModel != "" {
+				assert.Equal(t, tc.wantModel, sent.Model)
+				assert.Equal(t, tc.wantModel, gjson.GetBytes(raw, "model").String())
+			} else {
+				assert.Empty(t, sent.Model)
+				assert.False(t, gjson.GetBytes(raw, "model").Exists())
+			}
+			if tc.wantAudio != nil {
+				assert.True(t, gjson.GetBytes(raw, "audio").Exists())
+				assert.Equal(t, *tc.wantAudio, gjson.GetBytes(raw, "audio").Bool())
+			}
+		})
+	}
+}

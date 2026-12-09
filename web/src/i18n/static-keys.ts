@@ -49,8 +49,8 @@ export const STATIC_I18N_KEYS = [
   'BGWHCM',
   'BGWHCM API Key',
   'Default: https://www.bgwhcm.com',
-  'Tiered Wan3.0 video models: wan3.0-video-480p, wan3.0-video-720p, wan3.0-video-1080p',
-  'Supports single-clip Wan3.0 video (wan3.0-video-480p/720p/1080p, 2–30 seconds), public media and webpage URLs, and Base64 media staging. Prime, batch generation, automatic duration, and channel connectivity testing are unavailable.',
+  'Wan3.0 tiers: wan3.0-video-480p, wan3.0-video-720p, wan3.0-video-1080p. HappyWan: happywan, happywan-prime.',
+  'Supports one video per request. HappyWan requires upstream account access. Automatic duration requires per-second pricing.',
 
   // Header navigation
   'Home',

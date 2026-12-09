@@ -125,34 +125,56 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		return badReq("unsupported_input", "multipart file upload is not supported by BGWHCM; use application/json with public media URLs or staged Base64 media")
 	}
 
-	parsed, parseErr := wan3common.ParseRequest(c, info)
+	parsed, parseErr := wan3common.ParseRequestWithOptions(c, info, wan3common.ParseOptions{
+		AllowAutoDuration: true, AllowHappyWanDuration: true,
+	})
 	if parseErr != nil {
 		return parseErr
 	}
-	if strings.Contains(strings.ToLower(parsed.OriginModel), "prime") || strings.Contains(strings.ToLower(parsed.UpstreamModel), "prime") {
-		return badReq("unsupported_model", fmt.Sprintf("model %q is not supported by BGWHCM (Prime models are excluded)", parsed.OriginModel))
-	}
-	tierResolution, ok := ResolutionTierForModel(parsed.OriginModel)
-	if !ok {
-		if upstreamTier, upstreamOK := ResolutionTierForModel(parsed.UpstreamModel); upstreamOK {
-			if originAliasTier, _, _, hasOriginAlias := billing_setting.InferResolutionFromModelName(parsed.OriginModel); hasOriginAlias && originAliasTier != upstreamTier {
-				return badReq("invalid_model_mapping", fmt.Sprintf("model mapping cannot change resolution tier from %s to %s", originAliasTier, upstreamTier))
-			}
-			tierResolution = upstreamTier
-			ok = true
+
+	happyWan := wan3common.IsHappyWanModel(parsed.UpstreamModel)
+	originTier, originWan := ResolutionTierForModel(parsed.OriginModel)
+	upstreamTier, upstreamWan := ResolutionTierForModel(parsed.UpstreamModel)
+	aliasTier, _, _, hasAliasTier := billing_setting.InferResolutionFromModelName(parsed.OriginModel)
+
+	var jobModel, tierResolution string
+	switch {
+	case happyWan:
+		if originWan {
+			return badReq("invalid_model_mapping", "Wan3.0 model cannot be mapped to HappyWan on BGWHCM")
 		}
-	}
-	if !ok {
-		return badReq("unsupported_model", fmt.Sprintf("model %q is not supported by BGWHCM; supported models: %s", parsed.OriginModel, strings.Join(ModelList, ", ")))
-	}
-	if mappedTier, mappedOK := ResolutionTierForModel(parsed.UpstreamModel); mappedOK && mappedTier != tierResolution {
-		return badReq("invalid_model_mapping", fmt.Sprintf("model mapping cannot change resolution tier from %s to %s", tierResolution, mappedTier))
+		jobModel = parsed.UpstreamModel
+		tierResolution = wan3common.FirstNonEmpty(aliasTier, parsed.Resolution, parsed.SizeResolution, "480P")
+	case strings.Contains(strings.ToLower(parsed.OriginModel), "prime") || strings.Contains(strings.ToLower(parsed.UpstreamModel), "prime"):
+		return badReq("unsupported_model", fmt.Sprintf("model %q is not supported by BGWHCM (Wan3.0 Prime is unavailable)", parsed.OriginModel))
+	case originWan || upstreamWan:
+		if wan3common.IsHappyWanModel(parsed.OriginModel) || strings.HasPrefix(strings.ToLower(parsed.UpstreamModel), "happywan") {
+			return badReq("invalid_model_mapping", "unsupported mapping between HappyWan and Wan3.0 on BGWHCM")
+		}
+		if upstreamWan && hasAliasTier && aliasTier != upstreamTier {
+			return badReq("invalid_model_mapping", fmt.Sprintf("model mapping cannot change resolution tier from %s to %s", aliasTier, upstreamTier))
+		}
+		// Older Wan3.0 channels can map tiered public models to unqualified upstream names.
+		tierResolution = wan3common.FirstNonEmpty(originTier, upstreamTier)
+	default:
+		return badReq("unsupported_model", fmt.Sprintf("model %q is not supported by BGWHCM; supported models: %s", parsed.UpstreamModel, strings.Join(ModelList, ", ")))
 	}
 	if parsed.Copies != nil && *parsed.Copies != 1 {
 		return badReq("invalid_copies", "BGWHCM only supports single video generation (copies/n must be 1)")
 	}
-	if parsed.Watermark != nil {
+	if parsed.Watermark != nil && (!happyWan || bool(*parsed.Watermark)) {
 		return badReq("unsupported_parameter", "parameter watermark is not supported by BGWHCM")
+	}
+	if happyWan {
+		if parsed.ReferenceTaskType != "" && parsed.ReferenceTaskType != "auto" {
+			return badReq("unsupported_parameter", "BGWHCM HappyWan supports reference_task_type=auto")
+		}
+		if parsed.OutputFormat != "" && parsed.OutputFormat != "mp4" {
+			return badReq("unsupported_parameter", "BGWHCM HappyWan supports output_format=mp4")
+		}
+		if parsed.ReturnLastFrame != nil && bool(*parsed.ReturnLastFrame) {
+			return badReq("unsupported_parameter", "parameter return_last_frame is not supported by BGWHCM")
+		}
 	}
 	if strings.TrimSpace(parsed.NegativePrompt) != "" {
 		return badReq("unsupported_parameter", "input.negative_prompt is not supported by BGWHCM")
@@ -180,8 +202,15 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	if info != nil && strings.TrimSpace(info.OriginModelName) != "" {
 		originModel = strings.TrimSpace(info.OriginModelName)
 	}
+	if parsed.IsAutoDuration() && billing_setting.GetBillingMode(originModel) != billing_setting.BillingModeVideoPerSecond {
+		maxDuration := wan3common.MaxDurationSeconds
+		if happyWan {
+			maxDuration = wan3common.MaxHappyWanDurationSeconds
+		}
+		return badReq("invalid_request", fmt.Sprintf("duration must be between 2 and %d seconds unless video_per_second pricing is configured for automatic duration", maxDuration))
+	}
 	allowBase64Staging := isBase64StagingEnabled(info, originModel)
-	bgwhcmMedia, action, mediaErr := buildBGWHCMMedia(parsed.Media, allowBase64Staging)
+	bgwhcmMedia, action, mediaErr := buildBGWHCMMedia(parsed.Media, allowBase64Staging, happyWan)
 	if mediaErr != nil {
 		return badReq("invalid_media", mediaErr.Error())
 	}
@@ -210,15 +239,20 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		audioPtr = lo.ToPtr(bool(*parsed.Audio))
 	}
 
+	seed := parsed.Seed
+	if happyWan {
+		seed = nil // BGWHCM ignores seed on HappyWan.
+	}
 	a.originModel = originModel
 	a.jobRequest = &JobRequest{
+		Model:      jobModel,
 		Prompt:     promptText,
 		Copies:     1,
 		Resolution: tierResolution,
 		Ratio:      finalRatio,
 		Duration:   parsed.EffectiveDuration(),
 		Audio:      audioPtr,
-		Seed:       parsed.Seed,
+		Seed:       seed,
 		Moderation: lo.ToPtr(true),
 		Media:      bgwhcmMedia,
 	}
@@ -310,12 +344,18 @@ func parseRequiredTopLevelString(topLevel map[string]json.RawMessage, key string
 	return trimmed, true, nil
 }
 
-func buildBGWHCMMedia(items []wan3common.MediaItem, allowBase64Staging bool) ([]Media, string, error) {
+func buildBGWHCMMedia(items []wan3common.MediaItem, allowBase64Staging, happyWan bool) ([]Media, string, error) {
 	if len(items) == 0 {
 		return nil, constant.TaskActionTextGenerate, nil
 	}
-	if len(items) > MaxTotalMedia {
-		return nil, "", fmt.Errorf("too many media items (%d); maximum allowed is %d", len(items), MaxTotalMedia)
+	maxTotal := MaxTotalMedia
+	maxImages, maxVideos, maxAudios := MaxReferenceImages, MaxReferenceVideos, MaxReferenceAudios
+	if happyWan {
+		maxTotal = maxHappyWanTotalMedia
+		maxImages, maxVideos, maxAudios = maxHappyWanReferenceImages, maxHappyWanReferenceVideos, maxHappyWanReferenceAudios
+	}
+	if len(items) > maxTotal {
+		return nil, "", fmt.Errorf("too many media items (%d); maximum allowed is %d", len(items), maxTotal)
 	}
 	result := make([]Media, 0, len(items))
 	var firstCount, lastCount, refImageCount, refAudioCount, refVideoCount int
@@ -362,6 +402,9 @@ func buildBGWHCMMedia(items []wan3common.MediaItem, allowBase64Staging bool) ([]
 			}
 			result = append(result, Media{Kind: kind, URL: mediaURL})
 		case "file", "link":
+			if happyWan {
+				return nil, "", fmt.Errorf("%s media is not supported by BGWHCM HappyWan", mediaType)
+			}
 			if documentKind != "" {
 				return nil, "", fmt.Errorf("file and link are mutually exclusive and only one file or link is allowed")
 			}
@@ -381,16 +424,16 @@ func buildBGWHCMMedia(items []wan3common.MediaItem, allowBase64Staging bool) ([]
 		return nil, "", fmt.Errorf("at most one first_frame is allowed")
 	case lastCount > 1:
 		return nil, "", fmt.Errorf("at most one last_frame is allowed")
-	case lastCount > 0 && firstCount == 0:
+	case lastCount > 0 && firstCount == 0 && !happyWan:
 		return nil, "", fmt.Errorf("last_frame requires first_frame")
 	case (firstCount > 0 || lastCount > 0) && (refImageCount > 0 || refAudioCount > 0 || refVideoCount > 0 || documentKind != ""):
 		return nil, "", fmt.Errorf("first_frame/last_frame cannot be combined with reference_image, reference_audio, reference_video, file, or link")
-	case refImageCount > MaxReferenceImages:
-		return nil, "", fmt.Errorf("at most %d reference_image items are allowed", MaxReferenceImages)
-	case refAudioCount > MaxReferenceAudios:
-		return nil, "", fmt.Errorf("at most %d reference_audio items are allowed", MaxReferenceAudios)
-	case refVideoCount > MaxReferenceVideos:
-		return nil, "", fmt.Errorf("at most %d reference_video items are allowed", MaxReferenceVideos)
+	case refImageCount > maxImages:
+		return nil, "", fmt.Errorf("at most %d reference_image items are allowed", maxImages)
+	case refAudioCount > maxAudios:
+		return nil, "", fmt.Errorf("at most %d reference_audio items are allowed", maxAudios)
+	case refVideoCount > maxVideos:
+		return nil, "", fmt.Errorf("at most %d reference_video items are allowed", maxVideos)
 	case refImageCount > 0 || refAudioCount > 0 || refVideoCount > 0 || documentKind != "":
 		return result, constant.TaskActionReferenceGenerate, nil
 	case firstCount > 0 && lastCount > 0:
@@ -401,7 +444,7 @@ func buildBGWHCMMedia(items []wan3common.MediaItem, allowBase64Staging bool) ([]
 }
 
 func (a *TaskAdaptor) EstimateBilling(_ *gin.Context, _ *relaycommon.RelayInfo) map[string]float64 {
-	if a.jobRequest == nil {
+	if a.jobRequest == nil || a.jobRequest.Duration <= 0 {
 		return nil
 	}
 	return map[string]float64{"seconds": float64(a.jobRequest.Duration)}
@@ -434,12 +477,22 @@ func (a *TaskAdaptor) EstimateVideoPerSecondBilling(
 			http.StatusBadRequest,
 		)
 	}
-	dur := float64(a.jobRequest.Duration)
+	happyWan := wan3common.IsHappyWanModel(a.jobRequest.Model)
+	maxOutput := float64(wan3common.MaxDurationSeconds)
+	maxRefVideo := float64(MaxReferenceVideoSeconds)
+	if happyWan {
+		maxOutput = wan3common.MaxHappyWanDurationSeconds
+		maxRefVideo = maxHappyWanReferenceVideoSeconds
+	}
 	estimate := &relaycommon.VideoPerSecondEstimate{
-		SentResolution:          sentResolution,
-		RequestedOutputSeconds:  dur,
-		PreConsumeOutputSeconds: dur,
-		InputDurationSource:     "none",
+		SentResolution: sentResolution, InputDurationSource: "none",
+	}
+	if a.jobRequest.Duration == -1 {
+		estimate.OutputAutoDuration = true
+		estimate.PreConsumeOutputSeconds = maxOutput
+	} else {
+		estimate.RequestedOutputSeconds = float64(a.jobRequest.Duration)
+		estimate.PreConsumeOutputSeconds = estimate.RequestedOutputSeconds
 	}
 	chargeInput := snapshot.HasPositiveInputVideoRate()
 	for i, item := range a.jobRequest.Media {
@@ -462,12 +515,22 @@ func (a *TaskAdaptor) EstimateVideoPerSecondBilling(
 		estimate.ProbedInputVideoSeconds += probe.DurationSeconds
 		estimate.InputDurationSource = "probed_input_media"
 	}
-	if estimate.ProbedInputVideoSeconds > MaxReferenceVideoSeconds ||
-		estimate.ProbedInputVideoSeconds+dur > wan3common.MaxDurationSeconds {
+	if estimate.ProbedInputVideoSeconds > maxRefVideo {
 		return nil, service.TaskErrorWrapperLocal(
-			errors.New("BGWHCM reference video total must not exceed 15 seconds and input plus output must not exceed 30 seconds"),
+			fmt.Errorf("BGWHCM reference video total must not exceed %.0f seconds", maxRefVideo),
 			"input_video_duration_exceeded", http.StatusBadRequest,
 		)
+	}
+	if !happyWan {
+		if estimate.ProbedInputVideoSeconds+estimate.RequestedOutputSeconds > maxOutput {
+			return nil, service.TaskErrorWrapperLocal(
+				fmt.Errorf("BGWHCM Wan3.0 reference video plus output must not exceed %.0f seconds", maxOutput),
+				"input_video_duration_exceeded", http.StatusBadRequest,
+			)
+		}
+		if estimate.OutputAutoDuration {
+			estimate.PreConsumeOutputSeconds = maxOutput - estimate.ProbedInputVideoSeconds
+		}
 	}
 	estimate.PreConsumeInputSeconds = estimate.ProbedInputVideoSeconds
 	return estimate, nil
@@ -819,9 +882,10 @@ func (a *TaskAdaptor) probeJobAfterUncertainSubmit(publicID string, requireStric
 
 func (a *TaskAdaptor) matchesCurrentRequest(job *JobResponse) bool {
 	if job == nil || a.jobRequest == nil ||
+		strings.TrimSpace(job.Model) != a.jobRequest.Model ||
 		(job.Copies > 0 && job.Copies != 1) ||
 		(job.Resolution != "" && !strings.EqualFold(strings.TrimSpace(job.Resolution), a.jobRequest.Resolution)) ||
-		(job.Duration > 0 && job.Duration != a.jobRequest.Duration) ||
+		(job.Duration != 0 && job.Duration != a.jobRequest.Duration) ||
 		(job.Ratio != "" && a.jobRequest.Ratio != "" && strings.TrimSpace(job.Ratio) != a.jobRequest.Ratio) ||
 		(job.Prompt != "" && job.Prompt != a.jobRequest.Prompt) {
 		return false

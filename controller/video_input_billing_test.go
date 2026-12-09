@@ -260,3 +260,67 @@ func TestAliBase64StagingFailureRefundsAndSkipsRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestBGWHCMHappyWanMappingOverrideAndSettlement(t *testing.T) {
+	const alias = "bgwhcm-happywan-prime-480p"
+	db := setupBGWHCMIntegrationTest(t)
+	bs := setupVideoBillingConfig(t)
+	bs.BillingMode = map[string]string{alias: billing_setting.BillingModeVideoPerSecond}
+	bs.VideoPricing = map[string]billing_setting.VideoPricingConfig{
+		alias: {Resolutions: map[string]billing_setting.VideoPerSecondRate{
+			"480P": {OutputPricePerSecond: 0.10, InputVideoPricePerSecond: 0.04},
+		}},
+	}
+	ref := testmedia.MP4(1000, 3200, 0, 832, 480, false, 0)
+	out := testmedia.MP4(1000, 6250, 0, 832, 480, false, 0)
+	var jobID string
+	base := useInMemoryUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/portal/jobs":
+			raw, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			jobID = gjson.GetBytes(raw, "id").String()
+			assert.Equal(t, "happywan-prime", gjson.GetBytes(raw, "model").String())
+			assert.EqualValues(t, -1, gjson.GetBytes(raw, "duration").Int())
+			assert.Equal(t, "480P", gjson.GetBytes(raw, "resolution").String())
+			assert.Equal(t, "video", gjson.GetBytes(raw, "media.0.kind").String())
+			w.WriteHeader(http.StatusCreated)
+			_, _ = fmt.Fprintf(w, `{"id":%q,"status":"queued","tasks":[{"status":"queued"}]}`, jobID)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/portal/jobs/"+jobID:
+			_, _ = fmt.Fprintf(w, `{"id":%q,"model":"happywan-prime","status":"succeeded","resolution":"480P","duration":-1,"tasks":[{"status":"succeeded","seconds":6.25,"video_url":"http://mock-upstream.internal/out.mp4"}]}`, jobID)
+		case r.Method == http.MethodGet && r.URL.Path == "/ref.mp4":
+			http.ServeContent(w, r, "ref.mp4", time.Unix(0, 0), bytes.NewReader(ref))
+		case r.Method == http.MethodGet && r.URL.Path == "/out.mp4":
+			http.ServeContent(w, r, "out.mp4", time.Unix(0, 0), bytes.NewReader(out))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	system_setting.GetFetchSetting().AllowPrivateIp = true
+	user, token, ch := seedBGWHCMTestEntities(t, db, 5_000_000, 5_000_000, "default", base, "test-key")
+	ch.Models = alias
+	ch.ModelMapping = common.GetPointer(`{"bgwhcm-happywan-prime-480p":"happywan-prime"}`)
+	ch.ParamOverride = common.GetPointer(`{"operations":[{"path":"parameters.duration","mode":"set","value":-1}]}`)
+	ch.CostDiscount = "0.6"
+	require.NoError(t, ch.Update())
+	body := fmt.Sprintf(`{"model":%q,"input":{"prompt":"Keep the motion of the reference","media":[{"type":"reference_video","url":"https://media.example.com/ref.mp4"}]},"parameters":{"duration":5,"resolution":"480P"}}`, alias)
+	rec := submitVideoTask(t, "/v1/video/generations", body, user, token, ch, alias)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NotEmpty(t, jobID)
+	assert.Equal(t, jobID, gjson.GetBytes(rec.Body.Bytes(), "id").String())
+	assert.Equal(t, alias, gjson.GetBytes(rec.Body.Bytes(), "model").String())
+
+	var saved model.Task
+	require.NoError(t, db.Where("task_id = ?", jobID).First(&saved).Error)
+	assert.Equal(t, 2_314_000, saved.Quota) // 45s output and 3.2s input.
+	service.RunTaskPollingOnce(context.Background(), nil)
+	require.NoError(t, db.First(&saved, saved.ID).Error)
+	assert.Equal(t, model.TaskStatus(model.TaskStatusSuccess), saved.Status)
+	require.NotNil(t, saved.PrivateData.BillingContext.VideoBilling)
+	assert.Equal(t, "settled", saved.PrivateData.BillingContext.VideoBilling.SettlementStatus)
+	assert.Equal(t, 376_500, saved.Quota) // 6.25s output and 3.2s input.
+	var costQuota int64
+	require.NoError(t, db.Model(&model.CostAccountingSnapshot{}).
+		Where("channel_id = ?", ch.Id).Select("SUM(cost_quota)").Scan(&costQuota).Error)
+	assert.EqualValues(t, 225_900, costQuota) // The 0.6 discount applies to both components.
+}
