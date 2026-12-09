@@ -1125,6 +1125,23 @@ func TestBGWHCMVideoPerSecondBillingAndAliases(t *testing.T) {
 		assert.Equal(t, "720P", res.VideoUsage.Resolution)
 		assert.Equal(t, "https://cdn.bgwhcm.example/out.mp4", res.VideoUsage.RawOutputURL)
 		assert.Equal(t, "/api/portal/tasks/t1/download", res.VideoUsage.DownloadPath)
+
+		// Channels without per-second billing can still return the measured fact
+		// saved by the polling path, without inferring the reference duration.
+		task := &model.Task{
+			Status: model.TaskStatusSuccess,
+			Data:   a.SanitizeTaskData("task_bgw_public", body),
+		}
+		usage := a.VideoQueryUsage(task)
+		require.NotNil(t, usage)
+		require.NotNil(t, usage.OutputVideoDuration)
+		require.NotNil(t, usage.SR)
+		assert.Equal(t, 5.4, *usage.OutputVideoDuration)
+		assert.Equal(t, 720, *usage.SR)
+		assert.Nil(t, usage.InputVideoDuration)
+		assert.Nil(t, usage.Duration)
+		assert.Nil(t, usage.FPS)
+		assert.Nil(t, usage.Ratio)
 	})
 }
 

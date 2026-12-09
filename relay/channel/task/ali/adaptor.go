@@ -2,6 +2,7 @@ package ali
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -121,13 +122,15 @@ func (f *aliFlexFloat) UnmarshalJSON(data []byte) error {
 
 // AliUsage 使用统计
 type AliUsage struct {
-	Duration            aliFlexFloat `json:"duration,omitempty"`
-	OutputVideoDuration aliFlexFloat `json:"output_video_duration,omitempty"`
-	InputVideoDuration  aliFlexFloat `json:"input_video_duration,omitempty"`
-	VideoCount          dto.IntValue `json:"video_count,omitempty"`
-	SR                  dto.IntValue `json:"SR,omitempty"`
-	Resolution          string       `json:"resolution,omitempty"`
-	Size                string       `json:"size,omitempty"`
+	Duration            aliFlexFloat    `json:"duration,omitempty"`
+	OutputVideoDuration aliFlexFloat    `json:"output_video_duration,omitempty"`
+	InputVideoDuration  aliFlexFloat    `json:"input_video_duration,omitempty"`
+	VideoCount          dto.IntValue    `json:"video_count,omitempty"`
+	SR                  dto.IntValue    `json:"SR,omitempty"`
+	Resolution          string          `json:"resolution,omitempty"`
+	Size                string          `json:"size,omitempty"`
+	FPS                 json.RawMessage `json:"fps,omitempty"`
+	Ratio               json.RawMessage `json:"ratio,omitempty"`
 }
 
 type AliMetadata struct {
@@ -773,6 +776,17 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 	return &taskResult, nil
 }
 
+func (a *TaskAdaptor) VideoQueryUsage(task *model.Task) *dto.VideoTaskUsage {
+	if task == nil || task.Status != model.TaskStatusSuccess {
+		return nil
+	}
+	var resp AliVideoResponse
+	if common.Unmarshal(task.Data, &resp) != nil {
+		return nil
+	}
+	return publicAliVideoUsage(&resp)
+}
+
 func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 	var aliResp AliVideoResponse
 	if err := common.Unmarshal(task.Data, &aliResp); err != nil {
@@ -789,6 +803,9 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 
 	// 设置视频URL（核心字段）
 	openAIResp.SetMetadata("url", aliResp.Output.VideoURL)
+	if usage := publicAliVideoUsage(&aliResp); usage != nil {
+		openAIResp.SetDurationSeconds(usage.OutputVideoDuration)
+	}
 
 	// 错误处理
 	if aliResp.Code != "" {
@@ -804,6 +821,51 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 	}
 
 	return common.Marshal(openAIResp)
+}
+
+// publicAliVideoUsage preserves the provider's total and component durations separately.
+func publicAliVideoUsage(resp *AliVideoResponse) *dto.VideoTaskUsage {
+	if resp.Output.TaskStatus != "SUCCEEDED" {
+		return nil
+	}
+	var usage dto.VideoTaskUsage
+	raw := resp.Usage
+	if raw == nil {
+		return &usage
+	}
+	if raw.Duration.Present && raw.Duration.Value > 0 && raw.Duration.Value <= 2*relaycommon.MaxTaskDurationSeconds {
+		usage.Duration = &raw.Duration.Value
+	}
+	if raw.InputVideoDuration.Present && raw.InputVideoDuration.Value >= 0 && raw.InputVideoDuration.Value <= relaycommon.MaxTaskDurationSeconds {
+		usage.InputVideoDuration = &raw.InputVideoDuration.Value
+	}
+	if raw.OutputVideoDuration.Present && raw.OutputVideoDuration.Value > 0 && raw.OutputVideoDuration.Value <= relaycommon.MaxTaskDurationSeconds {
+		usage.OutputVideoDuration = &raw.OutputVideoDuration.Value
+	} else if !raw.OutputVideoDuration.Present && usage.InputVideoDuration != nil && usage.Duration != nil {
+		if seconds := *usage.Duration - *usage.InputVideoDuration; seconds > 0 && seconds <= relaycommon.MaxTaskDurationSeconds {
+			usage.OutputVideoDuration = &seconds
+		}
+	}
+	if raw.VideoCount > 0 {
+		usage.VideoCount = lo.ToPtr(int(raw.VideoCount))
+	}
+	if media := extractAliVideoUsage(resp); media != nil {
+		if sr, err := strconv.Atoi(strings.TrimSuffix(media.Resolution, "P")); err == nil {
+			usage.SR = &sr
+		}
+	}
+	var fps dto.IntValue
+	if len(raw.FPS) != 0 && common.Unmarshal(raw.FPS, &fps) == nil && fps > 0 && fps <= 240 {
+		usage.FPS = lo.ToPtr(int(fps))
+	}
+	var ratio string
+	if len(raw.Ratio) != 0 && common.Unmarshal(raw.Ratio, &ratio) == nil {
+		switch strings.TrimSpace(ratio) {
+		case "21:9", "16:9", "4:3", "1:1", "3:4", "9:16":
+			usage.Ratio = lo.ToPtr(strings.TrimSpace(ratio))
+		}
+	}
+	return &usage
 }
 
 func extractAliVideoUsage(resp *AliVideoResponse) *relaycommon.TaskVideoUsage {

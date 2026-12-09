@@ -19,6 +19,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
+	relaykitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -685,28 +686,31 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 		return
 	}
 
-	// BGWHCM 通用查询：直接从本地任务构造与百炼实时查询兼容的精简响应，
-	// 同时提供 data.url 与 data.result_url，避免每次客户 GET 触发额外上游查单。
+	converter, hasVideoUsage := GetTaskAdaptor(originTask.Platform).(channel.VideoTaskUsageConverter)
 	if originTask.Platform == constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeBGWHCM)) {
-		respBody, err = marshalBGWHCMGenericTaskResponse(originTask)
-		if err != nil {
-			taskResp = service.TaskErrorWrapper(err, "marshal_response_failed", http.StatusInternalServerError)
+		respBody, err = marshalBGWHCMGenericTaskResponse(originTask, converter)
+	} else {
+		// Preserve the existing TaskDto shape when an upstream realtime query fails.
+		legacy := TokenFacingTaskDto(originTask)
+		var data any = legacy
+		if hasVideoUsage {
+			data = struct {
+				*dto.TaskDto
+				Usage *relaykitdto.VideoTaskUsage `json:"usage"`
+			}{legacy, videoQueryUsage(originTask, converter)}
 		}
-		return
+		respBody, err = common.Marshal(dto.TaskResponse[any]{
+			Code: "success",
+			Data: data,
+		})
 	}
-
-	// 通用 TaskDto 格式
-	respBody, err = common.Marshal(dto.TaskResponse[any]{
-		Code: "success",
-		Data: TokenFacingTaskDto(originTask),
-	})
 	if err != nil {
 		taskResp = service.TaskErrorWrapper(err, "marshal_response_failed", http.StatusInternalServerError)
 	}
 	return
 }
 
-func marshalBGWHCMGenericTaskResponse(task *model.Task) ([]byte, error) {
+func marshalBGWHCMGenericTaskResponse(task *model.Task, converter channel.VideoTaskUsageConverter) ([]byte, error) {
 	modelName := task.Properties.OriginModelName
 	if modelName == "" {
 		modelName = task.Properties.UpstreamModelName
@@ -735,14 +739,24 @@ func marshalBGWHCMGenericTaskResponse(task *model.Task) ([]byte, error) {
 		"result_url": resultURL,
 		"error":      errVal,
 		"metadata":   nil,
+		"usage":      videoQueryUsage(task, converter),
 	}
 	if failReason != "" {
 		out["fail_reason"] = failReason
 	}
-	return common.Marshal(dto.TaskResponse[any]{
-		Code: "success",
-		Data: out,
-	})
+	return common.Marshal(dto.TaskResponse[any]{Code: "success", Data: out})
+}
+
+func videoQueryUsage(task *model.Task, converter channel.VideoTaskUsageConverter) *relaykitdto.VideoTaskUsage {
+	if task.Status != model.TaskStatusSuccess {
+		return nil
+	}
+	if converter != nil {
+		if usage := converter.VideoQueryUsage(task); usage != nil {
+			return usage
+		}
+	}
+	return &relaykitdto.VideoTaskUsage{}
 }
 
 // tryRealtimeFetch 尝试从上游实时拉取 Gemini/Vertex/Ali 任务状态。
@@ -843,6 +857,19 @@ func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
 		"status":   mapTaskStatusToSimple(task.Status),
 		"task_id":  task.TaskID,
 		"url":      task.GetResultURL(),
+	}
+	if converter, ok := adaptor.(channel.VideoTaskUsageConverter); ok {
+		modelName := task.Properties.OriginModelName
+		if modelName == "" {
+			modelName = task.Properties.UpstreamModelName
+		}
+		out["model_name"] = modelName
+		out["progress"] = task.Progress
+		out["result_url"] = ""
+		if task.Status == model.TaskStatusSuccess {
+			out["result_url"] = task.GetResultURL()
+		}
+		out["usage"] = videoQueryUsage(task, converter)
 	}
 	respBody, _ := common.Marshal(dto.TaskResponse[any]{
 		Code: "success",

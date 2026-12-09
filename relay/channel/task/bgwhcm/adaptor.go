@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
+	"github.com/shopspring/decimal"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -1021,6 +1023,48 @@ func (a *TaskAdaptor) SanitizeTaskData(publicTaskID string, respBody []byte) []b
 	return SanitizeJobResponse(publicTaskID, respBody)
 }
 
+func (a *TaskAdaptor) VideoQueryUsage(task *model.Task) *dto.VideoTaskUsage {
+	if task == nil || task.Status != model.TaskStatusSuccess {
+		return nil
+	}
+	var stored SanitizedTaskData
+	_ = common.Unmarshal(task.Data, &stored)
+	return publicBGWHCMVideoUsage(task, stored)
+}
+
+func publicBGWHCMVideoUsage(task *model.Task, stored SanitizedTaskData) *dto.VideoTaskUsage {
+	output, resolution := stored.OutputVideoDuration, stored.Resolution
+	var input *float64
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.VideoBilling != nil {
+		v := bc.VideoBilling
+		if v.ActualOutputSeconds > 0 && v.ActualOutputSeconds <= relaycommon.MaxTaskDurationSeconds {
+			output = v.ActualOutputSeconds
+		}
+		if normalized, ok := billing_setting.NormalizeVideoResolution(v.ActualResolution); ok {
+			resolution = normalized
+		}
+		if !v.HasInputVideo {
+			input = lo.ToPtr(0.0)
+		} else if (v.ActualInputSource == "upstream_usage" || v.ActualInputSource == "probed_input_media") &&
+			v.ActualInputVideoSeconds > 0 && v.ActualInputVideoSeconds <= relaycommon.MaxTaskDurationSeconds {
+			input = &v.ActualInputVideoSeconds
+		}
+	}
+	usage := &dto.VideoTaskUsage{VideoCount: lo.ToPtr(1), InputVideoDuration: input}
+	resolution, _ = billing_setting.NormalizeVideoResolution(resolution)
+	if sr, err := strconv.Atoi(strings.TrimSuffix(resolution, "P")); err == nil {
+		usage.SR = &sr
+	}
+	if output > 0 && output <= relaycommon.MaxTaskDurationSeconds {
+		usage.OutputVideoDuration = &output
+		if input != nil {
+			total := decimal.NewFromFloat(output).Add(decimal.NewFromFloat(*input)).InexactFloat64()
+			usage.Duration = &total
+		}
+	}
+	return usage
+}
+
 func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 	if task == nil {
 		return nil, fmt.Errorf("task is nil")
@@ -1040,6 +1084,7 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 		_ = common.Unmarshal(task.Data, &sanitized)
 	}
 	if task.Status == model.TaskStatusSuccess {
+		openAIResp.SetDurationSeconds(publicBGWHCMVideoUsage(task, sanitized).OutputVideoDuration)
 		if resultURL := wan3common.FirstNonEmpty(task.PrivateData.ResultURL, sanitized.VideoURL); resultURL != "" {
 			openAIResp.SetMetadata("url", resultURL)
 		}

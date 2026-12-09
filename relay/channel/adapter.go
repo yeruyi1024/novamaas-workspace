@@ -84,6 +84,11 @@ type OpenAIVideoConverter interface {
 	ConvertToOpenAIVideo(originTask *model.Task) ([]byte, error)
 }
 
+// VideoTaskUsageConverter exposes media facts from a successful video task.
+type VideoTaskUsageConverter interface {
+	VideoQueryUsage(task *model.Task) *dto.VideoTaskUsage
+}
+
 // TaskSubmitLifecycle is an optional interface for task adaptors that handle
 // non-200 submit responses (e.g. 201/202, 409 duplicate_id), submit-unknown
 // recovery on transport/5xx failures, and deferred client response writing
