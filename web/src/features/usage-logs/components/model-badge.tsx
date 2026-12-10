@@ -25,7 +25,8 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover'
-import { getLobeIcon, getModelFamilyIconKey } from '@/lib/lobe-icon'
+import { getLobeIcon } from '@/lib/lobe-icon'
+import { getModelFamilyIconKey } from '@/lib/model-family-icon'
 import { cn } from '@/lib/utils'
 
 interface ModelBadgeProps {

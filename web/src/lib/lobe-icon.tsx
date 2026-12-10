@@ -35,23 +35,6 @@ const CUSTOM_ICONS: Record<string, React.ComponentType<{ size?: number }>> = {
   Sub2API: IconSub2api,
 }
 
-export function getModelFamilyIconKey(modelName: string): string | undefined {
-  const name = modelName
-    .trim()
-    .toLowerCase()
-    .replace(/^bgwhcm-/, '')
-  if (/^(?:wan(?:\d+(?:\.\d+)*)?|happywan)(?:$|[-_])/.test(name)) {
-    return 'Qwen.Color'
-  }
-  if (
-    name.startsWith('hunyuan') ||
-    /^hy(?:\d+(?:\.\d+)*)?(?:$|[-_])/.test(name)
-  ) {
-    return 'TencentHy'
-  }
-  return undefined
-}
-
 /**
  * Parse a property value from string to appropriate type
  * @param raw - Raw string value
