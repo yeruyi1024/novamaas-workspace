@@ -353,6 +353,60 @@ func TestBGWHCM_A00_C01_EndToEndSubmitPollQueryDownloadAndBilling(t *testing.T) 
 	assert.Equal(t, directVideoURL, dlRec.Header().Get("Location"))
 }
 
+func TestBGWHCMConfiguredModelForwarding(t *testing.T) {
+	db := setupBGWHCMIntegrationTest(t)
+	const publicModel = "new-video-720p"
+	const upstreamModel = "new-video-prime"
+	const group = "wan-bgwhcm-test"
+	const initialQuota = 5_000_000
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"new-video-720p":0.4}`))
+
+	var postCount atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		postCount.Add(1)
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, "/api/portal/jobs", r.URL.Path)
+		raw, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.Equal(t, upstreamModel, gjson.GetBytes(raw, "model").String())
+		assert.Equal(t, "720P", gjson.GetBytes(raw, "resolution").String())
+		assert.EqualValues(t, 2, gjson.GetBytes(raw, "duration").Int())
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprintf(w, `{"id":%q,"status":"queued","copies":1,"tasks":[{"index":1,"status":"queued"}]}`, gjson.GetBytes(raw, "id").String())
+	}))
+	t.Cleanup(upstream.Close)
+
+	user, token, channel := seedBGWHCMTestEntities(t, db, initialQuota, initialQuota, group, upstream.URL, "bgw-key")
+	channel.Models = publicModel
+	channel.ModelMapping = common.GetPointer(`{"new-video-720p":"new-video-prime"}`)
+
+	submit := func(modelName, parameters string) *httptest.ResponseRecorder {
+		body := fmt.Sprintf(`{"model":%q,"input":{"prompt":"a cat"},"parameters":%s}`, modelName, parameters)
+		c, w := newBGWHCMSubmitContext(t, "/v1/videos", body, user, token, channel, group, modelName)
+		RelayTask(c)
+		return w
+	}
+
+	unlisted := submit("other-video-720p", `{"duration":2}`)
+	assert.Equal(t, http.StatusBadRequest, unlisted.Code)
+	assert.Equal(t, "unsupported_model", gjson.GetBytes(unlisted.Body.Bytes(), "code").String())
+	mismatch := submit(publicModel, `{"duration":2,"resolution":"1080P"}`)
+	assert.Equal(t, http.StatusBadRequest, mismatch.Code)
+	assert.Equal(t, "resolution_tier_mismatch", gjson.GetBytes(mismatch.Body.Bytes(), "code").String())
+	assert.Zero(t, postCount.Load())
+
+	channel.ParamOverride = common.GetPointer(`{"operations":[{"path":"parameters.resolution","mode":"set","value":"720P"}]}`)
+	accepted := submit(publicModel, `{"duration":2,"resolution":"1080P"}`)
+	require.Equal(t, http.StatusOK, accepted.Code, accepted.Body.String())
+	assert.EqualValues(t, 1, postCount.Load())
+	assert.Equal(t, publicModel, gjson.GetBytes(accepted.Body.Bytes(), "model").String())
+
+	var task model.Task
+	require.NoError(t, db.Where("task_id = ?", gjson.GetBytes(accepted.Body.Bytes(), "id").String()).First(&task).Error)
+	assert.Equal(t, int(0.4*common.QuotaPerUnit*2*0.8), task.Quota)
+}
+
 func TestBGWHCM_C01_InsufficientQuotaBlocksBeforeUpstreamPost(t *testing.T) {
 	db := setupBGWHCMIntegrationTest(t)
 	var postCount atomic.Int32

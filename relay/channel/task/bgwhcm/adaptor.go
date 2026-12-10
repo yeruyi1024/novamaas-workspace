@@ -163,9 +163,10 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		// BGWHCM accepts the base Prime name and a separate resolution.
 		jobModel = wan3PrimeModel
 		tierResolution = wan3common.FirstNonEmpty(aliasTier, upstreamPrimeTier, parsed.Resolution, parsed.SizeResolution, "1080P")
-	case strings.Contains(strings.ToLower(parsed.OriginModel), "prime") || strings.Contains(strings.ToLower(parsed.UpstreamModel), "prime"):
-		return badReq("unsupported_model", fmt.Sprintf("model %q is not supported by BGWHCM", parsed.OriginModel))
 	case originWan || upstreamWan:
+		if strings.Contains(strings.ToLower(parsed.OriginModel), "prime") || strings.Contains(strings.ToLower(parsed.UpstreamModel), "prime") {
+			return badReq("unsupported_model", fmt.Sprintf("model %q is not supported by BGWHCM", parsed.OriginModel))
+		}
 		if wan3common.IsHappyWanModel(parsed.OriginModel) || strings.HasPrefix(strings.ToLower(parsed.UpstreamModel), "happywan") {
 			return badReq("invalid_model_mapping", "unsupported mapping between HappyWan and Wan3.0 on BGWHCM")
 		}
@@ -175,7 +176,21 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		// Older Wan3.0 channels can map tiered public models to unqualified upstream names.
 		tierResolution = wan3common.FirstNonEmpty(originTier, upstreamTier)
 	default:
-		return badReq("unsupported_model", fmt.Sprintf("model %q is not supported by BGWHCM; supported models: %s", parsed.UpstreamModel, strings.Join(ModelList, ", ")))
+		models, _ := common.GetContextKeyType[[]string](c, constant.ContextKeyChannelModels)
+		if !lo.ContainsBy(models, func(modelName string) bool {
+			return strings.TrimSpace(modelName) == parsed.OriginModel
+		}) {
+			return badReq("unsupported_model", fmt.Sprintf("model %q is not supported by this BGWHCM channel; add it to the channel models", parsed.OriginModel))
+		}
+		jobModel = strings.TrimSpace(parsed.UpstreamModel)
+		if jobModel == "" {
+			return badReq("invalid_model_mapping", "BGWHCM upstream model name is empty")
+		}
+		mappedTier, _, _, _ := billing_setting.InferResolutionFromModelName(jobModel)
+		if hasAliasTier && mappedTier != "" && aliasTier != mappedTier {
+			return badReq("invalid_model_mapping", fmt.Sprintf("model mapping cannot change resolution tier from %s to %s", aliasTier, mappedTier))
+		}
+		tierResolution = wan3common.FirstNonEmpty(aliasTier, mappedTier, parsed.Resolution, parsed.SizeResolution, "480P")
 	}
 	if parsed.Copies != nil && *parsed.Copies != 1 {
 		return badReq("invalid_copies", "BGWHCM only supports single video generation (copies/n must be 1)")

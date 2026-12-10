@@ -220,7 +220,7 @@ func TestRejectsUnsupportedModelsParamsAndMedia(t *testing.T) {
 		wantContain string
 	}{
 		{"unknown prime model", `{"model":"wan3.0-video-prime-1440p","input":{"prompt":"p"}}`, "", "", "not supported"},
-		{"bare wan3 model", `{"model":"wan3.0-video","input":{"prompt":"p"}}`, "", "", "supported models"},
+		{"unconfigured bare wan3 model", `{"model":"wan3.0-video","input":{"prompt":"p"}}`, "", "", "add it to the channel models"},
 		{"tier mismatch resolution", `{"model":"wan3.0-video-480p","input":{"prompt":"p"},"parameters":{"resolution":"1080P"}}`, "", "", "conflicts"},
 		{"tier mismatch size", `{"model":"wan3.0-video-480p","prompt":"p","size":"1920*1080"}`, "", "", "conflicts"},
 		{"batch copies > 1", `{"model":"wan3.0-video-720p","input":{"prompt":"p"},"parameters":{"copies":2}}`, "", "", "copies/n must be 1"},
@@ -1235,6 +1235,7 @@ func TestHappyWanPrimeAndLegacyWan3Requests(t *testing.T) {
 	cases := []struct {
 		name           string
 		body           string
+		modelMapping   string
 		wantErrCode    string
 		wantErrContain string
 		wantAction     string
@@ -1342,7 +1343,8 @@ func TestHappyWanPrimeAndLegacyWan3Requests(t *testing.T) {
 			wantErrContain: "link media is not supported by BGWHCM HappyWan",
 		},
 		{
-			name: "legacy wan3 request still omits model",
+			name:         "legacy wan3 request mapped to an unqualified model still omits model",
+			modelMapping: `{"wan3.0-video-720p":"legacy-wan-video"}`,
 			body: `{
 				"model": "wan3.0-video-720p",
 				"input": {"prompt": "夕阳下的海滩"},
@@ -1359,6 +1361,9 @@ func TestHappyWanPrimeAndLegacyWan3Requests(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := newJSONContext(t, "/v1/videos", tc.body)
+			if tc.modelMapping != "" {
+				c.Set("model_mapping", tc.modelMapping)
+			}
 			info := newTestRelayInfo("https://www.bgwhcm.com", "key")
 			a := &TaskAdaptor{}
 			a.Init(info)
