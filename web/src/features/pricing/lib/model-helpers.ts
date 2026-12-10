@@ -16,12 +16,22 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { getModelFamilyIconKey } from '@/lib/lobe-icon'
+
 import { EXCLUDED_GROUPS, FILTER_ALL, QUOTA_TYPE_VALUES } from '../constants'
 import type { PricingModel } from '../types'
 
 // ----------------------------------------------------------------------------
 // Model Helper Utilities
 // ----------------------------------------------------------------------------
+
+/** Use the configured icon first, then fall back to the model's brand. */
+export function getPricingModelIconKey(
+  model: Pick<PricingModel, 'model_name' | 'icon' | 'vendor_icon'>
+): string | undefined {
+  const configuredIcon = model.icon?.trim() || model.vendor_icon?.trim()
+  return configuredIcon || getModelFamilyIconKey(model.model_name)
+}
 
 /**
  * Get available groups for a model

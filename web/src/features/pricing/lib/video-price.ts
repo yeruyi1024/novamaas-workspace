@@ -16,7 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { formatCurrencyFromUSD } from '@/lib/currency'
+import {
+  formatBillingCurrencyFromUSD,
+  getCurrencyDisplay,
+} from '@/lib/currency'
 
 import type {
   PricingModel,
@@ -24,7 +27,6 @@ import type {
   VideoPricingConfig,
 } from '../types'
 import { getDisplayGroupRatio } from './model-helpers'
-import { stripTrailingZeros } from './price'
 
 export const VIDEO_RESOLUTION_TIERS = ['480P', '720P', '1080P'] as const
 export type VideoResolutionTier = (typeof VIDEO_RESOLUTION_TIERS)[number]
@@ -178,12 +180,15 @@ export function formatVideoRatePerSecond(
   if (options.showRechargePrice && usdExchangeRate > 0) {
     amount = (amount * priceRate) / usdExchangeRate
   }
-  const formatted = formatCurrencyFromUSD(amount, {
+  const { meta } = getCurrencyDisplay()
+  const exchangeRate = meta.kind === 'tokens' ? 1 : meta.exchangeRate
+  // Keep extra precision for rates below one cent in the displayed currency.
+  const digitsSmall = Math.abs(amount * exchangeRate) < 0.01 ? 6 : 4
+  return formatBillingCurrencyFromUSD(amount, {
     digitsLarge: 4,
-    digitsSmall: 6,
+    digitsSmall,
     abbreviate: false,
   })
-  return stripTrailingZeros(formatted)
 }
 
 export function getVideoDisplayGroupRatio(

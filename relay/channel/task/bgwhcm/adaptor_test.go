@@ -219,7 +219,7 @@ func TestRejectsUnsupportedModelsParamsAndMedia(t *testing.T) {
 		action      string
 		wantContain string
 	}{
-		{"prime model", `{"model":"wan3.0-video-prime","input":{"prompt":"p"}}`, "", "", "Prime"},
+		{"unknown prime model", `{"model":"wan3.0-video-prime-1440p","input":{"prompt":"p"}}`, "", "", "not supported"},
 		{"bare wan3 model", `{"model":"wan3.0-video","input":{"prompt":"p"}}`, "", "", "supported models"},
 		{"tier mismatch resolution", `{"model":"wan3.0-video-480p","input":{"prompt":"p"},"parameters":{"resolution":"1080P"}}`, "", "", "conflicts"},
 		{"tier mismatch size", `{"model":"wan3.0-video-480p","prompt":"p","size":"1920*1080"}`, "", "", "conflicts"},

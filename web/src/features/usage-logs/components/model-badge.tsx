@@ -25,7 +25,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover'
-import { getLobeIcon } from '@/lib/lobe-icon'
+import { getLobeIcon, getModelFamilyIconKey } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 
 interface ModelBadgeProps {
@@ -40,6 +40,7 @@ interface ModelProvider {
 }
 
 function resolveModelProvider(modelName: string): ModelProvider | null {
+  const familyIcon = getModelFamilyIconKey(modelName)
   const model = modelName.toLowerCase()
   const hasAny = (keywords: string[]) =>
     keywords.some((keyword) => model.includes(keyword))
@@ -70,7 +71,7 @@ function resolveModelProvider(modelName: string): ModelProvider | null {
   if (hasAny(['deepseek-'])) {
     return { icon: 'DeepSeek.Color', label: 'DeepSeek' }
   }
-  if (hasAny(['qwen', 'qwq-'])) {
+  if (familyIcon === 'Qwen.Color' || hasAny(['qwen', 'qwq-'])) {
     return { icon: 'Qwen.Color', label: 'Qwen' }
   }
   if (hasAny(['doubao-', 'volcengine'])) {
@@ -94,8 +95,8 @@ function resolveModelProvider(modelName: string): ModelProvider | null {
   if (hasAny(['spark'])) {
     return { icon: 'Spark.Color', label: 'iFlyTek' }
   }
-  if (hasAny(['hunyuan'])) {
-    return { icon: 'Hunyuan.Color', label: 'Tencent' }
+  if (familyIcon === 'TencentHy' || hasAny(['hunyuan'])) {
+    return { icon: 'TencentHy', label: 'Tencent' }
   }
   if (hasAny(['baichuan'])) {
     return { icon: 'Baichuan.Color', label: 'Baichuan' }
