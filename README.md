@@ -78,6 +78,7 @@ CI/CD、镜像发布、构建环境、首页展示、文档整理、测试补充
 <!-- novamaas-pr-ledger:start -->
 | 关键差异 PR | 日期 | 类型 | 领域 | 关键变化 | 与上游关系 |
 | --- | --- | --- | --- | --- | --- |
+| [#103](https://github.com/yeruyi1024/novamaas-workspace/pull/103) | 2026-12-10 | `feat` | 视频渠道 / 万相 3.0 Prime | BGWHCM 根据模型映射向上游显式传入万相 3.0 Prime 模型名，并校验分辨率与客户模型档位一致。 | NovaMaaS 下游专属。同步上游时须保留 Prime 的显式模型名和普通 Wan 3.0 默认模型兼容行为。 |
 | [#102](https://github.com/yeruyi1024/novamaas-workspace/pull/102) | 2026-12-09 | `feat` | 视频渠道 / HappyWan | BGWHCM 渠道支持 HappyWan 标准版和优速版。模型映射、参数覆写和媒体暂存处理后的请求用于上游提交及按秒计费。百炼和 BGWHCM 通用查询以同一组字段返回视频用量，OpenAI 兼容查询返回成片秒数。 | NovaMaaS 下游专属。同步上游时须保留万相 3.0 请求省略上游模型名的兼容行为，以及 HappyWan 的素材限制和计费规则。 |
 | [#101](https://github.com/yeruyi1024/novamaas-workspace/pull/101) | 2026-12-08 | `feat` | 视频计费 / 素材转发 | 百炼 HappyWan、Wan 3.0 和 BGWHCM 支持分别配置参考视频和成片秒价，按实测或上游确认的时长结算。上游需要 URL 的 Base64 素材经私有 OSS 暂存。 | NovaMaaS 下游专属。同步上游时须保留费率快照、预扣与失败退款、时长取值顺序和签名素材转发。 |
 | [#99](https://github.com/yeruyi1024/novamaas-workspace/pull/99) | 2026-12-08 | `feat` | 视频渠道 / 万相 3.0 | 新增 BGWHCM 独立分档渠道，在现有视频接口接受万相请求和素材，按模型分辨率与秒数计费，图片 Base64 默认经平台对象存储暂存。提交结果未知时按原作业号向原供应商核对，失败沿用任务退款。 | NovaMaaS 下游专属。同步上游时须保留分辨率分档、任务与渠道绑定、暂存及避免重复提交的处理。 |
