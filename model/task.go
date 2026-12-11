@@ -280,7 +280,8 @@ func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) 
 			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeVertexAi ||
 			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeVolcNative ||
 			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeAli ||
-			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeBGWHCM {
+			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeBGWHCM ||
+			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeKling {
 			privateData.Key = relayInfo.ChannelMeta.ApiKey
 		}
 		if relayInfo.UpstreamModelName != "" {

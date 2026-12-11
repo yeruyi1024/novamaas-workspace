@@ -2,7 +2,6 @@ package middleware
 
 import (
 	"bytes"
-	"encoding/json"
 	"io"
 
 	"github.com/QuantumNous/new-api/common"
@@ -32,7 +31,7 @@ func KlingRequestConvert() func(c *gin.Context) {
 			"metadata": originalReq,
 		}
 
-		jsonData, err := json.Marshal(unifiedReq)
+		jsonData, err := common.Marshal(unifiedReq)
 		if err != nil {
 			c.Next()
 			return
@@ -41,11 +40,13 @@ func KlingRequestConvert() func(c *gin.Context) {
 		// Rewrite request body and path
 		c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))
 		c.Request.URL.Path = "/v1/video/generations"
+		c.Set(constant.ContextKeyKlingLegacyV1Route, true)
 		if image, ok := originalReq["image"]; !ok || image == "" {
 			c.Set("action", constant.TaskActionTextGenerate)
 		}
 
-		// We have to reset the request body for the next handlers
+		// We have to reset the cached body storage so downstream handlers read the rewritten body
+		common.CleanupBodyStorage(c)
 		c.Set(common.KeyRequestBody, jsonData)
 		c.Next()
 	}

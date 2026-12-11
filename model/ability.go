@@ -186,6 +186,9 @@ func filterAbilitiesByRequestPathAndModel(abilities []Ability, requestPath strin
 		if !constant.VolcNativeChannelMatchesPath(channelTypes[ability.ChannelId], requestPath) {
 			continue
 		}
+		if !constant.KlingChannelMatchesPath(channelTypes[ability.ChannelId], requestPath) {
+			continue
+		}
 		config, isAdvancedCustom := advancedConfigs[ability.ChannelId]
 		if !isAdvancedCustom {
 			filtered = append(filtered, ability)

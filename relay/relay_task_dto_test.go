@@ -173,6 +173,19 @@ func TestTokenFacingTaskDtoLeavesUnrelatedAndLegacyDataUntouched(t *testing.T) {
 	assert.JSONEq(t, `{"id":"something-else","status":"ok"}`, string(TokenFacingTaskDto(other).Data))
 }
 
+func TestTokenFacingKlingTaskDtoKeepsOnlyTheRequestedTask(t *testing.T) {
+	task := &model.Task{
+		TaskID:      "task_public_id",
+		Platform:    constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeKling)),
+		PrivateData: model.TaskPrivateData{UpstreamTaskID: "upstream-id"},
+		Data:        []byte(`{"data":[{"id":"other-task","url":"https://cdn.example/other.mp4"},{"id":"upstream-id","status":"succeeded"}]}`),
+	}
+
+	assert.JSONEq(t, `{"data":[{"id":"task_public_id","status":"succeeded"}]}`, string(TokenFacingTaskDto(task).Data))
+	task.PrivateData.UpstreamTaskID = "missing-task"
+	assert.JSONEq(t, `{"data":[]}`, string(TokenFacingTaskDto(task).Data))
+}
+
 func TestVideoFetchByIDBGWHCMGenericAndOpenAIVideoResponses(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
