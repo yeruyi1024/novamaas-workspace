@@ -15,6 +15,7 @@ import (
 
 const (
 	ChannelName                      = "bgwhcm"
+	wan3PrimeModel                   = "wan3.0-video-prime"
 	MaxPromptRunes                   = 20000
 	MaxReferenceImages               = 10
 	MaxReferenceAudios               = 5
@@ -46,6 +47,17 @@ var modelResolutionTier = map[string]string{
 func ResolutionTierForModel(modelName string) (string, bool) {
 	tier, ok := modelResolutionTier[modelName]
 	return tier, ok
+}
+
+func wan3PrimeResolutionTier(modelName string) (string, bool) {
+	if modelName == wan3PrimeModel {
+		return "", true
+	}
+	tier, base, sep, ok := billing_setting.InferResolutionFromModelName(modelName)
+	if ok && base == wan3PrimeModel && sep == "-" {
+		return tier, true
+	}
+	return "", false
 }
 
 // JobRequest is the outbound whitelist payload sent to POST /api/portal/jobs.

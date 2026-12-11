@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/minimax"
 	"github.com/QuantumNous/new-api/relay/channel/moonshot"
 	taskbgwhcm "github.com/QuantumNous/new-api/relay/channel/task/bgwhcm"
+	taskkling "github.com/QuantumNous/new-api/relay/channel/task/kling"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	moonshotfacade "github.com/QuantumNous/new-api/relay/facade/moonshot"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -99,6 +100,14 @@ func init() {
 			OwnedBy: taskbgwhcm.ChannelName,
 		})
 	}
+	for _, modelName := range taskkling.ModelList {
+		openAIModels = append(openAIModels, dto.OpenAIModels{
+			Id:      modelName,
+			Object:  "model",
+			Created: 1626777600,
+			OwnedBy: taskkling.ChannelName,
+		})
+	}
 	openAIModelsMap = make(map[string]dto.OpenAIModels)
 	for _, aiModel := range openAIModels {
 		openAIModelsMap[aiModel.Id] = aiModel
@@ -117,6 +126,7 @@ func init() {
 		channelId2Models[i] = adaptor.GetModelList()
 	}
 	channelId2Models[constant.ChannelTypeBGWHCM] = taskbgwhcm.ModelList
+	channelId2Models[constant.ChannelTypeKling] = taskkling.ModelList
 	openAIModels = lo.UniqBy(openAIModels, func(m dto.OpenAIModels) string {
 		return m.Id
 	})

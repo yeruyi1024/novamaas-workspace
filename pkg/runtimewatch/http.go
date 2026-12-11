@@ -34,6 +34,8 @@ func HTTPCategory(method, path string) string {
 	switch {
 	case strings.HasPrefix(path, "/v1/videos"), strings.HasPrefix(path, "/v1/video/"),
 		strings.HasPrefix(path, "/videos/"), strings.HasPrefix(path, "/kling/"),
+		strings.HasPrefix(path, "/text-to-video/"), strings.HasPrefix(path, "/image-to-video/"),
+		strings.HasPrefix(path, "/omni-video/"), path == "/tasks",
 		strings.HasPrefix(path, "/api/v3/contents/generations/"), path == "/api/v3/contents/generations/tasks":
 		return "video"
 	case strings.HasPrefix(path, "/api/assets"), strings.HasPrefix(path, "/api/asset-library"), strings.HasPrefix(path, "/v1/assets"):

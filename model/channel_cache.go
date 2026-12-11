@@ -228,6 +228,9 @@ func filterChannelsByRequestPathAndModel(channels []int, requestPath string, mod
 		if !constant.VolcNativeChannelMatchesPath(channel.Type, requestPath) {
 			continue
 		}
+		if !constant.KlingChannelMatchesPath(channel.Type, requestPath) {
+			continue
+		}
 		if channel.Type != constant.ChannelTypeAdvancedCustom {
 			filtered = append(filtered, channelId)
 			continue

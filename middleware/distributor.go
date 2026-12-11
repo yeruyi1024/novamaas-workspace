@@ -179,6 +179,9 @@ func channelSupportsRequestPath(channel *model.Channel, requestPath string, requ
 	if !constant.VolcNativeChannelMatchesPath(channel.Type, requestPath) {
 		return false
 	}
+	if !constant.KlingChannelMatchesPath(channel.Type, requestPath) {
+		return false
+	}
 	if channel.Type == constant.ChannelTypeBGWHCM {
 		return requestPath == "/v1/videos" || requestPath == "/v1/video/generations"
 	}
@@ -348,6 +351,13 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 		if _, ok := c.Get("relay_mode"); !ok {
 			c.Set("relay_mode", relayMode)
 		}
+	} else if _, pathModel, ok := constant.ParseKling4NativeSubmitPath(c.Request.URL.Path); ok {
+		if c.Request.Method == http.MethodPost {
+			modelRequest.Model = pathModel
+			c.Set("relay_mode", relayconstant.RelayModeVideoSubmit)
+		} else {
+			shouldSelectChannel = false
+		}
 	} else if strings.HasPrefix(c.Request.URL.Path, "/api/v3/contents/generations/tasks") {
 		if c.Request.Method == http.MethodPost {
 			req, err := getModelFromRequest(c)
@@ -484,6 +494,9 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	common.SetContextKey(c, constant.ContextKeyChannelCreateTime, channel.CreatedTime)
 	common.SetContextKey(c, constant.ContextKeyChannelSetting, channel.GetSetting())
 	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, channel.GetOtherSettings())
+	if channel.Type == constant.ChannelTypeBGWHCM {
+		common.SetContextKey(c, constant.ContextKeyChannelModels, channel.GetModels())
+	}
 	paramOverride := channel.GetParamOverride()
 	headerOverride := channel.GetHeaderOverride()
 	if mergedParam, applied := service.ApplyChannelAffinityOverrideTemplate(c, paramOverride); applied {

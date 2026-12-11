@@ -68,6 +68,26 @@ func SetVideoRouter(router *gin.Engine) {
 		klingV1Router.GET("/videos/image2video/:task_id", controller.RelayTaskFetch)
 	}
 
+	// Kling 4.0 native routes (both vendor root paths and /kling-prefixed paths
+	// for gateway-to-gateway relay compatibility).
+	for _, prefix := range []string{"", "/kling"} {
+		kling4WriteRouter := router.Group(prefix)
+		kling4WriteRouter.Use(middleware.RouteTag("relay"))
+		kling4WriteRouter.Use(middleware.TokenAuth(), middleware.Distribute())
+		{
+			kling4WriteRouter.POST("/text-to-video/:model", controller.RelayTask)
+			kling4WriteRouter.POST("/image-to-video/:model", controller.RelayTask)
+			kling4WriteRouter.POST("/omni-video/:model", controller.RelayTask)
+		}
+
+		kling4ReadRouter := router.Group(prefix)
+		kling4ReadRouter.Use(middleware.RouteTag("relay"))
+		kling4ReadRouter.Use(middleware.TokenOrUserAuth())
+		{
+			kling4ReadRouter.GET("/tasks", controller.RelayKlingTaskFetch)
+		}
+	}
+
 	// Jimeng official API routes - direct mapping to official API format
 	jimengOfficialGroup := router.Group("jimeng")
 	jimengOfficialGroup.Use(middleware.RouteTag("relay"))

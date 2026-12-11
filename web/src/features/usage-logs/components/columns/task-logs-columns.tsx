@@ -26,6 +26,8 @@ import { StatusBadge } from '@/components/status-badge'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import { formatTimestampToDate } from '@/lib/format'
+import { getLobeIcon } from '@/lib/lobe-icon'
+import { getModelFamilyIconKey } from '@/lib/model-family-icon'
 import { cn } from '@/lib/utils'
 
 import { TASK_STATUS } from '../../constants'
@@ -167,14 +169,19 @@ export function useTaskLogsColumns(isAdmin: boolean): ColumnDef<TaskLog>[] {
     {
       accessorKey: 'model_name',
       header: t('Model'),
-      cell: ({ row }) => (
-        <span
-          className='block max-w-[180px] truncate text-xs'
-          title={row.original.model_name || undefined}
-        >
-          {row.original.model_name || '-'}
-        </span>
-      ),
+      cell: ({ row }) => {
+        const name = row.original.model_name
+        const icon = name && getModelFamilyIconKey(name)
+        return (
+          <span
+            className='flex max-w-[180px] items-center gap-1.5 text-xs'
+            title={name || undefined}
+          >
+            {icon && <span className='shrink-0'>{getLobeIcon(icon, 14)}</span>}
+            <span className='truncate'>{name || '-'}</span>
+          </span>
+        )
+      },
       size: 180,
     },
     {

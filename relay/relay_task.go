@@ -168,6 +168,9 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	if constant.IsVolcNativeRequestPath(c.Request.URL.Path) && info.ChannelType != constant.ChannelTypeVolcNative {
 		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("this endpoint requires a Volc Native channel"), "invalid_channel_type", http.StatusBadRequest)
 	}
+	if constant.IsKling4NativeSubmitPath(c.Request.URL.Path) && info.ChannelType != constant.ChannelTypeKling {
+		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("this endpoint requires a Kling channel"), "invalid_channel_type", http.StatusBadRequest)
+	}
 	adaptor := GetTaskAdaptor(platform)
 	if adaptor == nil {
 		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("invalid api platform: %s", platform), "invalid_api_platform", http.StatusBadRequest)
@@ -917,9 +920,8 @@ func mapTaskStatusToSimple(status model.TaskStatus) string {
 	}
 }
 
-// TokenFacingTaskDto is TaskModel2Dto for API-token callers: a stored upstream
-// body whose top-level id/task_id equals the private upstream task id is
-// rewritten to the platform id so the upstream id is never exposed.
+// TokenFacingTaskDto rewrites private upstream task IDs for API-token callers
+// and keeps only the requested task in a Kling batch response.
 func TokenFacingTaskDto(task *model.Task) *dto.TaskDto {
 	result := TaskModel2Dto(task)
 	upstreamID := task.GetUpstreamTaskID()
@@ -927,7 +929,30 @@ func TokenFacingTaskDto(task *model.Task) *dto.TaskDto {
 		return result
 	}
 	data := []byte(result.Data)
-	for _, key := range []string{"id", "task_id"} {
+	keys := []string{"id", "task_id"}
+	if string(task.Platform) == strconv.Itoa(constant.ChannelTypeKling) || task.Platform == "kling" {
+		keys = append(keys, "data.id", "data.task_id")
+		if entries := gjson.GetBytes(data, "data"); entries.IsArray() {
+			publicEntries := []byte("[]")
+			for _, entry := range entries.Array() {
+				if entry.Get("id").String() != upstreamID {
+					continue
+				}
+				patched, err := sjson.Set(entry.Raw, "id", task.TaskID)
+				if err == nil {
+					publicEntries = []byte("[" + patched + "]")
+				}
+				break
+			}
+			patched, err := sjson.SetRawBytes(data, "data", publicEntries)
+			if err != nil {
+				result.Data = nil
+				return result
+			}
+			data = patched
+		}
+	}
+	for _, key := range keys {
 		value := gjson.GetBytes(data, key)
 		if value.Type != gjson.String || value.String() != upstreamID {
 			continue

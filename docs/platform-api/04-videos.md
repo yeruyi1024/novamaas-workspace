@@ -513,3 +513,55 @@ curl --fail-with-body --request GET 'https://gateway.ai.shilijia.xyz/v1/video/ge
   }
 }
 ```
+
+---
+
+## 四、可灵 Kling 4.0 原生接口与计费配置
+
+可灵 `kling-4.0` 复用已有 `Kling`（类型 `50`）渠道，同时支持官方原生接口与 `/v1/videos`（或 `/v1/video/generations`）兼容调用；旧可灵模型（`kling-v1`、`kling-v1-6`、`kling-v2-master`、`kling-v2-5-turbo`、`kling-v2-6`、`kling-v3`）继续走原有 `/kling/v1/videos/*` 与 `/v1/videos` 路径，行为不变。
+
+### 1. 渠道与计费配置
+
+- **渠道类型**：`Kling`（`50`）
+- **Base URL**：可灵官方地址（如 `https://api-beijing.klingai.com` 或 `https://api-singapore.klingai.com`，默认 `https://api.klingai.com`）或上游网关地址
+- **密钥格式**：官方直连填 `accessKey|secretKey`（多 Key 按行分隔，轮询自动复用提交时的同一凭据）；中转网关填 `sk-...`
+- **模型列表**：填入 `kling-4.0`（支持渠道模型映射，例如将公开别名映射到 `kling-4.0`）
+- **推荐计费模式**：在「系统设置 → 模型定价」为 `kling-4.0` 开启 `video_per_second`（按秒计费），按站点自身 USD/秒单价配置 `720P` 与 `1080P` 的 `output_price_per_second` / `input_video_price_per_second`：
+  - 提交时按请求清晰度（默认 `1080P`）、请求时长（`3`–`30` 秒整数；省略时长时按 `30` 秒保守预留）及参考视频输入（`feature_video`/`base_video` 探测时长，`element` 按 `30` 秒保守预留）预扣；
+  - 任务成功后按可灵返回的实际成片时长（`outputs[].duration`）与输入视频时长（`usage.input_duration`）按站点单价差额结算；任务失败自动退还预扣。
+
+- 使用普通固定价格时，按每次请求的站点价格计费。
+
+### 2. 原生接口路径与请求示例
+
+原生路径同时提供厂商根路径与 `/kling` 前缀路径：
+
+- 文生视频：`POST /text-to-video/kling-4.0`（或 `/kling/text-to-video/kling-4.0`）
+- 图生视频：`POST /image-to-video/kling-4.0`（或 `/kling/image-to-video/kling-4.0`）
+- 全能参考 / 参考视频：`POST /omni-video/kling-4.0`（或 `/kling/omni-video/kling-4.0`）
+- 任务查询：`GET /tasks?task_ids={task_id}`（或 `/kling/tasks?task_ids={task_id}`）
+
+> [!NOTE]
+> `settings.duration` 仅支持 `3`–`30` 秒整数（可省略，由上游决定时长）；`options.callback_url` 与 `options.external_task_id` 由网关拒绝（返回 400），请通过任务查询接口轮询。`/v1/videos` 传入 `size`（`WIDTHxHEIGHT`）时自动按短边映射 `720p`/`1080p`，文生/全能参考自动取最接近的官方比例（`16:9`、`9:16`、`1:1`、`21:9`、`4:3`、`3:4`），图生视频不下发 `aspect_ratio`。
+
+```bash
+# 1. 原生全能参考视频提交（omni-video）
+curl --fail-with-body --request POST 'https://gateway.ai.shilijia.xyz/omni-video/kling-4.0' \
+  --header 'Authorization: Bearer YOUR_API_KEY' \
+  --header 'Content-Type: application/json' \
+  --data-raw '{
+  "contents": [
+    { "type": "prompt", "text": "保持 <<<video_1>>> 的运镜风格，将主体放在雨夜霓虹街头" },
+    { "type": "feature_video", "url": "https://example.com/ref.mp4", "id": "video_1" }
+  ],
+  "settings": {
+    "resolution": "1080p",
+    "aspect_ratio": "4:3",
+    "duration": 10
+  }
+}'
+
+# 2. 原生任务状态查询
+curl --fail-with-body --request GET 'https://gateway.ai.shilijia.xyz/tasks?task_ids=task_xxxx' \
+  --header 'Authorization: Bearer YOUR_API_KEY'
+```

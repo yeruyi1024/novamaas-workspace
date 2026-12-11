@@ -28,6 +28,7 @@ For commercial licensing, please contact support@quantumnous.com
 import * as LobeIcons from '@lobehub/icons'
 import type React from 'react'
 
+import tencentHyLogo from '@/assets/brand-icons/tencent-hy.png'
 import { IconSub2api } from '@/assets/custom/icon-sub2api'
 
 const CUSTOM_ICONS: Record<string, React.ComponentType<{ size?: number }>> = {
@@ -109,6 +110,11 @@ export function getLobeIcon(
   // Parse component path and chained properties
   const segments = trimmedName.split('.')
   const baseKey = segments[0]
+  if (baseKey === 'TencentHy') {
+    // Official favicon from https://hunyuan.tencent.com/
+    return <img src={tencentHyLogo} alt='' width={size} height={size} />
+  }
+
   const CustomIcon = CUSTOM_ICONS[baseKey]
   if (CustomIcon) {
     return <CustomIcon size={size} />

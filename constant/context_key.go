@@ -37,6 +37,7 @@ const (
 	ContextKeyChannelOrganization      ContextKey = "channel_organization"
 	ContextKeyChannelAutoBan           ContextKey = "auto_ban"
 	ContextKeyChannelModelMapping      ContextKey = "model_mapping"
+	ContextKeyChannelModels            ContextKey = "channel_models"
 	ContextKeyChannelModelMapped       ContextKey = "channel_model_mapped"
 	ContextKeyChannelStatusCodeMapping ContextKey = "status_code_mapping"
 	ContextKeyChannelCostDiscount      ContextKey = "channel_cost_discount"

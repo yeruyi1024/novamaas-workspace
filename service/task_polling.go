@@ -40,6 +40,10 @@ type taskDataSanitizer interface {
 	SanitizeTaskData(publicTaskID string, respBody []byte) []byte
 }
 
+type taskResultWithIDParser interface {
+	ParseTaskResultForTask(upstreamTaskID string, respBody []byte) (*relaycommon.TaskInfo, error)
+}
+
 // GetTaskAdaptorFunc 由 main 包注入，用于获取指定平台的任务适配器。
 // 打破 service -> relay -> relay/channel -> service 的循环依赖。
 var GetTaskAdaptorFunc func(platform constant.TaskPlatform) TaskPollingAdaptor
@@ -478,10 +482,10 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		}
 	}()
 	key := ch.Key
-	// New Volc Native, Ali, and BGWHCM tasks retain the exact key used at
+	// New Volc Native, Ali, BGWHCM, and Kling tasks retain the exact key used at
 	// submission. The selector is a fallback for tasks created before that
 	// snapshot existed.
-	if (ch.Type == constant.ChannelTypeVolcNative || ch.Type == constant.ChannelTypeAli || ch.Type == constant.ChannelTypeBGWHCM) && task.PrivateData.Key == "" {
+	if (ch.Type == constant.ChannelTypeVolcNative || ch.Type == constant.ChannelTypeAli || ch.Type == constant.ChannelTypeBGWHCM || ch.Type == constant.ChannelTypeKling) && task.PrivateData.Key == "" {
 		selectedKey, _, keyErr := ch.GetNextEnabledKey()
 		if keyErr != nil {
 			pollError = keyErr.Error()
@@ -495,8 +499,11 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		key = privateData.Key
 	}
 	resp, err := adaptor.FetchTask(baseURL, key, map[string]any{
-		"task_id": task.GetUpstreamTaskID(),
-		"action":  task.Action,
+		"task_id":        task.GetUpstreamTaskID(),
+		"action":         task.Action,
+		"model":          task.Properties.OriginModelName,
+		"upstream_model": task.Properties.UpstreamModelName,
+		"task_data":      []byte(task.Data),
 	}, proxy)
 	if err != nil {
 		pollError = err.Error()
@@ -547,13 +554,20 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		taskResult.Progress = t.Progress
 		taskResult.Reason = t.FailReason
 		task.Data = t.Data
-	} else if taskResult, err = adaptor.ParseTaskResult(responseBody); err != nil {
-		if pollError != "" {
-			pollError += "; " + err.Error()
+	} else {
+		if parser, ok := adaptor.(taskResultWithIDParser); ok {
+			taskResult, err = parser.ParseTaskResultForTask(task.GetUpstreamTaskID(), responseBody)
 		} else {
-			pollError = err.Error()
+			taskResult, err = adaptor.ParseTaskResult(responseBody)
 		}
-		return fmt.Errorf("parseTaskResult failed for task %s: %w", taskId, err)
+		if err != nil {
+			if pollError != "" {
+				pollError += "; " + err.Error()
+			} else {
+				pollError = err.Error()
+			}
+			return fmt.Errorf("parseTaskResult failed for task %s: %w", taskId, err)
+		}
 	}
 	if taskResult == nil {
 		pollError = "upstream response parser returned no task result"
