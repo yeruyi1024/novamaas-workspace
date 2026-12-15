@@ -128,7 +128,7 @@ func (client *youfangRESTClient) call(ctx context.Context, operation string, met
 	loggedResponseBody = responseBody
 	envelope := map[string]any{}
 	if len(responseBody) > 0 {
-		if err = common.Unmarshal(responseBody, &envelope); err != nil {
+		if err = common.Unmarshal(responseBody, &envelope); err != nil && status >= 200 && status < 300 {
 			errorKind = "response_decode"
 			return providerResult{}, fmt.Errorf("decode YooFang REST response: %w", err)
 		}

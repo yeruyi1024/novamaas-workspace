@@ -123,11 +123,12 @@ export const getPriceSummary = (
   t: (key: string) => string
 ) => {
   if (row.billingMode === 'video_per_second') {
+    const symbol = row.videoPricing?.currency === 'CNY' ? '¥' : '$'
     const primary = getPrimaryVideoPricingRow(row.videoPricing, row.name)
     if (!primary) return t('Unset price')
     const outPrice = formatPricingNumber(primary.outputPricePerSecond)
     const inPrice = formatPricingNumber(primary.inputVideoPricePerSecond)
-    return `${primary.isDefault ? t('Default') : primary.resolution}: $${outPrice}/s · ${t('Input video')} $${inPrice}/s`
+    return `${primary.isDefault ? t('Default') : primary.resolution}: ${symbol}${outPrice}/s · ${t('Input video')} ${symbol}${inPrice}/s`
   }
   if (row.billingMode === 'tiered_expr') {
     return getExpressionSummary(row, t)
@@ -158,12 +159,15 @@ export const getPriceDetail = (
   t: (key: string) => string
 ) => {
   if (row.billingMode === 'video_per_second') {
+    const symbol = row.videoPricing?.currency === 'CNY' ? '¥' : '$'
     const videoRows = getVideoPricingRows(row.videoPricing, row.name)
-    if (videoRows.length === 0) return t('No video per-second rates configured')
+    if (videoRows.length === 0) {
+      return t('No video per-second rates configured')
+    }
     return videoRows
       .map(
         (item) =>
-          `${item.isDefault ? t('Default') : item.resolution} $${formatPricingNumber(item.outputPricePerSecond)}/$${formatPricingNumber(item.inputVideoPricePerSecond)}`
+          `${item.isDefault ? t('Default') : item.resolution} ${symbol}${formatPricingNumber(item.outputPricePerSecond)}/${symbol}${formatPricingNumber(item.inputVideoPricePerSecond)}`
       )
       .join(' · ')
   }

@@ -138,21 +138,29 @@ func deleteLockedAsset(tx *gorm.DB, asset *MediaAsset) error {
 		return err
 	}
 	for index := range replicas {
-		replica := &replicas[index]
-		updates := assetReplicaDeletionUpdates(now)
-		if replica.LockedBy != "" && replica.LeaseUntil > now && ownsAssetReplica(replica, replica.LockedBy) {
-			delete(updates, "status")
-			delete(updates, "locked_by")
-			delete(updates, "lease_until")
-		} else if replica.Status == AssetReplicaStatusDeleted || replica.UpstreamAssetID == "" {
-			updates["status"], updates["next_sync_at"], updates["progress"] = AssetReplicaStatusDeleted, 0, 100
-		}
-		updates["last_error"] = ""
-		if err := tx.Model(replica).Updates(updates).Error; err != nil {
+		if err := requestReplicaDeletion(tx, &replicas[index], now); err != nil {
 			return err
 		}
 	}
 	return queueDeletedAssetStorage(tx, asset, now)
+}
+
+// The same copy can be cleared individually, with its asset, and with its
+// account. Only the first request gets a new retry budget and schedule.
+func requestReplicaDeletion(tx *gorm.DB, replica *AssetReplica, now int64) error {
+	if replica.Operation == AssetReplicaOperationDelete || replica.Status == AssetReplicaStatusDeleted {
+		return nil
+	}
+	updates := assetReplicaDeletionUpdates(now)
+	if replica.LeaseUntil > now && ownsAssetReplica(replica, replica.LockedBy) {
+		delete(updates, "status")
+		delete(updates, "locked_by")
+		delete(updates, "lease_until")
+	} else if replica.UpstreamAssetID == "" {
+		updates["status"], updates["next_sync_at"], updates["progress"] = AssetReplicaStatusDeleted, 0, 100
+	}
+	updates["last_error"] = ""
+	return tx.Model(replica).Updates(updates).Error
 }
 
 type UserAssetPurgeResult struct {
@@ -401,8 +409,52 @@ func FinishAssetReplicaSubmission(id int64, owner string, upstreamID string, nex
 	})
 }
 
+// DetachSharedAssetReplica drops one local reference if the other copy still
+// holds the same ID in the provider namespace checked by the caller. Lock both
+// in ID order so concurrent deletions leave exactly one last remote owner.
+// No database lock is held during the subsequent provider request.
+func DetachSharedAssetReplica(replica *AssetReplica, otherID int64) (bool, error) {
+	detached := false
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var pair []AssetReplica
+		if err := lockForUpdate(tx).Where("id IN ?", []int64{replica.ID, otherID}).Order("id asc").Find(&pair).Error; err != nil {
+			return err
+		}
+		var current, other *AssetReplica
+		for i := range pair {
+			if pair[i].ID == replica.ID {
+				current = &pair[i]
+			} else {
+				other = &pair[i]
+			}
+		}
+		if current == nil || !ownsAssetReplica(current, replica.LockedBy) || current.Operation != AssetReplicaOperationDelete || current.UpstreamAssetID != replica.UpstreamAssetID {
+			return errors.New("asset replica changed before detaching shared ID")
+		}
+		if other == nil || other.Status == AssetReplicaStatusDeleted || other.UpstreamAssetID != current.UpstreamAssetID {
+			return nil
+		}
+		detached = true
+		return tx.Model(current).UpdateColumn("upstream_asset_id", "").Error
+	})
+	return detached, err
+}
+
 // AcknowledgeAssetReplicaDeletion checks the current ID before final cleanup.
 func AcknowledgeAssetReplicaDeletion(id int64, owner, upstreamID string) error {
+	return finishReplicaDeletion(id, owner, upstreamID, "")
+}
+
+// AbandonAssetReplicaDeletion releases local storage without claiming that the
+// upstream deletion succeeded. Retain the remote ID and the reason for audit.
+func AbandonAssetReplicaDeletion(id int64, owner, upstreamID, reason string) error {
+	if reason == "" {
+		return errors.New("missing reason for unconfirmed asset deletion")
+	}
+	return finishReplicaDeletion(id, owner, upstreamID, reason)
+}
+
+func finishReplicaDeletion(id int64, owner, upstreamID, reason string) error {
 	return DB.Transaction(func(tx *gorm.DB) error {
 		asset, replica, err := lockAssetReplica(tx, id)
 		if err != nil {
@@ -411,21 +463,61 @@ func AcknowledgeAssetReplicaDeletion(id int64, owner, upstreamID string) error {
 		if !ownsAssetReplica(replica, owner) || !assetDeletionRequested(asset, replica) {
 			return errors.New("asset replica deletion lease was lost")
 		}
-		now := common.GetTimestamp()
-		updates := assetReplicaDeletionUpdates(now)
-		updates["last_error"] = ""
-		if upstreamID != "" {
-			updates["last_synced_at"] = now
+		return finishLockedReplicaDeletion(tx, asset, replica, upstreamID, reason)
+	}, AssetDeletionTxOptions())
+}
+
+func finishLockedReplicaDeletion(tx *gorm.DB, asset *MediaAsset, replica *AssetReplica, upstreamID, reason string) error {
+	now := common.GetTimestamp()
+	updates := assetReplicaDeletionUpdates(now)
+	// A late submission replaced the ID while we waited. Queue the new ID.
+	if replica.UpstreamAssetID == "" || replica.UpstreamAssetID == upstreamID {
+		updates["status"], updates["next_sync_at"], updates["progress"] = AssetReplicaStatusDeleted, 0, 100
+		updates["last_error"] = reason
+		if reason == "" {
+			updates["upstream_asset_id"] = ""
+			if upstreamID != "" {
+				updates["last_synced_at"] = now
+			}
+		} else {
+			delete(updates, "attempts")
 		}
-		// If a late ID replaced the one just deleted, release the lease and
-		// delete that ID next. Never clear it with the older HTTP response.
-		if replica.UpstreamAssetID == "" || replica.UpstreamAssetID == upstreamID {
-			updates["status"], updates["next_sync_at"], updates["progress"] = AssetReplicaStatusDeleted, 0, 100
-		}
-		if err := tx.Model(replica).Updates(updates).Error; err != nil {
+	}
+	if err := tx.Model(replica).Updates(updates).Error; err != nil {
+		return err
+	}
+	if err := failAssetIfNoCopyCanFinish(tx, asset, now, false); err != nil {
+		return err
+	}
+	return queueDeletedAssetStorage(tx, asset, now)
+}
+
+// FinishMissingAssetReplica retires exactly the ID that GetAsset could not find.
+// A concurrent removal needs no additional DeleteAsset for that same ID.
+func FinishMissingAssetReplica(id int64, owner, upstreamID, message string) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		asset, replica, err := lockAssetReplica(tx, id)
+		if err != nil {
 			return err
 		}
-		return queueDeletedAssetStorage(tx, asset, now)
+		if !ownsAssetReplica(replica, owner) {
+			return errors.New("asset replica synchronization lease was lost")
+		}
+		if assetDeletionRequested(asset, replica) {
+			return finishLockedReplicaDeletion(tx, asset, replica, upstreamID, "")
+		}
+		if upstreamID == "" || replica.UpstreamAssetID != upstreamID {
+			return errors.New("upstream asset ID changed during review")
+		}
+		now := common.GetTimestamp()
+		if err := tx.Model(replica).Updates(map[string]any{
+			"status": AssetReplicaStatusFailed, "upstream_asset_id": "", "next_sync_at": 0,
+			"locked_by": "", "lease_until": 0, "last_error": message, "attempts": gorm.Expr("attempts + ?", 1),
+			"last_synced_at": now, "updated_at": now,
+		}).Error; err != nil {
+			return err
+		}
+		return failAssetIfNoCopyCanFinish(tx, asset, now, true)
 	}, AssetDeletionTxOptions())
 }
 
@@ -461,7 +553,7 @@ func (replica *AssetReplica) failedFinally() bool {
 // lock; uploading is UploadingAssetLibraries' result. On an account that cannot
 // upload, a paused, unfinished copy counts as failed too. The asset is deleted
 // when no other copy may still succeed; otherwise only this copy is dropped,
-// and filling the account again uploads it anew. Copies paused elsewhere count
+// and only an explicit sync uploads it anew. Copies paused elsewhere count
 // as able to succeed unless this account cannot upload either, so clearing a
 // working account keeps the uploads other accounts hold paused (#89).
 func ClearAssetReplicaFailure(replicaID int64, operatorID int, uploading map[int]bool) (dropped bool, deleted bool, err error) {
@@ -497,13 +589,8 @@ func ClearAssetReplicaFailure(replicaID int64, operatorID int, uploading map[int
 		unusable := asset.Status == AssetStatusUnavailable ||
 			((asset.Status == AssetStatusSyncFailed || asset.Status == AssetStatusProcessing) && !mayStillSucceed)
 		if asset.Status == AssetStatusReady || (!unusable && paused) {
-			updates := assetReplicaDeletionUpdates(now)
-			if target.UpstreamAssetID == "" {
-				updates["status"], updates["next_sync_at"], updates["progress"] = AssetReplicaStatusDeleted, 0, 100
-			}
-			updates["last_error"] = ""
 			dropped = true
-			return tx.Model(target).Updates(updates).Error
+			return requestReplicaDeletion(tx, target, now)
 		}
 		if !unusable {
 			return nil

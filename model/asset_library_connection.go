@@ -32,6 +32,7 @@ type AssetLibraryConnection struct {
 	ResourceKey          *string `json:"-" gorm:"type:char(64);uniqueIndex"`
 	RateLimitLibraryID   int     `json:"-"`
 	DeleteRequestedAt    int64   `json:"delete_requested_at,omitempty" gorm:"bigint"`
+	AuthRejectedAt       int64   `json:"-" gorm:"bigint;default:0"`
 	CreatedAt            int64   `json:"created_at" gorm:"bigint;index"`
 	UpdatedAt            int64   `json:"updated_at" gorm:"bigint;index"`
 }
@@ -64,8 +65,8 @@ func (value AssetLibraryConnection) ProviderConfig(channelID int) AssetChannelCo
 		Region: value.Region, Service: value.Service, APIVersion: value.APIVersion,
 		ProjectName: value.ProjectName, QPM: value.QPM, AccessKeyID: value.AccessKeyID,
 		AccessKeyHint: value.AccessKeyHint, EncryptedCredential: value.EncryptedCredential,
-		CredentialKeyVersion: value.CredentialKeyVersion,
-		CreatedAt:            value.CreatedAt, UpdatedAt: value.UpdatedAt,
+		CredentialKeyVersion: value.CredentialKeyVersion, AuthRejectedAt: value.AuthRejectedAt,
+		CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt,
 	}
 }
 
@@ -75,7 +76,7 @@ func AssetLibraryFromConfig(name string, config AssetChannelConfig) AssetLibrary
 		BaseURL: config.BaseURL, Region: config.Region, Service: config.Service,
 		APIVersion: config.APIVersion, ProjectName: config.ProjectName, QPM: config.QPM,
 		AccessKeyID: config.AccessKeyID, AccessKeyHint: config.AccessKeyHint,
-		EncryptedCredential: config.EncryptedCredential, CredentialKeyVersion: config.CredentialKeyVersion,
+		EncryptedCredential: config.EncryptedCredential, CredentialKeyVersion: config.CredentialKeyVersion, AuthRejectedAt: config.AuthRejectedAt,
 		CreatedAt: config.CreatedAt, UpdatedAt: config.UpdatedAt,
 	}
 }
@@ -325,12 +326,11 @@ func RequestAssetLibraryDeletion(libraryID int) error {
 		if count > 0 {
 			return ErrAssetLibraryBudgetInUse
 		}
-		now := common.GetTimestamp()
-		requestedAt := library.DeleteRequestedAt
-		if requestedAt == 0 {
-			requestedAt = now
+		if library.DeleteRequestedAt > 0 {
+			return nil // Repeating the request must not restart pending deletions.
 		}
-		if err := tx.Model(library).Updates(map[string]any{"enabled": false, "delete_requested_at": requestedAt, "updated_at": now}).Error; err != nil {
+		now := common.GetTimestamp()
+		if err := tx.Model(library).Updates(map[string]any{"enabled": false, "delete_requested_at": now, "updated_at": now}).Error; err != nil {
 			return err
 		}
 		var ids []int64
@@ -338,20 +338,14 @@ func RequestAssetLibraryDeletion(libraryID int) error {
 			return err
 		}
 		for _, id := range ids {
-			_, replica, err := lockAssetReplica(tx, id)
+			asset, replica, err := lockAssetReplica(tx, id)
 			if err != nil {
 				return err
 			}
-			updates := assetReplicaDeletionUpdates(now)
-			if replica.LockedBy != "" && replica.LeaseUntil > now && ownsAssetReplica(replica, replica.LockedBy) {
-				delete(updates, "status")
-				delete(updates, "locked_by")
-				delete(updates, "lease_until")
-			} else if replica.Status == AssetReplicaStatusDeleted || replica.UpstreamAssetID == "" {
-				updates["status"], updates["next_sync_at"], updates["progress"] = AssetReplicaStatusDeleted, 0, 100
+			if err := requestReplicaDeletion(tx, replica, now); err != nil {
+				return err
 			}
-			updates["last_error"] = ""
-			if err := tx.Model(replica).Updates(updates).Error; err != nil {
+			if err := failAssetIfNoCopyCanFinish(tx, asset, now, false); err != nil {
 				return err
 			}
 		}

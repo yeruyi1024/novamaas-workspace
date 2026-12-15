@@ -23,6 +23,7 @@ import (
 	storageService "github.com/QuantumNous/new-api/service/storage"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -262,13 +263,21 @@ func TestAliBase64StagingFailureRefundsAndSkipsRetry(t *testing.T) {
 }
 
 func TestBGWHCMHappyWanMappingOverrideAndSettlement(t *testing.T) {
+	t.Run("legacy USD", func(t *testing.T) { checkHappyWanSettlement(t, "", 0.10, 0.04) })
+	t.Run("CNY with exchange rate change", func(t *testing.T) { checkHappyWanSettlement(t, "CNY", 0.70, 0.28) })
+}
+
+func checkHappyWanSettlement(t *testing.T, currency string, output, input float64) {
+	prev := operation_setting.USDExchangeRate
+	t.Cleanup(func() { operation_setting.USDExchangeRate = prev })
+	operation_setting.USDExchangeRate = 7
 	const alias = "bgwhcm-happywan-prime-480p"
 	db := setupBGWHCMIntegrationTest(t)
 	bs := setupVideoBillingConfig(t)
 	bs.BillingMode = map[string]string{alias: billing_setting.BillingModeVideoPerSecond}
 	bs.VideoPricing = map[string]billing_setting.VideoPricingConfig{
-		alias: {Resolutions: map[string]billing_setting.VideoPerSecondRate{
-			"480P": {OutputPricePerSecond: 0.10, InputVideoPricePerSecond: 0.04},
+		alias: {Currency: currency, Resolutions: map[string]billing_setting.VideoPerSecondRate{
+			"480P": {OutputPricePerSecond: output, InputVideoPricePerSecond: input},
 		}},
 	}
 	ref := testmedia.MP4(1000, 3200, 0, 832, 480, false, 0)
@@ -313,12 +322,26 @@ func TestBGWHCMHappyWanMappingOverrideAndSettlement(t *testing.T) {
 	var saved model.Task
 	require.NoError(t, db.Where("task_id = ?", jobID).First(&saved).Error)
 	assert.Equal(t, 2_314_000, saved.Quota) // 45s output and 3.2s input.
+	require.NotNil(t, saved.PrivateData.BillingContext.VideoBilling)
+	rate := saved.PrivateData.BillingContext.VideoBilling.Rates["480P"]
+	assert.Equal(t, currency, rate.Currency)
+	assert.InDelta(t, 0.10, saved.PrivateData.BillingContext.ModelPrice, 1e-12)
+	if currency == "CNY" {
+		assert.Equal(t, 7.0, rate.CNYPerUSD)
+	}
+	operation_setting.USDExchangeRate = 8
 	service.RunTaskPollingOnce(context.Background(), nil)
 	require.NoError(t, db.First(&saved, saved.ID).Error)
 	assert.Equal(t, model.TaskStatus(model.TaskStatusSuccess), saved.Status)
 	require.NotNil(t, saved.PrivateData.BillingContext.VideoBilling)
 	assert.Equal(t, "settled", saved.PrivateData.BillingContext.VideoBilling.SettlementStatus)
 	assert.Equal(t, 376_500, saved.Quota) // 6.25s output and 3.2s input.
+	var balance model.User
+	var remaining model.Token
+	require.NoError(t, db.First(&balance, user.Id).Error)
+	require.NoError(t, db.First(&remaining, token.Id).Error)
+	assert.Equal(t, 5_000_000-376_500, balance.Quota)
+	assert.Equal(t, balance.Quota, remaining.RemainQuota)
 	var costQuota int64
 	require.NoError(t, db.Model(&model.CostAccountingSnapshot{}).
 		Where("channel_id = ?", ch.Id).Select("SUM(cost_quota)").Scan(&costQuota).Error)

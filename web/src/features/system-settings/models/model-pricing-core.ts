@@ -61,6 +61,7 @@ export type VideoResolutionDraftItem = {
 }
 
 export type VideoPricingDraft = {
+  currency?: 'USD' | 'CNY'
   useDefaultRate: boolean
   defaultOutputPrice: string
   defaultInputVideoPrice: string
@@ -277,6 +278,7 @@ export function createInitialVideoPricingDraft(
       }
     }
     return {
+      currency: config?.currency ?? 'USD',
       useDefaultRate: false,
       defaultOutputPrice: '',
       defaultInputVideoPrice: '',
@@ -285,6 +287,7 @@ export function createInitialVideoPricingDraft(
   }
 
   return {
+    currency: config?.currency ?? 'USD',
     useDefaultRate: hasDefault,
     defaultOutputPrice: hasDefault ? formatPricingNumber(defaultOut) : '',
     defaultInputVideoPrice: hasDefaultInput
@@ -295,6 +298,7 @@ export function createInitialVideoPricingDraft(
 }
 
 function parseVideoRateStrings(
+  currency: VideoPricingDraft['currency'],
   outputRaw: string,
   inputRaw: string,
   outputErrorKey: string,
@@ -305,7 +309,7 @@ function parseVideoRateStrings(
     return { errorKey: outputErrorKey }
   }
   const inputVideoPrice =
-    inputRaw.trim() === '' ? 0 : toNumberOrNull(inputRaw)
+    inputRaw.trim() === '' && currency !== 'CNY' ? 0 : toNumberOrNull(inputRaw)
   if (inputVideoPrice === null || inputVideoPrice < 0) {
     return { errorKey: inputErrorKey }
   }
@@ -348,12 +352,14 @@ export function videoPricingDraftToConfig(
   config?: VideoPricingConfig
   errorKey?: string
 } {
+  const currency = draft.currency === 'CNY' ? { currency: 'CNY' as const } : {}
   const resolutions: Record<string, VideoPerSecondRate> = {}
   const aliasTier = inferVideoResolutionTierFromModelName(modelName)
 
   if (aliasTier) {
     const active = getEffectiveAliasVideoRateDraft(draft, aliasTier)
     const parsedActive = parseVideoRateStrings(
+      draft.currency,
       active.outputPrice,
       active.inputVideoPrice,
       'Enter a valid non-negative output video price for each enabled resolution.',
@@ -370,6 +376,7 @@ export function videoPricingDraftToConfig(
       const item = draft.resolutions[tier]
       if (!item.enabled) continue
       const parsedHidden = parseVideoRateStrings(
+        draft.currency,
         item.outputPrice,
         item.inputVideoPrice,
         'Enter a valid non-negative output video price for each enabled resolution.',
@@ -381,13 +388,14 @@ export function videoPricingDraftToConfig(
       resolutions[tier] = parsedHidden.rate
     }
 
-    return { config: { resolutions } }
+    return { config: { ...currency, resolutions } }
   }
 
   for (const tier of VIDEO_RESOLUTION_TIERS) {
     const item = draft.resolutions[tier]
     if (!item.enabled) continue
     const parsed = parseVideoRateStrings(
+      draft.currency,
       item.outputPrice,
       item.inputVideoPrice,
       'Enter a valid non-negative output video price for each enabled resolution.',
@@ -399,13 +407,14 @@ export function videoPricingDraftToConfig(
     resolutions[tier] = parsed.rate
   }
 
-  const config: VideoPricingConfig = {}
+  const config: VideoPricingConfig = { ...currency }
   if (Object.keys(resolutions).length > 0) {
     config.resolutions = resolutions
   }
 
   if (draft.useDefaultRate) {
     const parsedDefault = parseVideoRateStrings(
+      draft.currency,
       draft.defaultOutputPrice,
       draft.defaultInputVideoPrice,
       'Enter a valid non-negative default output video price.',
@@ -452,8 +461,12 @@ export function buildPreviewRows(
       outputPrice: string,
       inputVideoPrice: string
     ) => {
-      const outStr = outputPrice ? `$${outputPrice}/s` : t('Empty')
-      const inStr = inputVideoPrice !== '' ? `$${inputVideoPrice}/s` : '$0/s'
+      const symbol = videoPricingDraft?.currency === 'CNY' ? '¥' : '$'
+      const outStr = outputPrice ? `${symbol}${outputPrice}/s` : t('Empty')
+      const inStr =
+        inputVideoPrice !== ''
+          ? `${symbol}${inputVideoPrice}/s`
+          : `${symbol}0/s`
       rows.push({
         key,
         label,

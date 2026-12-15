@@ -75,6 +75,7 @@ import {
   getFirstResponseTimeColor,
   getResponseTimeColor,
   getReasoningEffortVariant,
+  formatVideoLogRate,
   getVideoPricingMultiplier,
   renderAuditContent,
 } from '../../lib/format'
@@ -261,6 +262,12 @@ function BillingBreakdown(props: {
         value: t('No matching results'),
       })
     }
+  } else if (other.billing_mode === 'video_per_second') {
+    rows.push({ label: t('Billing Mode'), value: t('Video per-second') })
+    rows.push({
+      label: t('Output video price'),
+      value: `${formatVideoLogRate(other, fmtPrice)}/${t('sec')}`,
+    })
   } else if (isPerCall) {
     rows.push({ label: t('Billing Mode'), value: t('Per-call') })
     if (other.model_price != null) {

@@ -95,10 +95,14 @@ func TestDeletingLibraryRetriesUpstreamFailuresAndPreservesSharedCopies(t *testi
 	finished, err := model.FinalizeAssetLibraryDeletion(library.ID)
 	require.NoError(t, err)
 	assert.False(t, finished, "failed upstream deletion retains the account for retry")
-	require.NoError(t, DeleteLibraryConnection(library.ID))
 	replica := &replicas[0]
 	require.NoError(t, db.First(replica, replica.ID).Error)
-	now := common.GetTimestamp()
+	require.Equal(t, 1, replica.Attempts)
+	now := replica.NextSyncAt
+	require.NoError(t, DeleteLibraryConnection(library.ID))
+	require.NoError(t, db.First(replica, replica.ID).Error)
+	assert.Equal(t, 1, replica.Attempts, "repeated account deletion must not replenish the retry budget")
+	assert.Equal(t, now, replica.NextSyncAt, "a second request must not bypass backoff")
 	claimed, err := model.ClaimAssetReplica(replica, now, now+120, "retry-copy")
 	require.NoError(t, err)
 	require.True(t, claimed)

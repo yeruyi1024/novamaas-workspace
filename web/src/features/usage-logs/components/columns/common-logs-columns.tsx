@@ -49,6 +49,7 @@ import {
   parseLogOther,
   isViolationFeeLog,
   renderAuditContent,
+  formatVideoLogRate,
   getVideoPricingMultiplier,
 } from '../../lib/format'
 import {
@@ -222,7 +223,11 @@ function buildTypeDetailSegments(
     const modelPrice = other.model_price
     const isPerCall = isPerCallBilling(modelPrice)
     const videoPricingMultiplier = getVideoPricingMultiplier(other)
-    if (isPerCall && modelPrice != null) {
+    if (other.billing_mode === 'video_per_second') {
+      segments.push({
+        text: `${t('Video per-second')} · ${formatVideoLogRate(other, formatPriceCompact)}/${t('sec')}`,
+      })
+    } else if (isPerCall && modelPrice != null) {
       segments.push({
         text: `${t('Per-call')} · ${formatBillingCurrencyFromUSD(modelPrice * videoPricingMultiplier, priceOpts)}`,
       })

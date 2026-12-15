@@ -24,20 +24,20 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 	// 支持任务仅按次计费
 	if vb := info.VideoPerSecondBilling; vb != nil && vb.Estimate != nil {
 		if vb.Estimate.HasInputVideo {
-			logContent = fmt.Sprintf("%s，按秒预扣（分辨率 %s，输出 %.3fs×$%g/s，输入视频 %.3fs×$%g/s）",
+			logContent = fmt.Sprintf("%s，按秒预扣（分辨率 %s，输出 %.3fs×%s%g/s，输入视频 %.3fs×%s%g/s）",
 				logContent,
 				vb.Estimate.SentResolution,
 				vb.Estimate.PreConsumeOutputSeconds,
-				vb.PreConsumeRate.OutputPricePerSecond,
+				vb.PreConsumeRate.Symbol(), vb.PreConsumeRate.OutputPricePerSecond,
 				vb.Estimate.PreConsumeInputSeconds,
-				vb.PreConsumeRate.InputVideoPricePerSecond,
+				vb.PreConsumeRate.Symbol(), vb.PreConsumeRate.InputVideoPricePerSecond,
 			)
 		} else {
-			logContent = fmt.Sprintf("%s，按秒预扣（分辨率 %s，输出 %.3fs×$%g/s）",
+			logContent = fmt.Sprintf("%s，按秒预扣（分辨率 %s，输出 %.3fs×%s%g/s）",
 				logContent,
 				vb.Estimate.SentResolution,
 				vb.Estimate.PreConsumeOutputSeconds,
-				vb.PreConsumeRate.OutputPricePerSecond,
+				vb.PreConsumeRate.Symbol(), vb.PreConsumeRate.OutputPricePerSecond,
 			)
 		}
 	} else if common.StringsContains(constant.TaskPricePatches, info.OriginModelName) {
@@ -60,6 +60,8 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 	if vb := info.VideoPerSecondBilling; vb != nil && vb.Estimate != nil {
 		other["billing_mode"] = billing_setting.BillingModeVideoPerSecond
 		other["video_billing"] = map[string]interface{}{
+			"currency":                     vb.PreConsumeRate.Currency,
+			"cny_per_usd":                  vb.PreConsumeRate.CNYPerUSD,
 			"sent_resolution":              vb.Estimate.SentResolution,
 			"requested_output_seconds":     vb.Estimate.RequestedOutputSeconds,
 			"output_auto_duration":         vb.Estimate.OutputAutoDuration,

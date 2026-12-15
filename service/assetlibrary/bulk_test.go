@@ -247,3 +247,28 @@ func TestInlineThumbnailsAndBatchPreviewFallback(t *testing.T) {
 	require.Len(t, previews, 1)
 	assert.Contains(t, previews, AssetRefKey(42, "asset-photo"))
 }
+
+func TestAdminClearsDisabledCustomersFailedAssetsOnly(t *testing.T) {
+	db, _, _, foreign := setupBulkAssetLibrary(t)
+	admin := model.User{Id: 60, Username: "cleanup-admin", AffCode: "cleanup-admin", Status: common.UserStatusEnabled, Role: common.RoleAdminUser}
+	require.NoError(t, db.Create(&admin).Error)
+	require.NoError(t, db.Model(&model.User{}).Where("id = ?", 42).Update("status", common.UserStatusDisabled).Error)
+	seedBulkAssets(t, db, []bulkAssetSeed{{"other-failed", 43, foreign.ID, model.AssetTypeImage, model.AssetStatusSyncFailed}})
+	scope := AssetListInput{IncludeAllOwners: true, TargetOwnerUserID: 42, Statuses: []string{model.AssetStatusUnavailable, model.AssetStatusSyncFailed}}
+	before, err := SummarizeAssets(scope)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, before.ByStatus[model.AssetStatusUnavailable])
+	result, err := DeleteAssetsByFilter(scope, nil, admin.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, 2, result.DeletedCount)
+	assert.Equal(t, []int{42}, result.OwnerUserIDs)
+	after, err := SummarizeAssets(scope)
+	require.NoError(t, err)
+	assert.Zero(t, after.ByStatus[model.AssetStatusUnavailable])
+	assert.EqualValues(t, 3, after.ByStatus[model.AssetStatusReady])
+	assert.EqualValues(t, 1, after.ByStatus[model.AssetStatusProcessing])
+	assert.Equal(t, model.AssetStatusSyncFailed, assetStatus(t, db, 43, "other-failed"))
+	var owner model.User
+	require.NoError(t, db.First(&owner, 42).Error)
+	assert.Equal(t, common.UserStatusDisabled, owner.Status)
+}

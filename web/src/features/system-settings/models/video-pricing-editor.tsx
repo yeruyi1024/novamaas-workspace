@@ -50,6 +50,7 @@ type VideoPricingEditorProps = {
 }
 
 function VideoRateRow(props: {
+  symbol: string
   title: string
   description: string
   enabled: boolean
@@ -86,7 +87,7 @@ function VideoRateRow(props: {
           <Field>
             <FieldLabel>{t('Output video price')}</FieldLabel>
             <InputGroup>
-              <InputGroupAddon>$</InputGroupAddon>
+              <InputGroupAddon>{props.symbol}</InputGroupAddon>
               <InputGroupInput
                 inputMode='decimal'
                 placeholder='0.10'
@@ -107,7 +108,7 @@ function VideoRateRow(props: {
           <Field>
             <FieldLabel>{t('Input reference video price')}</FieldLabel>
             <InputGroup>
-              <InputGroupAddon>$</InputGroupAddon>
+              <InputGroupAddon>{props.symbol}</InputGroupAddon>
               <InputGroupInput
                 inputMode='decimal'
                 placeholder='0.04'
@@ -217,9 +218,39 @@ export function VideoPricingEditor(props: VideoPricingEditorProps) {
         <div className='text-sm font-medium'>
           {t('Per-second video pricing (output + input reference video)')}
         </div>
+        <label className='mt-2 flex items-center gap-2 text-sm'>
+          {t('Currency')}
+          <select
+            aria-label={t('Currency')}
+            className='bg-background rounded-md border px-2 py-1'
+            value={props.draft.currency ?? 'USD'}
+            disabled={hiddenLegacyTiers.length > 0}
+            onChange={(event) => {
+              const currency = event.target.value === 'CNY' ? 'CNY' : 'USD'
+              const resolutions = { ...props.draft.resolutions }
+              for (const tier of VIDEO_RESOLUTION_TIERS) {
+                resolutions[tier] = {
+                  ...resolutions[tier],
+                  outputPrice: '',
+                  inputVideoPrice: '',
+                }
+              }
+              props.onChange({
+                ...props.draft,
+                currency,
+                resolutions,
+                defaultOutputPrice: '',
+                defaultInputVideoPrice: '',
+              })
+            }}
+          >
+            <option value='USD'>USD ($)</option>
+            <option value='CNY'>CNY (¥)</option>
+          </select>
+        </label>
         <FieldDescription className='mt-1 text-xs leading-5'>
           {t(
-            'Configure customer-facing USD per-second rates for generated output video and input reference video independently from upstream channel costs. Requests without input video only bill output seconds; requests with input reference video include both in pre-consume and final settlement.'
+            'Changing currency clears the draft rates. Enter the output and reference video prices per second in the selected currency.'
           )}
         </FieldDescription>
       </div>
@@ -233,6 +264,7 @@ export function VideoPricingEditor(props: VideoPricingEditorProps) {
       {aliasTier && activeAliasRate ? (
         <div className='flex flex-col gap-3'>
           <VideoRateRow
+            symbol={props.draft.currency === 'CNY' ? '¥' : '$'}
             title={aliasTier}
             description={t(
               'Applies when actual sent or delivered video resolution is {{resolution}}.',
@@ -265,6 +297,7 @@ export function VideoPricingEditor(props: VideoPricingEditorProps) {
             const item = props.draft.resolutions[tier]
             return (
               <VideoRateRow
+                symbol={props.draft.currency === 'CNY' ? '¥' : '$'}
                 key={tier}
                 title={tier}
                 description={t(
@@ -288,6 +321,7 @@ export function VideoPricingEditor(props: VideoPricingEditorProps) {
           })}
 
           <VideoRateRow
+            symbol={props.draft.currency === 'CNY' ? '¥' : '$'}
             title={t('Default rate')}
             description={t(
               'Fallback rate for resolutions without an explicit tier above. For resolution-suffixed aliases (such as -480p), this rate only applies to that alias tier and never silently undercharges higher resolutions.'

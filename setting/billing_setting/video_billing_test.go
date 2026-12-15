@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -87,6 +88,8 @@ func TestResolveVideoPricingSnapshotAliasSafety(t *testing.T) {
 }
 
 func TestValidateVideoPricingJSON(t *testing.T) {
+	require.Error(t, ValidateVideoPricingJSON(`{"x":{"currency":"CNY","resolutions":{"720P":{"output_price_per_second":0.6}}}}`))
+	require.NoError(t, ValidateVideoPricingJSON(`{"x":{"currency":"CNY","resolutions":{"720P":{"output_price_per_second":0.6,"input_video_price_per_second":0}}}}`))
 	require.NoError(t, ValidateVideoPricingJSON(`{}`))
 	require.NoError(t, ValidateVideoPricingJSON(`{"wan3.0-video":{"resolutions":{"720P":{"output_price_per_second":0.12,"input_video_price_per_second":0.06}}}}`))
 	require.NoError(t, ValidateVideoPricingJSON(`{"wan3.0-video-720p":{"output_price_per_second":0.12,"input_video_price_per_second":0}}`))
@@ -163,4 +166,51 @@ func TestCalculateVideoPerSecondQuotaFractionalSeconds(t *testing.T) {
 	*cloned.OutputPricePerSecond = 0.9
 	assert.Equal(t, 0.1, *orig.OutputPricePerSecond)
 	assert.Contains(t, cloned.Resolutions, "720P")
+}
+
+func TestVideoCNYFrozenPricing(t *testing.T) {
+	resetVideoBillingSettings(t)
+	prevFX, prevUnit := operation_setting.USDExchangeRate, common.QuotaPerUnit
+	t.Cleanup(func() { operation_setting.USDExchangeRate, common.QuotaPerUnit = prevFX, prevUnit })
+	operation_setting.USDExchangeRate, common.QuotaPerUnit = 7, 500000
+	const name = "happywan-720p"
+	billingSetting.BillingMode[name] = BillingModeVideoPerSecond
+	billingSetting.BillingMode["happywan-480p"] = BillingModeVideoPerSecond
+	billingSetting.VideoPricing[name] = VideoPricingConfig{Currency: "CNY", Resolutions: map[string]VideoPerSecondRate{"720P": {OutputPricePerSecond: .6, InputVideoPricePerSecond: .36}}}
+	billingSetting.VideoPricing["happywan-480p"] = VideoPricingConfig{OutputPricePerSecond: lo.ToPtr(.1), InputVideoPricePerSecond: lo.ToPtr(0.0)}
+	pub, ok := USDVideoPricing(name)
+	require.True(t, ok)
+	assert.InDelta(t, .6/7, pub.Resolutions["720P"].OutputPricePerSecond, 1e-14)
+	snap, ok := ResolveVideoPricingSnapshot(name)
+	require.True(t, ok)
+	operation_setting.USDExchangeRate = 8
+	data, err := common.Marshal(snap)
+	require.NoError(t, err)
+	var frozen VideoPricingSnapshot
+	require.NoError(t, common.Unmarshal(data, &frozen))
+	rate, ok := frozen.RateForResolution("720P")
+	require.True(t, ok)
+	assert.Equal(t, .6, rate.OutputPricePerSecond)
+	q, clamp, err := CalculateVideoPerSecondQuota(35, 0, false, rate, .65)
+	require.NoError(t, err)
+	assert.Nil(t, clamp)
+	assert.Equal(t, 975000, q)
+	q, _, err = CalculateVideoPerSecondQuota(5, 2.5, true, rate, .65)
+	require.NoError(t, err)
+	assert.Equal(t, 181071, q)
+	usd, ok := frozen.RateForResolution("480P")
+	require.True(t, ok)
+	q, _, err = CalculateVideoPerSecondQuota(5, 0, false, usd, 1)
+	require.NoError(t, err)
+	assert.Equal(t, 250000, q)
+	for _, fx := range []float64{0, -1, math.NaN(), math.Inf(1)} {
+		operation_setting.USDExchangeRate = fx
+		_, ok = ResolveVideoPricingSnapshot(name)
+		assert.False(t, ok)
+		rate.CNYPerUSD = fx
+		_, _, err = CalculateVideoPerSecondQuota(5, 0, false, rate, 1)
+		assert.Error(t, err)
+	}
+	assert.Error(t, ValidateVideoPricingJSON(`{"x":{"currency":"EUR","output_price_per_second":1,"input_video_price_per_second":0}}`))
+	assert.Error(t, ValidateVideoPricingJSON(`{"x":{"resolutions":{"720P":{"cny_per_usd":99,"output_price_per_second":1}}}}`))
 }

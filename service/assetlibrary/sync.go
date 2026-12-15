@@ -27,9 +27,11 @@ const (
 	assetActiveReviewInterval    = time.Hour
 	assetActiveReconcileInterval = 24 * time.Hour
 	assetActiveRetryInterval     = time.Hour
-	// Upstream deletion retries back off up to 256 minutes; 12 failed attempts
-	// span about 21 hours before the copy is given up on.
-	assetDeleteMaxAttempts = 12
+	// Retry a transient deletion failure after one minute and once the next
+	// day. Rejected credentials get the same recovery window, with no probes.
+	assetDeleteMaxAttempts    = 3
+	assetDeleteRecoveryWindow = 24 * time.Hour
+	assetReviewMaxFailures    = 3
 )
 
 // assetSyncTurns is the weighted rotation used when several kinds of work are
@@ -215,7 +217,7 @@ func (scheduler *assetSyncScheduler) dispatch(parent context.Context) time.Durat
 			continue
 		}
 		if parent.Err() != nil {
-			_ = model.FinishAssetReplica(replica.ID, replica.LockedBy, replica.ClaimedFromStatus, replica.Progress, replica.UpstreamAssetID, replica.NextSyncAt, replica.LastError, replica.Operation)
+			_ = model.ReleaseAssetReplica(replica.ID, replica.LockedBy, replica.ClaimedFromStatus)
 			break
 		}
 		allowedAt := reserveChannelRate(rateID, config.QPM)
@@ -263,12 +265,16 @@ func (scheduler *assetSyncScheduler) claimNextConfig(config model.AssetChannelCo
 		channelID = -config.LibraryID
 	}
 	now := common.GetTimestamp()
+	paused := assetAuthPaused(config)
+	if paused && now < config.AuthRejectedAt+int64(assetDeleteRecoveryWindow/time.Second) {
+		return nil, nil
+	}
 	start := scheduler.turns[channelID]
 	loaded := make(map[model.AssetReplicaWorkload]bool, len(assetSyncTurns))
 	for offset := range assetSyncTurns {
 		turn := (start + offset) % len(assetSyncTurns)
 		workload := assetSyncTurns[turn]
-		if config.LibraryID > 0 && !config.Enabled && workload != model.AssetReplicaWorkloadMaintenance {
+		if (paused || (config.LibraryID > 0 && !config.Enabled)) && workload != model.AssetReplicaWorkloadMaintenance {
 			continue
 		}
 		if loaded[workload] {
@@ -347,6 +353,33 @@ func processingPollDelay(replica *model.AssetReplica, now int64) time.Duration {
 	}
 }
 
+// A legacy channel edit replaces its configuration. Shared libraries instead
+// reset the rejection on a credential change or a successful connection test.
+// Renaming, unlinking or deleting a library must not retry revoked credentials.
+func assetAuthPaused(config model.AssetChannelConfig) bool {
+	return config.AuthRejectedAt > 0 && (config.LibraryID > 0 || config.AuthRejectedAt >= config.UpdatedAt)
+}
+
+func pauseAssetAccount(config model.AssetChannelConfig, err error) {
+	var upstream *upstreamAssetError
+	if !errors.As(err, &upstream) || (upstream.statusCode != 401 && upstream.statusCode != 403) {
+		return
+	}
+	// Persist the pause across scheduler restarts and leadership changes.
+	// An old in-flight request must not block a newly edited configuration.
+	account := model.DB.Model(&model.AssetChannelConfig{}).Where("id = ?", config.ID)
+	if config.LibraryID > 0 {
+		account = model.DB.Model(&model.AssetLibraryConnection{}).Where("id = ?", config.LibraryID)
+	}
+	result := account.Where("updated_at = ? AND auth_rejected_at = ?", config.UpdatedAt, config.AuthRejectedAt).
+		UpdateColumn("auth_rejected_at", max(common.GetTimestamp(), config.UpdatedAt))
+	if result.Error != nil {
+		logger.LogWarn(context.Background(), fmt.Sprintf("persist asset account pause failed: %v", result.Error))
+	} else if result.RowsAffected > 0 {
+		logger.LogWarn(context.Background(), fmt.Sprintf("asset sync and deletion paused: library_id=%d channel_id=%d HTTP %d", config.LibraryID, config.ChannelID, upstream.statusCode))
+	}
+}
+
 func syncReplica(parent context.Context, runnerID string, replica *model.AssetReplica) {
 	ctx, cancel := context.WithTimeout(parent, 90*time.Second)
 	defer cancel()
@@ -407,26 +440,41 @@ func syncReplica(parent context.Context, runnerID string, replica *model.AssetRe
 		failReplica(runnerID, replica, err)
 		return
 	}
+	if assetAuthPaused(config) {
+		// Check the freshly loaded row as well as the scheduler's cached one.
+		if deleting && common.GetTimestamp() >= config.AuthRejectedAt+int64(assetDeleteRecoveryWindow/time.Second) {
+			abandonAssetDeletion(runnerID, replica, "upstream deletion unconfirmed: account authentication unavailable for 24 hours")
+		} else {
+			if err := model.ReleaseAssetReplica(replica.ID, runnerID, replica.ClaimedFromStatus); err != nil {
+				logger.LogWarn(ctx, fmt.Sprintf("release paused asset replica failed: %v", err))
+			}
+		}
+		return
+	}
+	if deleting && replica.Attempts >= assetDeleteMaxAttempts {
+		abandonAssetDeletion(runnerID, replica, "upstream deletion unconfirmed: retry limit reached")
+		return
+	}
 	client, err := newProviderClient(&config)
 	if err != nil {
 		failReplica(runnerID, replica, err)
 		return
 	}
+	providerFailure := func(err error) {
+		pauseAssetAccount(config, err)
+		failReplica(runnerID, replica, err)
+	}
 	if deleting {
-		shared := false
-		if config.DeleteRequestedAt > 0 {
-			shared, err = upstreamAssetIsShared(config, deleteID)
-			if err != nil {
-				failReplica(runnerID, replica, err)
-				return
-			}
-		}
-		if !shared {
-			err = client.deleteAsset(ctx, deleteID)
-		}
-		if err != nil && !isProviderNotFound(err) {
+		detached, err := detachSharedAsset(config, replica)
+		if err != nil {
 			failReplica(runnerID, replica, err)
 			return
+		}
+		if !detached {
+			if err := client.deleteAsset(ctx, deleteID); err != nil && !isProviderNotFound(err) {
+				providerFailure(err)
+				return
+			}
 		}
 		if err := model.AcknowledgeAssetReplicaDeletion(replica.ID, runnerID, deleteID); err != nil {
 			logger.LogWarn(ctx, fmt.Sprintf("acknowledge asset deletion failed: %v", err))
@@ -447,7 +495,7 @@ func syncReplica(parent context.Context, runnerID string, replica *model.AssetRe
 			}
 			groupReplica, groupErr := ensureGroupReplica(ctx, client, &group, replica.ChannelID, config.LibraryID)
 			if groupErr != nil {
-				failReplica(runnerID, replica, groupErr)
+				providerFailure(groupErr)
 				return
 			}
 			upstreamGroupID = groupReplica.UpstreamGroupID
@@ -474,7 +522,7 @@ func syncReplica(parent context.Context, runnerID string, replica *model.AssetRe
 				rejectReplica(runnerID, replica, reason)
 				return
 			}
-			failReplica(runnerID, replica, err)
+			providerFailure(err)
 			return
 		}
 		// Upstream processing takes several seconds; an earlier check would
@@ -490,7 +538,13 @@ func syncReplica(parent context.Context, runnerID string, replica *model.AssetRe
 			rejectReplica(runnerID, replica, reason)
 			return
 		}
-		failReplica(runnerID, replica, err)
+		if isProviderNotFound(err) {
+			if finishErr := model.FinishMissingAssetReplica(replica.ID, runnerID, replica.UpstreamAssetID, truncateError(err)); finishErr != nil {
+				logger.LogWarn(ctx, fmt.Sprintf("finish missing asset replica failed: replica_id=%d error=%v", replica.ID, finishErr))
+			}
+			return
+		}
+		providerFailure(err)
 		return
 	}
 	switch strings.ToLower(result.Status) {
@@ -609,23 +663,31 @@ func ensureGroupReplica(ctx context.Context, client assetProvider, group *model.
 	return &replica, err
 }
 
-func failReplica(runnerID string, replica *model.AssetReplica, err error) {
-	if errors.Is(err, context.Canceled) {
-		_ = model.FinishAssetReplica(replica.ID, runnerID, replica.ClaimedFromStatus, replica.Progress, replica.UpstreamAssetID, common.GetTimestamp(), replica.LastError, replica.Operation)
+func abandonAssetDeletion(runnerID string, replica *model.AssetReplica, reason string) {
+	if err := model.AbandonAssetReplicaDeletion(replica.ID, runnerID, replica.UpstreamAssetID, reason); err != nil {
+		logger.LogWarn(context.Background(), fmt.Sprintf("close unconfirmed asset deletion failed: replica_id=%d error=%v", replica.ID, err))
 		return
 	}
-	// A deletion that keeps failing (for example on a provider that shut down)
-	// must not retry forever and block asset or account cleanup. The upstream
-	// copy may be left behind; the warning records which one.
+	account := replicaAccount(replica)
+	if assetCredentialWarningLimiter().Request("unconfirmed-delete:"+account, 1, int64(time.Hour/time.Second)) {
+		logger.LogWarn(context.Background(), fmt.Sprintf("%s account=%s replica_id=%d (logged at most once per hour per account)", reason, account, replica.ID))
+	}
+}
+
+func failReplica(runnerID string, replica *model.AssetReplica, err error) {
+	if errors.Is(err, context.Canceled) {
+		_ = model.ReleaseAssetReplica(replica.ID, runnerID, replica.ClaimedFromStatus)
+		return
+	}
 	if replica.Operation == model.AssetReplicaOperationDelete && replica.Attempts+1 >= assetDeleteMaxAttempts {
-		logger.LogWarn(context.Background(), fmt.Sprintf("gave up deleting upstream asset copy after %d attempts: replica_id=%d account=%s upstream_asset_id=%s error=%v",
-			replica.Attempts+1, replica.ID, replicaAccount(replica), replica.UpstreamAssetID, err))
-		if ackErr := model.AcknowledgeAssetReplicaDeletion(replica.ID, runnerID, replica.UpstreamAssetID); ackErr != nil {
-			logger.LogWarn(context.Background(), fmt.Sprintf("close abandoned asset deletion failed: replica_id=%d error=%v", replica.ID, ackErr))
-		}
+		abandonAssetDeletion(runnerID, replica, "upstream deletion unconfirmed: retry limit reached")
 		return
 	}
 	if replicaWorkload(replica) == model.AssetReplicaWorkloadReview {
+		if replica.Attempts+1 >= assetReviewMaxFailures {
+			finishReplicaLater(runnerID, replica, model.AssetReplicaStatusFailed, 100, replica.UpstreamAssetID, 0, truncateError(err))
+			return
+		}
 		status := model.AssetReplicaStatusProcessing
 		if replica.ClaimedFromStatus == model.AssetReplicaStatusActive {
 			status = model.AssetReplicaStatusActive
@@ -634,7 +696,11 @@ func failReplica(runnerID string, replica *model.AssetReplica, err error) {
 		logReplicaFailure(replica, err, fmt.Sprintf("active asset review failed and will retry: replica_id=%d channel_id=%d error=%v", replica.ID, replica.ChannelID, err))
 		return
 	}
-	next := common.GetTimestamp() + int64(model.AssetReplicaBackoff(replica.Attempts)/time.Second)
+	delay := model.AssetReplicaBackoff(replica.Attempts)
+	if replica.Operation == model.AssetReplicaOperationDelete && replica.Attempts > 0 {
+		delay = assetDeleteRecoveryWindow
+	}
+	next := common.GetTimestamp() + int64(delay/time.Second)
 	if replica.CreatedAt > 0 && replica.Progress < 100 && replica.Operation != model.AssetReplicaOperationDelete {
 		next = min(next, replica.CreatedAt+300)
 	}

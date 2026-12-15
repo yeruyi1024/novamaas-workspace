@@ -128,3 +128,37 @@ describe('VideoPricingEditor single-tier alias behavior', () => {
     })
   })
 })
+
+it('clears USD amounts when switching to CNY and saves the entered yuan rate', () => {
+  let latest: VideoPricingConfig | undefined
+  render(
+    <StatefulVideoPricingEditor
+      modelName='happywan-720p'
+      initialConfig={{
+        output_price_per_second: 0.085714,
+        input_video_price_per_second: 0.085714,
+      }}
+      onLatestConfig={(cfg) => {
+        latest = cfg
+      }}
+    />
+  )
+  fireEvent.change(screen.getByLabelText('Currency'), {
+    target: { value: 'CNY' },
+  })
+  expect(screen.queryByDisplayValue('0.085714')).not.toBeInTheDocument()
+  expect(latest).toBeUndefined()
+  const [out, input] = screen.getAllByRole('textbox')
+  fireEvent.change(out, { target: { value: '0.6' } })
+  expect(latest).toBeUndefined()
+  fireEvent.change(input, { target: { value: '0.36' } })
+  expect(latest).toEqual({
+    currency: 'CNY',
+    resolutions: {
+      '720P': {
+        output_price_per_second: 0.6,
+        input_video_price_per_second: 0.36,
+      },
+    },
+  })
+})

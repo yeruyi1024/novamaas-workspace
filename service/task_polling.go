@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"sort"
 	"strings"
@@ -865,6 +866,23 @@ func settleVideoPerSecondTask(ctx context.Context, ch *model.Channel, task *mode
 		return
 	}
 
+	// BGWHCM bills HappyWan clips at whole seconds when the container
+	// includes one trailing 24 fps frame (42 ms at millisecond precision).
+	if isBGWHCM && outputSource == "probed_output_media" {
+		name := task.Properties.UpstreamModelName
+		if name == "" {
+			name = taskModelName(task)
+		}
+		switch strings.ToLower(name) {
+		case "happywan", "happywan-prime", "happywan-480p", "happywan-720p", "happywan-1080p",
+			"happywan-prime-480p", "happywan-prime-720p", "happywan-prime-1080p":
+			whole := math.Floor(actualOutputSeconds)
+			if whole > 0 && actualOutputSeconds <= whole+0.042 {
+				actualOutputSeconds = whole
+			}
+		}
+	}
+
 	snapshot := vb.Snapshot(taskModelName(task))
 	rate, rateOK := snapshot.RateForResolution(normResolution)
 	if !rateOK {
@@ -918,11 +936,11 @@ func settleVideoPerSecondTask(ctx context.Context, ch *model.Channel, task *mode
 	vb.ActualInputSource = inputSource
 	vb.ActualQuota = actualQuota
 
-	reason := fmt.Sprintf("video_per_second结算：resolution=%s, output=%.3fs×$%g/s (%s)",
-		normResolution, actualOutputSeconds, rate.OutputPricePerSecond, outputSource)
+	reason := fmt.Sprintf("video_per_second结算：resolution=%s, output=%.3fs×%s%g/s (%s)",
+		normResolution, actualOutputSeconds, rate.Symbol(), rate.OutputPricePerSecond, outputSource)
 	if vb.HasInputVideo {
-		reason = fmt.Sprintf("%s, input=%.3fs×$%g/s (%s)",
-			reason, actualInputSeconds, rate.InputVideoPricePerSecond, inputSource)
+		reason = fmt.Sprintf("%s, input=%.3fs×%s%g/s (%s)",
+			reason, actualInputSeconds, rate.Symbol(), rate.InputVideoPricePerSecond, inputSource)
 	}
 
 	if err := recalculateTaskQuota(ctx, task, actualQuota, reason, clamp); err != nil {

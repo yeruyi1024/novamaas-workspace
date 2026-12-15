@@ -451,7 +451,7 @@ func prepareVideoPerSecondBilling(
 
 	info.PriceData = hosttypes.PriceData{
 		FreeModel:         freeModel,
-		ModelPrice:        rate.OutputPricePerSecond,
+		ModelPrice:        rate.OutputUSD(),
 		GroupRatioInfo:    groupRatioInfo,
 		UsePrice:          false,
 		Quota:             quota,

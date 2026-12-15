@@ -243,7 +243,8 @@ func (client *volcActionClient) call(ctx context.Context, action string, payload
 	loggedResponseBody = responseBody
 	var envelope map[string]any
 	if len(responseBody) > 0 {
-		if err = common.Unmarshal(responseBody, &envelope); err != nil {
+		// Preserve HTTP errors even when the provider returns plain text or HTML.
+		if err = common.Unmarshal(responseBody, &envelope); err != nil && status >= 200 && status < 300 {
 			errorKind = "response_decode"
 			return providerResult{}, fmt.Errorf("decode asset provider response: %w", err)
 		}

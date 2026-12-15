@@ -327,3 +327,21 @@ func TestPurgeAndUserDeletionCleanUpAssetsWithoutHarmingSharedCopies(t *testing.
 		})
 	}
 }
+
+func TestSharedAssetConcurrentRemovalLeavesOneRemoteOwner(t *testing.T) {
+	db := setupAssetSchedulerDB(t, "mysql")
+	copies := []AssetReplica{
+		{AssetID: 1, ChannelID: 1, Operation: AssetReplicaOperationDelete, Status: AssetReplicaStatusSyncing, LockedBy: "one", UpstreamAssetID: "same"},
+		{AssetID: 2, ChannelID: 2, Operation: AssetReplicaOperationDelete, Status: AssetReplicaStatusSyncing, LockedBy: "two", UpstreamAssetID: "same"},
+	}
+	require.NoError(t, db.Create(&copies).Error)
+	results := make(chan error, 2)
+	for i := range copies {
+		go func() { _, err := DetachSharedAssetReplica(&copies[i], copies[1-i].ID); results <- err }()
+	}
+	require.NoError(t, <-results)
+	require.NoError(t, <-results)
+	var owners int64
+	require.NoError(t, db.Model(&AssetReplica{}).Where("upstream_asset_id = ?", "same").Count(&owners).Error)
+	assert.EqualValues(t, 1, owners, "both workers cannot skip or both send the upstream deletion")
+}

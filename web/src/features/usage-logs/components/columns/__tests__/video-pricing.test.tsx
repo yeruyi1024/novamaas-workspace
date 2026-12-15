@@ -179,6 +179,21 @@ describe('video pricing in usage log previews and customer details', () => {
     useSystemConfigStore.getState().setConfig({ currency: originalCurrency })
   })
 
+  test('shows the frozen CNY output price per second after an exchange rate change', () => {
+    renderPricing({
+      is_task: true,
+      billing_mode: 'video_per_second',
+      model_price: 0.075,
+      video_billing: { currency: 'CNY', output_price_per_second: 0.6 },
+    })
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Video per-second · ¥0.6/sec' })
+    )
+    expect(
+      within(screen.getByRole('dialog')).getByText('¥0.6/sec')
+    ).toBeVisible()
+  })
+
   test.each(tiers)(
     '$model $resolution video=$video shows its saved live tier price in both views',
     (tier) => {

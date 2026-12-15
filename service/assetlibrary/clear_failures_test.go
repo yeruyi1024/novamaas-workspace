@@ -113,6 +113,11 @@ func TestClearLibraryFailuresDeletesUnusableAssetsAndKeepsUsableOnes(t *testing.
 	require.NoError(t, db.First(&untouched, untouched.ID).Error)
 	assert.Equal(t, model.AssetReplicaStatusFailed, untouched.Status, "another account's failures are not touched")
 
+	backfillMissingAssets(cleared.ID, true)
+	libraryFills.wg.Wait()
+	require.NoError(t, db.First(&neverAccepted, neverAccepted.ID).Error)
+	assert.Equal(t, model.AssetReplicaStatusDeleted, neverAccepted.Status, "automatic backfill must not revive an explicitly cleared copy")
+
 	require.NoError(t, QueueLibrarySync(cleared.ID))
 	libraryFills.wg.Wait()
 	require.NoError(t, db.First(&neverAccepted, neverAccepted.ID).Error)
@@ -156,6 +161,9 @@ func TestUpstreamDeletionStopsRetryingAfterAboutADay(t *testing.T) {
 	var gaveUp, retrying model.AssetReplica
 	require.NoError(t, db.First(&gaveUp, replicas[0].ID).Error)
 	assert.Equal(t, model.AssetReplicaStatusDeleted, gaveUp.Status, "the last allowed failure closes the deletion")
+	assert.Contains(t, gaveUp.LastError, "unconfirmed")
+	assert.Equal(t, "gone-copy", gaveUp.UpstreamAssetID)
+	assert.Zero(t, gaveUp.NextSyncAt)
 	require.NoError(t, db.First(&retrying, replicas[1].ID).Error)
 	assert.Equal(t, model.AssetReplicaStatusDeleting, retrying.Status)
 	assert.Equal(t, 1, retrying.Attempts)
@@ -280,4 +288,30 @@ func TestClearingSkipsCopiesRemovedMeanwhile(t *testing.T) {
 	dropped, deleted, err := model.ClearAssetReplicaFailure(987654, 1, nil)
 	require.NoError(t, err, "a copy that no longer exists is not an error")
 	assert.False(t, dropped || deleted)
+}
+
+func TestClearLibraryFailuresForDisabledOwnerKeepsWorkingCopy(t *testing.T) {
+	db := setupAssetLibraryTestDB(t)
+	admin := model.User{Id: 60, Username: "clear-admin", AffCode: "clear-admin", Role: common.RoleAdminUser, Status: common.UserStatusEnabled}
+	owner := model.User{Id: 42, Username: "clear-owner", AffCode: "clear-owner", Role: common.RoleCommonUser, Status: common.UserStatusDisabled}
+	require.NoError(t, db.Create(&admin).Error)
+	require.NoError(t, db.Create(&owner).Error)
+	account := newClearAccount(t, db, "failed-account", 77, false)
+	other := newClearAccount(t, db, "working-account", 78, false)
+	f := newClearFixture(t, db, owner.Id)
+	failed := f.asset("unusable", model.AssetStatusSyncFailed)
+	f.copy(failed, account, model.AssetReplica{Status: model.AssetReplicaStatusFailed})
+	ready := f.asset("usable", model.AssetStatusReady)
+	f.copy(ready, account, model.AssetReplica{Status: model.AssetReplicaStatusRejected})
+	healthy := f.copy(ready, other, model.AssetReplica{Status: model.AssetReplicaStatusActive, UpstreamAssetID: "live"})
+	result, err := ClearLibraryFailures(account.ID, admin.Id)
+	require.NoError(t, err)
+	assert.Equal(t, LibraryFailureCleanup{DeletedAssets: 1, DismissedReplicas: 1}, *result)
+	assert.Equal(t, model.AssetStatusDeleted, assetStatus(t, db, owner.Id, failed.PublicID))
+	assert.Equal(t, model.AssetStatusReady, assetStatus(t, db, owner.Id, ready.PublicID))
+	require.NoError(t, db.First(&healthy, healthy.ID).Error)
+	assert.Equal(t, model.AssetReplicaStatusActive, healthy.Status)
+	view, err := libraryConnectionView(account.ID)
+	require.NoError(t, err)
+	assert.Zero(t, view.Summary.Failed)
 }
