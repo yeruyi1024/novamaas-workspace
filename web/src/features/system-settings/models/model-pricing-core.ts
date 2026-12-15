@@ -428,7 +428,10 @@ export function videoPricingDraftToConfig(
       parsedDefault.rate.input_video_price_per_second
   }
 
-  if (!config.resolutions && config.output_price_per_second === undefined) {
+  if (
+    !config.resolutions &&
+    config.output_price_per_second === undefined
+  ) {
     return {
       errorKey: 'Enable at least one resolution tier or default video rate.',
     }

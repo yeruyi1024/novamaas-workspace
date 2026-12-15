@@ -219,11 +219,7 @@ describe('video pricing in usage log previews and customer details', () => {
   )
 
   test('a historical settlement without is_task or resolution uses the precise top-level multiplier', () => {
-    renderPricing({
-      task_id: 'task_old',
-      model_ratio: 5,
-      video_input: 46 / 70,
-    })
+    renderPricing({ task_id: 'task_old', model_ratio: 5, video_input: 46 / 70 })
     fireEvent.click(screen.getByRole('button', { name: 'Standard · ¥46/M' }))
     expect(within(screen.getByRole('dialog')).getByText('¥46/M')).toBeVisible()
   })

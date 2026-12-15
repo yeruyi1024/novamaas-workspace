@@ -99,7 +99,9 @@ function VideoRateRow(props: {
                   }
                 }}
               />
-              <InputGroupAddon align='inline-end'>/ {t('sec')}</InputGroupAddon>
+              <InputGroupAddon align='inline-end'>
+                / {t('sec')}
+              </InputGroupAddon>
             </InputGroup>
           </Field>
 
@@ -118,7 +120,9 @@ function VideoRateRow(props: {
                   }
                 }}
               />
-              <InputGroupAddon align='inline-end'>/ {t('sec')}</InputGroupAddon>
+              <InputGroupAddon align='inline-end'>
+                / {t('sec')}
+              </InputGroupAddon>
             </InputGroup>
           </Field>
         </div>
