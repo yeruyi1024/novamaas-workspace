@@ -78,6 +78,7 @@ CI/CD、镜像发布、构建环境、首页展示、文档整理、测试补充
 <!-- novamaas-pr-ledger:start -->
 | 关键差异 PR | 日期 | 类型 | 领域 | 关键变化 | 与上游关系 |
 | --- | --- | --- | --- | --- | --- |
+| [#105](https://github.com/yeruyi1024/novamaas-workspace/pull/105) | 2026-12-15 | `feat` | 百炼视频 / HappyWan | 提供百炼原生提交与查询。BGWHCM 新 HappyWan 任务走百炼兼容协议，旧任务沿用原接口。支持水印、尾帧及帧率和画幅补齐，按秒结算优先取百炼用量。 | NovaMaaS 下游专属。上游 [#8578](https://github.com/QuantumNous/new-api/pull/8578) 使用阿里任务插件。同步时保留新旧任务分流、公开任务 ID 隔离和后台结算。 |
 | [#104](https://github.com/yeruyi1024/novamaas-workspace/pull/104) | 2026-12-15 | `fix` | 素材库 / 复查与删除 | 远端素材不存在时停止查询，其他复查异常连续 3 次后停止。鉴权失败按账号持久暂停同步和远端删除。删除最多尝试 3 次，次数耗尽或鉴权暂停满 24 小时后记录远端删除未确认。 | NovaMaaS 下游专属，调整 #97 的重试和补齐规则。同步时保留同一上游身份下最后一个引用才删除远端文件、自动补齐跳过已清除副本的行为。 |
 | [#104](https://github.com/yeruyi1024/novamaas-workspace/pull/104) | 2026-12-15 | `feat` | 视频按秒计费 | 支持人民币原价并按提交时汇率结算，未指定币种沿用美元。BGWHCM HappyWan 成片探测时长超出整秒不超过 42 毫秒时按整秒结算。 | NovaMaaS 下游专属，扩展 #101、#102。同步时保留各分辨率的币种及汇率快照。 |
 | [#103](https://github.com/yeruyi1024/novamaas-workspace/pull/103) | 2026-12-10 | `feat` | 视频渠道 / BGWHCM、Kling | BGWHCM 支持万相 3.0 Prime 和渠道配置的兼容模型，按渠道映射发送模型名并校验分辨率。Kling 4.0 复用 Go 渠道，支持原生提交与轮询、公开任务 ID 隔离和站点视频定价。 | BGWHCM 为 NovaMaaS 下游专属。Kling 4.0 参考上游 [#8118](https://github.com/QuantumNous/new-api/pull/8118)、[#8125](https://github.com/QuantumNous/new-api/pull/8125)、[#8348](https://github.com/QuantumNous/new-api/pull/8348) 的插件协议，在下游保留原生渠道、凭据延续、旧版兼容及按站点费率结算。 |
