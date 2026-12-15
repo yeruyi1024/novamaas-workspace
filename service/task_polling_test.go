@@ -626,3 +626,31 @@ func TestSweepTimedOutTasksHonorsRefundRolloutBoundary(t *testing.T) {
 	assert.Equal(t, initialQuota+modernTaskQuota, getUserQuota(t, userID))
 	assert.Equal(t, int64(1), countLogs(t))
 }
+
+func TestHappyWanPollingDoesNotWaitBehindSlowTask(t *testing.T) {
+	truncate(t)
+	const id = 117
+	seedTaskPollingChannel(t, id, false)
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", id).Update("type", constant.ChannelTypeBGWHCM).Error)
+	slow := seedPollingTask(t, id, "hw_slow", "slow")
+	fast := seedPollingTask(t, id, "hw_fast", "fast")
+	slow.Properties.UpstreamModelName = "happywan"
+	fast.Properties.UpstreamModelName = "happywan-prime"
+	a := &taskPollingFetchAdaptor{blockTaskID: "slow", blockStarted: make(chan struct{}), releaseBlock: make(chan struct{}), fetched: make(chan string, 2)}
+	prev := GetTaskAdaptorFunc
+	GetTaskAdaptorFunc = func(constant.TaskPlatform) TaskPollingAdaptor { return a }
+	defer func() { GetTaskAdaptorFunc = prev }()
+	done := make(chan error, 1)
+	go func() {
+		done <- updateVideoTasks(context.Background(), "62", id, []string{"slow", "fast", "slow"}, map[string]*model.Task{"slow": slow, "fast": fast})
+	}()
+	select {
+	case name := <-a.fetched:
+		assert.Equal(t, "fast", name)
+	case <-time.After(3 * time.Second):
+		t.Error("other HappyWan lookups blocked")
+	}
+	close(a.releaseBlock)
+	require.NoError(t, <-done)
+	assert.ElementsMatch(t, []string{"slow", "fast"}, a.fetchedTaskIDs())
+}

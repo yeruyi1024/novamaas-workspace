@@ -956,13 +956,16 @@ func (t *TaskSubmitReq) UnmarshalMetadata(v any) error {
 }
 
 type TaskVideoUsage struct {
-	OutputVideoSeconds float64 `json:"output_video_seconds,omitempty"`
-	InputVideoSeconds  float64 `json:"input_video_seconds,omitempty"`
-	HasOutputDuration  bool    `json:"has_output_duration,omitempty"`
-	HasInputDuration   bool    `json:"has_input_duration,omitempty"`
-	Resolution         string  `json:"resolution,omitempty"`
-	RawOutputURL       string  `json:"raw_output_url,omitempty"`
-	DownloadPath       string  `json:"download_path,omitempty"`
+	// Carry the completed video probe through the terminal status update to settlement.
+	OutputProbe        *common.VideoProbeInfo `json:"-"`
+	OutputProbeErr     error                  `json:"-"`
+	OutputVideoSeconds float64                `json:"output_video_seconds,omitempty"`
+	InputVideoSeconds  float64                `json:"input_video_seconds,omitempty"`
+	HasOutputDuration  bool                   `json:"has_output_duration,omitempty"`
+	HasInputDuration   bool                   `json:"has_input_duration,omitempty"`
+	Resolution         string                 `json:"resolution,omitempty"`
+	RawOutputURL       string                 `json:"raw_output_url,omitempty"`
+	DownloadPath       string                 `json:"download_path,omitempty"`
 }
 
 // VideoPerSecondEstimate captures adaptor-extracted video billing inputs before pre-consume.

@@ -25,6 +25,7 @@ import (
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/samber/lo"
+	"github.com/tidwall/gjson"
 )
 
 // TaskPollingAdaptor 定义轮询所需的最小适配器接口，避免 service -> relay 的循环依赖
@@ -428,6 +429,41 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 	info.ApiKey = cacheGetChannel.Key
 	adaptor.Init(info)
 	disablePollingSleep := cacheGetChannel.GetOtherSettings().DisableTaskPollingSleep
+	// Bound DashScope and HappyWan lookups per channel, preserving the
+	// configured serial pacing of other providers and legacy models.
+	if cacheGetChannel.Type == constant.ChannelTypeAli || cacheGetChannel.Type == constant.ChannelTypeBGWHCM {
+		var pending []string
+		seen := make(map[string]bool)
+		var workers sync.WaitGroup
+		defer workers.Wait()
+		slots := make(chan struct{}, 6)
+		for _, id := range taskIds {
+			// A worker may already be updating the task's billing snapshot.
+			if seen[id] {
+				continue
+			}
+			t := taskM[id]
+			if t == nil || !t.UsesDashScopeVideo() {
+				pending = append(pending, id)
+				continue
+			}
+			seen[id] = true
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case slots <- struct{}{}:
+			}
+			workers.Add(1)
+			gopool.Go(func() {
+				defer workers.Done()
+				defer func() { <-slots }()
+				if err := updateVideoSingleTask(ctx, adaptor, cacheGetChannel, id, taskM); err != nil {
+					logger.LogError(ctx, fmt.Sprintf("Failed to update video task %s: %s", id, err.Error()))
+				}
+			})
+		}
+		taskIds = pending
+	}
 	for i, taskId := range taskIds {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -499,12 +535,14 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	if privateData.Key != "" {
 		key = privateData.Key
 	}
+	dashScope := task.UsesDashScopeVideo()
 	resp, err := adaptor.FetchTask(baseURL, key, map[string]any{
 		"task_id":        task.GetUpstreamTaskID(),
 		"action":         task.Action,
 		"model":          task.Properties.OriginModelName,
 		"upstream_model": task.Properties.UpstreamModelName,
 		"task_data":      []byte(task.Data),
+		"dashscope":      dashScope,
 	}, proxy)
 	if err != nil {
 		pollError = err.Error()
@@ -518,7 +556,13 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		return fmt.Errorf("readAll failed for task %s: %w", taskId, err)
 	}
 	pollBody = responseBody
-	if ch.Type == constant.ChannelTypeBGWHCM {
+	if task.Platform == constant.TaskPlatformDashScope || (ch.Type == constant.ChannelTypeAli && dashScope) {
+		// Keep private prompts and signed output URLs out of poll history.
+		pollBody = nil
+		if resp.StatusCode == http.StatusOK {
+			pollBody, _ = common.Marshal(map[string]string{"task_status": gjson.GetBytes(responseBody, "output.task_status").String()})
+		}
+	} else if ch.Type == constant.ChannelTypeBGWHCM {
 		pollBody = nil
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			if sanitizer, ok := adaptor.(taskDataSanitizer); ok {
@@ -528,7 +572,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		pollError = fmt.Sprintf("upstream HTTP %d", resp.StatusCode)
-		if ch.Type == constant.ChannelTypeBGWHCM {
+		if task.Platform == constant.TaskPlatformDashScope || ch.Type == constant.ChannelTypeBGWHCM || (ch.Type == constant.ChannelTypeAli && dashScope) {
 			return fmt.Errorf("fetchTask upstream HTTP %d for task %s", resp.StatusCode, taskId)
 		}
 		var upstreamError dto.GeneralErrorResponse
@@ -539,7 +583,9 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		}
 	}
 
-	logger.LogDebug(ctx, "updateVideoSingleTask response: %s", responseBody)
+	if !dashScope {
+		logger.LogDebug(ctx, "updateVideoSingleTask response: %s", responseBody)
+	}
 
 	snap := task.Snapshot()
 
@@ -593,7 +639,9 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		task.Data = redactVideoResponseBody(responseBody)
 	}
 
-	logger.LogDebug(ctx, "updateVideoSingleTask taskResult: %+v", taskResult)
+	if !dashScope {
+		logger.LogDebug(ctx, "updateVideoSingleTask taskResult: %+v", taskResult)
+	}
 
 	now := time.Now().Unix()
 	if taskResult.Status == "" {
@@ -654,9 +702,22 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 			// No URL from adaptor — construct proxy URL using public task ID
 			task.PrivateData.ResultURL = taskcommon.BuildProxyURL(task.TaskID)
 		}
+		// Publish measured metadata together with success, before the first
+		// client fetch. Reuse this same probe for per-second billing.
+		if task.Platform != constant.TaskPlatformDashScope && ch.Type == constant.ChannelTypeBGWHCM && task.IsHappyWanVideo() && taskResult.VideoUsage != nil &&
+			(!strings.HasPrefix(task.GetUpstreamTaskID(), model.BGWHCMDashScopePrefix) || !taskResult.VideoUsage.HasOutputDuration) {
+			probe, err := probeDeliveredTaskVideo(ctx, ch, task, taskResult)
+			taskResult.VideoUsage.OutputProbe, taskResult.VideoUsage.OutputProbeErr = &probe, err
+			if err == nil {
+				task.PrivateData.OutputFPS = probe.FPS
+				task.PrivateData.OutputRatio = probe.AspectRatio()
+			}
+		}
 		shouldSettle = true
 	case model.TaskStatusFailure:
-		logger.LogJson(ctx, fmt.Sprintf("Task %s failed", taskId), task)
+		if !dashScope {
+			logger.LogJson(ctx, fmt.Sprintf("Task %s failed", taskId), task)
+		}
 		task.Status = model.TaskStatusFailure
 		task.Progress = taskcommon.ProgressComplete
 		if task.FinishTime == 0 {
@@ -717,8 +778,10 @@ func sanitizeBGWHCMPollHistoryBody(sanitized []byte) []byte {
 	if err := common.Unmarshal(sanitized, &data); err != nil {
 		return nil
 	}
-	if rawURL, ok := data["video_url"].(string); ok && rawURL != "" {
-		data["video_url"] = relaycommon.SanitizeURLForLog(rawURL)
+	for _, key := range []string{"video_url", "last_frame_url"} {
+		if rawURL, ok := data[key].(string); ok && rawURL != "" {
+			data[key] = relaycommon.SanitizeURLForLog(rawURL)
+		}
 	}
 	out, err := common.Marshal(data)
 	if err != nil {
@@ -817,7 +880,7 @@ func settleVideoPerSecondTask(ctx context.Context, ch *model.Channel, task *mode
 	)
 
 	isBGWHCM := ch != nil && ch.Type == constant.ChannelTypeBGWHCM
-	if isBGWHCM {
+	if isBGWHCM && task.Platform != constant.TaskPlatformDashScope && !strings.HasPrefix(task.GetUpstreamTaskID(), model.BGWHCMDashScopePrefix) {
 		// Third-party BGWHCM: verify actual delivered video artifact first, then fall back to tasks[0].seconds (never gen_seconds).
 		if probeInfo, probeErr := probeDeliveredTaskVideo(ctx, ch, task, taskResult); probeErr == nil {
 			actualOutputSeconds = probeInfo.DurationSeconds
@@ -868,18 +931,10 @@ func settleVideoPerSecondTask(ctx context.Context, ch *model.Channel, task *mode
 
 	// BGWHCM bills HappyWan clips at whole seconds when the container
 	// includes one trailing 24 fps frame (42 ms at millisecond precision).
-	if isBGWHCM && outputSource == "probed_output_media" {
-		name := task.Properties.UpstreamModelName
-		if name == "" {
-			name = taskModelName(task)
-		}
-		switch strings.ToLower(name) {
-		case "happywan", "happywan-prime", "happywan-480p", "happywan-720p", "happywan-1080p",
-			"happywan-prime-480p", "happywan-prime-720p", "happywan-prime-1080p":
-			whole := math.Floor(actualOutputSeconds)
-			if whole > 0 && actualOutputSeconds <= whole+0.042 {
-				actualOutputSeconds = whole
-			}
+	if isBGWHCM && outputSource == "probed_output_media" && task.IsHappyWanVideo() {
+		whole := math.Floor(actualOutputSeconds)
+		if whole > 0 && actualOutputSeconds <= whole+0.042 {
+			actualOutputSeconds = whole
 		}
 	}
 
@@ -980,6 +1035,9 @@ func probeDeliveredTaskVideo(ctx context.Context, ch *model.Channel, task *model
 
 	var downloadPath string
 	if taskResult != nil && taskResult.VideoUsage != nil {
+		if vu := taskResult.VideoUsage; vu.OutputProbe != nil {
+			return *vu.OutputProbe, vu.OutputProbeErr
+		}
 		addCandidate(taskResult.VideoUsage.RawOutputURL, "")
 		downloadPath = strings.TrimSpace(taskResult.VideoUsage.DownloadPath)
 	}

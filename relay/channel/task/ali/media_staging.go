@@ -85,9 +85,9 @@ func wrapAliStagingError(err error) error {
 	}
 }
 
-func stageAliMedia(c *gin.Context, info *relaycommon.RelayInfo, body []byte) ([]byte, []byte, error) {
+func stageAliMedia(c *gin.Context, info *relaycommon.RelayInfo, body []byte, stage bool) ([]byte, []byte, error) {
 	upstreamModel := gjson.GetBytes(body, "model").String()
-	if !isAliWan3ProtocolModel(upstreamModel) {
+	if !stage {
 		return body, body, nil
 	}
 	const cacheKey = "ali_base64_staging"

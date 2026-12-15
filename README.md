@@ -150,6 +150,7 @@ CI/CD、镜像发布、构建环境、首页展示、文档整理、测试补充
 | [UPSTREAM.md](UPSTREAM.md) | 上游基线、同步记录、来源提交与维护策略 |
 | [上游版本选择性同步](docs/UPSTREAM_SYNC.zh_CN.md) | GitHub Actions 创建 WIP PR、人工启动 AI 接管、确认计划后适配与 CI 验证 |
 | [docs/BUILD.zh_CN.md](docs/BUILD.zh_CN.md) | 本地构建、CI、安装包、GHCR 与腾讯云 CCR 发布说明 |
+| [HappyWan 视频生成 API](docs/HAPPYWAN_VIDEO_API.zh_CN.md) | 百炼原生、通用视频和 OpenAI 兼容接口的请求参数、查询与返回示例 |
 | [docs/VOLC_NATIVE.zh_CN.md](docs/VOLC_NATIVE.zh_CN.md) | 火山方舟原生 API 渠道、任务接口和兼容性边界 |
 | [docs/ASSET_LIBRARY_API.zh_CN.md](docs/ASSET_LIBRARY_API.zh_CN.md) | 素材库、下游 AK/SK、火山 Action API 兼容与大列表性能边界 |
 | [媒体任务与素材审核 Webhook](docs/MEDIA_TASK_WEBHOOKS.zh_CN.md) | 个人与系统通知、实时测试、品牌化 PDF 手册、异步投递 |

@@ -117,3 +117,14 @@ func TestParseBodyWithOptionsAutoDurationAndVideoMedia(t *testing.T) {
 	require.Len(t, parsed.InputVideoItems(), 1)
 	assert.Equal(t, "https://example.com/ref.mp4", parsed.InputVideoItems()[0].URL)
 }
+
+func TestHappyWanEditRequiresReferenceAndAutomaticDuration(t *testing.T) {
+	opts := ParseOptions{AllowAutoDuration: true}
+	parsed, e := ParseBodyWithOptions([]byte(`{"model":"happywan","input":{"media":[{"type":"reference_video","url":"https://media.example.com/v.mp4"}]},"parameters":{"reference_task_type":"edit","output_format":"mov"}}`), "happywan", "happywan", opts)
+	require.Nil(t, e)
+	assert.Equal(t, -1, parsed.EffectiveDuration())
+	assert.Equal(t, "adaptive", parsed.Ratio)
+	assert.Equal(t, "mov", parsed.OutputFormat)
+	_, e = ParseBodyWithOptions([]byte(`{"model":"happywan","prompt":"boat","reference_task_type":"extend"}`), "happywan", "happywan", opts)
+	require.NotNil(t, e)
+}

@@ -86,6 +86,8 @@ type AliVideoOutput struct {
 	OrigPrompt    string `json:"orig_prompt,omitempty"`
 	ActualPrompt  string `json:"actual_prompt,omitempty"`
 	VideoURL      string `json:"video_url,omitempty"`
+	LastFrameURL  string `json:"last_frame_url,omitempty"`
+	OutputFormat  string `json:"output_format,omitempty"`
 	Code          string `json:"code,omitempty"`
 	Message       string `json:"message,omitempty"`
 }
@@ -200,17 +202,25 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	if err := helper.ModelMappedHelper(c, &mappedInfo, nil); err != nil {
 		return service.TaskErrorWrapperLocal(err, "model_mapping_failed", http.StatusBadRequest)
 	}
-	if !isAliWan3ProtocolModel(mappedInfo.UpstreamModelName) {
+	allowAutoDuration := billing_setting.GetBillingMode(mappedInfo.OriginModelName) == billing_setting.BillingModeVideoPerSecond
+	if !isAliWan3ProtocolModel(mappedInfo.UpstreamModelName) && !allowAutoDuration {
 		return relaycommon.ValidateMultipartDirect(c, info)
 	}
-	allowAutoDuration := billing_setting.GetBillingMode(mappedInfo.OriginModelName) == billing_setting.BillingModeVideoPerSecond
 	parsed, parseErr := wan3common.ParseRequestWithOptions(c, info, wan3common.ParseOptions{
 		AllowAutoDuration: allowAutoDuration,
 	})
 	if parseErr != nil {
 		return parseErr
 	}
-	aliReq := buildAliWan3Request(parsed)
+	if !wan3common.IsWan30Model(parsed.UpstreamModel) {
+		if tier, _, _, ok := billing_setting.InferResolutionFromModelName(parsed.OriginModel); ok {
+			if (parsed.Resolution != "" && parsed.Resolution != tier) || (parsed.SizeResolution != "" && parsed.SizeResolution != tier) {
+				return service.TaskErrorWrapperLocal(fmt.Errorf("resolution conflicts with model tier %s", tier), "resolution_tier_mismatch", http.StatusBadRequest)
+			}
+			parsed.Resolution = tier
+		}
+	}
+	aliReq := BuildWan3Request(parsed)
 	if strings.TrimSpace(aliReq.Input.Prompt) == "" && len(aliReq.Input.Media) == 0 {
 		return service.TaskErrorWrapperLocal(fmt.Errorf("prompt or media is required"), "invalid_request", http.StatusBadRequest)
 	}
@@ -225,8 +235,10 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 }
 
 func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, error) {
-	return fmt.Sprintf("%s/api/v1/services/aigc/video-generation/video-synthesis", a.baseURL), nil
+	return strings.TrimRight(a.baseURL, "/") + VideoSynthesisPath, nil
 }
+
+const VideoSynthesisPath = constant.DashScopeVideoPath
 
 // BuildRequestHeader sets required headers for Ali API
 func (a *TaskAdaptor) BuildRequestHeader(c *gin.Context, req *http.Request, info *relaycommon.RelayInfo) error {
@@ -256,7 +268,7 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	if err != nil {
 		return nil, errors.Wrap(err, "marshal_ali_request_failed")
 	}
-	bodyBytes, snapshot, err := stageAliMedia(c, info, bodyBytes)
+	bodyBytes, snapshot, err := stageAliMedia(c, info, bodyBytes, a.wan3Request != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -524,7 +536,7 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 		if dur > 0 {
 			return map[string]float64{"seconds": float64(dur)}
 		}
-		return map[string]float64{"seconds": float64(wan3common.MaxDurationSeconds)}
+		return map[string]float64{"seconds": float64(wan3common.MaxOutputSeconds(a.wan3Request.Model))}
 	}
 	taskReq, err := relaycommon.GetTaskRequest(c)
 	if err != nil {
@@ -558,7 +570,7 @@ func (a *TaskAdaptor) EstimateVideoPerSecondBilling(
 ) (*relaycommon.VideoPerSecondEstimate, *taskdto.TaskError) {
 	if a.wan3Request == nil || a.wan3Parsed == nil || a.wan3Request.Parameters == nil {
 		return nil, service.TaskErrorWrapperLocal(
-			fmt.Errorf("video_per_second billing on Ali channel requires a Wan 3.0 or HappyWan model"),
+			fmt.Errorf("video_per_second billing requires a parsed DashScope video request"),
 			"unsupported_video_billing_model",
 			http.StatusBadRequest,
 		)
@@ -579,13 +591,14 @@ func (a *TaskAdaptor) EstimateVideoPerSecondBilling(
 		)
 	}
 
+	maxSeconds := float64(wan3common.MaxOutputSeconds(a.wan3Parsed.UpstreamModel))
 	est := &relaycommon.VideoPerSecondEstimate{
 		SentResolution:      sentResolution,
 		InputDurationSource: "none",
 	}
 	if a.wan3Parsed.IsAutoDuration() {
 		est.OutputAutoDuration = true
-		est.PreConsumeOutputSeconds = float64(wan3common.MaxDurationSeconds)
+		est.PreConsumeOutputSeconds = maxSeconds
 	} else {
 		dur := float64(a.wan3Parsed.EffectiveDuration())
 		est.RequestedOutputSeconds = dur
@@ -623,7 +636,7 @@ func (a *TaskAdaptor) EstimateVideoPerSecondBilling(
 		trimmedURL := strings.TrimSpace(item.URL)
 		if strings.HasPrefix(strings.ToLower(trimmedURL), "oss://") {
 			hasOSS = true
-			preConsumeTotal += float64(wan3common.MaxDurationSeconds)
+			preConsumeTotal += maxSeconds
 			continue
 		}
 		probeInfo, err := service.ProbeVideoURL(c.Request.Context(), trimmedURL, service.VideoProbeOptions{})
@@ -638,12 +651,18 @@ func (a *TaskAdaptor) EstimateVideoPerSecondBilling(
 		probedTotal += probeInfo.DurationSeconds
 		preConsumeTotal += probeInfo.DurationSeconds
 	}
+	if !wan3common.IsWan30Model(a.wan3Parsed.UpstreamModel) && probedTotal > maxSeconds {
+		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("reference videos exceed %.0f seconds", maxSeconds), "input_video_duration_exceeded", http.StatusBadRequest)
+	}
 	if preConsumeTotal > float64(relaycommon.MaxTaskDurationSeconds) {
 		return nil, service.TaskErrorWrapperLocal(
 			fmt.Errorf("total input reference video duration %.2fs exceeds maximum allowed %ds", preConsumeTotal, relaycommon.MaxTaskDurationSeconds),
 			"input_video_duration_exceeded",
 			http.StatusBadRequest,
 		)
+	}
+	if hasOSS && !wan3common.IsWan30Model(a.wan3Parsed.UpstreamModel) {
+		preConsumeTotal = min(preConsumeTotal, maxSeconds)
 	}
 	est.ProbedInputVideoSeconds = probedTotal
 	est.PreConsumeInputSeconds = preConsumeTotal
@@ -714,6 +733,9 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 		return nil, fmt.Errorf("invalid task_id")
 	}
 
+	if shared, _ := body["dashscope"].(bool); shared {
+		return FetchDashScopeTask(baseUrl, key, taskID, proxy)
+	}
 	uri := fmt.Sprintf("%s/api/v1/tasks/%s", baseUrl, taskID)
 
 	req, err := http.NewRequest(http.MethodGet, uri, nil)
@@ -784,7 +806,7 @@ func (a *TaskAdaptor) VideoQueryUsage(task *model.Task) *dto.VideoTaskUsage {
 	if common.Unmarshal(task.Data, &resp) != nil {
 		return nil
 	}
-	return publicAliVideoUsage(&resp)
+	return PublicVideoUsage(&resp)
 }
 
 func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
@@ -803,8 +825,14 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 
 	// 设置视频URL（核心字段）
 	openAIResp.SetMetadata("url", aliResp.Output.VideoURL)
-	if usage := publicAliVideoUsage(&aliResp); usage != nil {
+	if usage := PublicVideoUsage(&aliResp); usage != nil {
 		openAIResp.SetDurationSeconds(usage.OutputVideoDuration)
+		if task.UsesDashScopeVideo() {
+			openAIResp.SetMetadata("usage", usage)
+			if frame := aliResp.Output.LastFrameURL; wan3common.ValidLastFrameURL(frame) {
+				openAIResp.SetMetadata("last_frame_url", frame)
+			}
+		}
 	}
 
 	// 错误处理
@@ -823,8 +851,8 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 	return common.Marshal(openAIResp)
 }
 
-// publicAliVideoUsage preserves the provider's total and component durations separately.
-func publicAliVideoUsage(resp *AliVideoResponse) *dto.VideoTaskUsage {
+// PublicVideoUsage preserves the provider's total and component durations separately.
+func PublicVideoUsage(resp *AliVideoResponse) *dto.VideoTaskUsage {
 	if resp.Output.TaskStatus != "SUCCEEDED" {
 		return nil
 	}
@@ -860,8 +888,7 @@ func publicAliVideoUsage(resp *AliVideoResponse) *dto.VideoTaskUsage {
 	}
 	var ratio string
 	if len(raw.Ratio) != 0 && common.Unmarshal(raw.Ratio, &ratio) == nil {
-		switch strings.TrimSpace(ratio) {
-		case "21:9", "16:9", "4:3", "1:1", "3:4", "9:16":
+		if wan3common.ValidOutputRatio(ratio) {
 			usage.Ratio = lo.ToPtr(strings.TrimSpace(ratio))
 		}
 	}
@@ -880,9 +907,16 @@ func extractAliVideoUsage(resp *AliVideoResponse) *relaycommon.TaskVideoUsage {
 		if u.OutputVideoDuration.Present && u.OutputVideoDuration.Value > 0 {
 			vu.OutputVideoSeconds = u.OutputVideoDuration.Value
 			vu.HasOutputDuration = true
-		} else if u.Duration.Present && u.Duration.Value > 0 {
-			vu.OutputVideoSeconds = u.Duration.Value
-			vu.HasOutputDuration = true
+		} else if !u.OutputVideoDuration.Present && u.Duration.Present && u.Duration.Value > 0 {
+			// DashScope duration may include the input reference video.
+			seconds := u.Duration.Value
+			if u.InputVideoDuration.Present {
+				seconds -= u.InputVideoDuration.Value
+			}
+			if seconds > 0 && u.InputVideoDuration.Value >= 0 && seconds <= relaycommon.MaxTaskDurationSeconds {
+				vu.OutputVideoSeconds = seconds
+				vu.HasOutputDuration = true
+			}
 		}
 		if u.InputVideoDuration.Present && u.InputVideoDuration.Value >= 0 {
 			vu.InputVideoSeconds = u.InputVideoDuration.Value
@@ -940,7 +974,8 @@ type wan3VideoParameters struct {
 	ReturnLastFrame   *dto.BoolValue `json:"return_last_frame,omitempty"`
 }
 
-func buildAliWan3Request(parsed *wan3common.ParsedRequest) *wan3VideoRequest {
+// BuildWan3Request is shared by native and compatible DashScope video channels.
+func BuildWan3Request(parsed *wan3common.ParsedRequest) *wan3VideoRequest {
 	duration := parsed.EffectiveDuration()
 	resolution := "720P"
 	if parsed.Resolution != "" {
@@ -954,10 +989,10 @@ func buildAliWan3Request(parsed *wan3common.ParsedRequest) *wan3VideoRequest {
 	}
 	promptExtend := parsed.PromptExtend
 	seed := parsed.Seed
-	if strings.HasPrefix(strings.ToLower(parsed.UpstreamModel), "happywan") {
+	if wan3common.IsHappyWanModel(parsed.UpstreamModel) {
 		promptExtend = nil
 		seed = nil
-	} else if promptExtend == nil {
+	} else if promptExtend == nil && wan3common.IsWan30Model(parsed.UpstreamModel) {
 		promptExtend = lo.ToPtr(dto.BoolValue(true))
 	}
 

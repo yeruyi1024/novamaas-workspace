@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	taskdto "github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -17,13 +19,14 @@ import (
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
+	"github.com/tidwall/sjson"
 )
 
 const (
-	DefaultDurationSeconds     = 5
-	MinDurationSeconds         = 2
-	MaxDurationSeconds         = 30
-	MaxHappyWanDurationSeconds = 45
+	DefaultDurationSeconds = 5
+	MinDurationSeconds     = 2
+	MaxWan30Seconds        = 30
+	MaxDurationSeconds     = 45
 )
 
 var (
@@ -72,8 +75,36 @@ type ParsedRequest struct {
 }
 
 type ParseOptions struct {
-	AllowAutoDuration     bool
-	AllowHappyWanDuration bool
+	AllowAutoDuration bool
+}
+
+// Adaptive generation may yield ratios outside the request enum.
+func ValidOutputRatio(ratio string) bool {
+	a, b, ok := strings.Cut(strings.TrimSpace(ratio), ":")
+	x, e := strconv.ParseUint(a, 10, 32)
+	y, f := strconv.ParseUint(b, 10, 32)
+	return ok && e == nil && f == nil && x > 0 && y > 0
+}
+
+func ValidLastFrameURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
+}
+
+// Model mapping happens before validation. Only Wan 3.0 has a shorter
+// combined input/output window. New DashScope models use the common cap.
+func IsWan30Model(model string) bool {
+	if _, base, _, ok := billing_setting.InferResolutionFromModelName(model); ok {
+		model = base
+	}
+	return model == "wan3.0-video" || model == "wan3.0-video-prime"
+}
+
+func MaxOutputSeconds(model string) int {
+	if IsWan30Model(model) {
+		return MaxWan30Seconds
+	}
+	return MaxDurationSeconds
 }
 
 func IsHappyWanModel(model string) bool {
@@ -201,6 +232,14 @@ func ParseRequestWithOptions(c *gin.Context, info *relaycommon.RelayInfo, opts P
 	} else {
 		mappedInfo.ChannelMeta = &relaycommon.ChannelMeta{}
 	}
+	alias := c.Request.URL.Path == constant.DashScopeVideoPath && info.OriginModelName != "" && info.OriginModelName != initialReq.Model
+	if alias {
+		_, base, _, ok := billing_setting.InferResolutionFromModelName(info.OriginModelName)
+		if !ok || base != initialReq.Model {
+			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("model and authorized tier disagree"), "invalid_model", 400)
+		}
+		initialReq.Model = info.OriginModelName
+	}
 	mappedInfo.OriginModelName = initialReq.Model
 	mappedInfo.UpstreamModelName = initialReq.Model
 	if err := helper.ModelMappedHelper(c, &mappedInfo, nil); err != nil {
@@ -214,6 +253,17 @@ func ParseRequestWithOptions(c *gin.Context, info *relaycommon.RelayInfo, opts P
 	body, err := storage.Bytes()
 	if err != nil {
 		return nil, service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
+	}
+	if alias {
+		body, err = sjson.SetBytes(body, "model", initialReq.Model)
+		if err != nil {
+			return nil, service.TaskErrorWrapperLocal(err, "invalid_model", 400)
+		}
+	}
+	if c.Request.URL.Path == constant.DashScopeVideoPath {
+		if _, base, _, ok := billing_setting.InferResolutionFromModelName(mappedInfo.UpstreamModelName); ok {
+			mappedInfo.UpstreamModelName = base
+		}
 	}
 	if len(mappedInfo.ParamOverride) > 0 {
 		body, err = relaycommon.ApplyParamOverrideWithRelayInfo(body, &mappedInfo)
@@ -487,13 +537,10 @@ func parseParameterFields(parsed *ParsedRequest, mergedParams map[string]json.Ra
 		}
 		parsed.Duration = &v
 	}
-	maxDuration, family := MaxDurationSeconds, "wan3.0"
-	if opts.AllowHappyWanDuration && IsHappyWanModel(parsed.UpstreamModel) {
-		maxDuration, family = MaxHappyWanDurationSeconds, "HappyWan"
-	}
+	maxDuration := min(MaxOutputSeconds(parsed.UpstreamModel), relaycommon.MaxTaskDurationSeconds)
 	effDur := parsed.EffectiveDuration()
-	if !(opts.AllowAutoDuration && parsed.IsAutoDuration()) && (effDur < MinDurationSeconds || effDur > min(maxDuration, relaycommon.MaxTaskDurationSeconds)) {
-		return fmt.Errorf("%s duration must be between %d and %d seconds", family, MinDurationSeconds, maxDuration)
+	if !(opts.AllowAutoDuration && parsed.IsAutoDuration()) && (effDur < MinDurationSeconds || effDur > maxDuration) {
+		return fmt.Errorf("video duration must be between %d and %d seconds", MinDurationSeconds, maxDuration)
 	}
 
 	if rawSize, ok := mergedParams["size"]; ok {
@@ -516,7 +563,7 @@ func parseParameterFields(parsed *ParsedRequest, mergedParams map[string]json.Ra
 		}
 		norm, valid := billing_setting.NormalizeVideoResolution(r)
 		if !valid || !lo.Contains(validResolutions, norm) {
-			return fmt.Errorf("wan3.0 resolution must be 480P, 720P, or 1080P")
+			return fmt.Errorf("video resolution must be 480P, 720P, or 1080P")
 		}
 		parsed.Resolution = norm
 	}
@@ -527,7 +574,7 @@ func parseParameterFields(parsed *ParsedRequest, mergedParams map[string]json.Ra
 		}
 		trimmed := strings.TrimSpace(r)
 		if !lo.Contains(validRatios, trimmed) {
-			return fmt.Errorf("invalid wan3.0 ratio")
+			return fmt.Errorf("invalid video ratio")
 		}
 		parsed.Ratio = trimmed
 	}
@@ -548,7 +595,7 @@ func parseParameterFields(parsed *ParsedRequest, mergedParams map[string]json.Ra
 			*bf.dst = &b
 		}
 	}
-	if strings.HasPrefix(strings.ToLower(parsed.UpstreamModel), "happywan") {
+	if !IsWan30Model(parsed.UpstreamModel) {
 		for _, field := range []struct {
 			key     string
 			dst     *string
@@ -559,8 +606,24 @@ func parseParameterFields(parsed *ParsedRequest, mergedParams map[string]json.Ra
 		} {
 			if raw, ok := mergedParams[field.key]; ok {
 				if common.Unmarshal(raw, field.dst) != nil || !lo.Contains(field.allowed, *field.dst) {
-					return fmt.Errorf("invalid HappyWan %s", field.key)
+					return fmt.Errorf("invalid video %s", field.key)
 				}
+			}
+		}
+		switch parsed.ReferenceTaskType {
+		case "edit", "extend":
+			if !parsed.HasInputVideo() {
+				return fmt.Errorf("reference_task_type=%s requires a reference video", parsed.ReferenceTaskType)
+			}
+			if parsed.Ratio != "" && parsed.Ratio != "adaptive" || parsed.SizeRatio != "" {
+				return fmt.Errorf("reference_task_type=%s requires adaptive ratio", parsed.ReferenceTaskType)
+			}
+			parsed.Ratio = "adaptive"
+			if parsed.ReferenceTaskType == "edit" {
+				if !opts.AllowAutoDuration || parsed.Duration != nil && !parsed.IsAutoDuration() {
+					return fmt.Errorf("video edit requires automatic duration (-1)")
+				}
+				parsed.Duration = lo.ToPtr(-1)
 			}
 		}
 		if raw, ok := mergedParams["return_last_frame"]; ok {

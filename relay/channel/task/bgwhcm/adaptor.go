@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel"
+	"github.com/QuantumNous/new-api/relay/channel/task/ali"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	"github.com/QuantumNous/new-api/relay/channel/task/wan3common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -42,6 +43,7 @@ type TaskAdaptor struct {
 	proxy       string
 	originModel string
 	jobRequest  *JobRequest
+	happyWan    *wan3common.ParsedRequest
 }
 
 type stagedRequestBody struct {
@@ -96,6 +98,7 @@ var (
 
 func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
 	a.jobRequest = nil
+	a.happyWan = nil
 	a.originModel = ""
 	if info == nil {
 		a.baseURL = constant.ChannelBaseURLs[constant.ChannelTypeBGWHCM]
@@ -115,6 +118,7 @@ func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
 
 func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *taskdto.TaskError {
 	a.jobRequest = nil
+	a.happyWan = nil
 	a.originModel = ""
 	badReq := func(code, msg string) *taskdto.TaskError {
 		return service.TaskErrorWrapperLocal(errors.New(msg), code, http.StatusBadRequest)
@@ -128,7 +132,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	}
 
 	parsed, parseErr := wan3common.ParseRequestWithOptions(c, info, wan3common.ParseOptions{
-		AllowAutoDuration: true, AllowHappyWanDuration: true,
+		AllowAutoDuration: true,
 	})
 	if parseErr != nil {
 		return parseErr
@@ -192,22 +196,15 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		}
 		tierResolution = wan3common.FirstNonEmpty(aliasTier, mappedTier, parsed.Resolution, parsed.SizeResolution, "480P")
 	}
+	// Legacy portal requests without an explicit model always use Wan 3.0.
+	if jobModel == "" && parsed.EffectiveDuration() > wan3common.MaxWan30Seconds {
+		return badReq("invalid_request", "Wan 3.0 duration must be between 2 and 30 seconds")
+	}
 	if parsed.Copies != nil && *parsed.Copies != 1 {
 		return badReq("invalid_copies", "BGWHCM only supports single video generation (copies/n must be 1)")
 	}
-	if parsed.Watermark != nil && (!happyWan || bool(*parsed.Watermark)) {
+	if parsed.Watermark != nil && !happyWan {
 		return badReq("unsupported_parameter", "parameter watermark is not supported by BGWHCM")
-	}
-	if happyWan {
-		if parsed.ReferenceTaskType != "" && parsed.ReferenceTaskType != "auto" {
-			return badReq("unsupported_parameter", "BGWHCM HappyWan supports reference_task_type=auto")
-		}
-		if parsed.OutputFormat != "" && parsed.OutputFormat != "mp4" {
-			return badReq("unsupported_parameter", "BGWHCM HappyWan supports output_format=mp4")
-		}
-		if parsed.ReturnLastFrame != nil && bool(*parsed.ReturnLastFrame) {
-			return badReq("unsupported_parameter", "parameter return_last_frame is not supported by BGWHCM")
-		}
 	}
 	if strings.TrimSpace(parsed.NegativePrompt) != "" {
 		return badReq("unsupported_parameter", "input.negative_prompt is not supported by BGWHCM")
@@ -221,8 +218,12 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	if parsed.SizeResolution != "" && parsed.SizeResolution != tierResolution {
 		return badReq("resolution_tier_mismatch", fmt.Sprintf("size %s (%s) conflicts with model %s (requires %s)", parsed.SizeRaw, parsed.SizeResolution, parsed.OriginModel, tierResolution))
 	}
-	if utf8.RuneCountInString(parsed.Prompt) > MaxPromptRunes {
-		return badReq("invalid_prompt", fmt.Sprintf("prompt exceeds maximum length of %d characters", MaxPromptRunes))
+	maxPrompt := MaxPromptRunes
+	if happyWan {
+		maxPrompt = 25000
+	}
+	if utf8.RuneCountInString(parsed.Prompt) > maxPrompt {
+		return badReq("invalid_prompt", fmt.Sprintf("prompt exceeds maximum length of %d characters", maxPrompt))
 	}
 	if !parsed.HasExplicitMedia && parsed.LegacyImageCount > 2 {
 		return badReq("invalid_media", "legacy images array supports at most 2 frames (first/last); use input.media with type reference_image for multiple reference images")
@@ -236,10 +237,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		originModel = strings.TrimSpace(info.OriginModelName)
 	}
 	if parsed.IsAutoDuration() && billing_setting.GetBillingMode(originModel) != billing_setting.BillingModeVideoPerSecond {
-		maxDuration := wan3common.MaxDurationSeconds
-		if happyWan {
-			maxDuration = wan3common.MaxHappyWanDurationSeconds
-		}
+		maxDuration := wan3common.MaxOutputSeconds(parsed.UpstreamModel)
 		return badReq("invalid_request", fmt.Sprintf("duration must be between 2 and %d seconds unless video_per_second pricing is configured for automatic duration", maxDuration))
 	}
 	allowBase64Staging := isBase64StagingEnabled(info, originModel)
@@ -247,7 +245,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	if mediaErr != nil {
 		return badReq("invalid_media", mediaErr.Error())
 	}
-	if parsed.PromptExtend != nil {
+	if parsed.PromptExtend != nil && !happyWan {
 		hasDocument := lo.ContainsBy(bgwhcmMedia, func(item Media) bool {
 			return item.Kind == "file" || item.Kind == "link"
 		})
@@ -274,7 +272,9 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 
 	seed := parsed.Seed
 	if happyWan {
-		seed = nil // BGWHCM ignores seed on HappyWan.
+		seed = nil
+		parsed.Resolution, parsed.Ratio = tierResolution, finalRatio
+		a.happyWan = parsed
 	}
 	a.originModel = originModel
 	a.jobRequest = &JobRequest{
@@ -511,11 +511,13 @@ func (a *TaskAdaptor) EstimateVideoPerSecondBilling(
 		)
 	}
 	happyWan := wan3common.IsHappyWanModel(a.jobRequest.Model)
-	maxOutput := float64(wan3common.MaxDurationSeconds)
+	maxOutput := float64(wan3common.MaxOutputSeconds(a.jobRequest.Model))
+	if a.jobRequest.Model == "" {
+		maxOutput = wan3common.MaxWan30Seconds
+	}
 	maxRefVideo := float64(MaxReferenceVideoSeconds)
 	if happyWan {
-		maxOutput = wan3common.MaxHappyWanDurationSeconds
-		maxRefVideo = maxHappyWanReferenceVideoSeconds
+		maxRefVideo = maxOutput
 	}
 	estimate := &relaycommon.VideoPerSecondEstimate{
 		SentResolution: sentResolution, InputDurationSource: "none",
@@ -574,10 +576,16 @@ func (a *TaskAdaptor) BuildRequestURL(_ *relaycommon.RelayInfo) (string, error) 
 	if baseURL == "" {
 		baseURL = constant.ChannelBaseURLs[constant.ChannelTypeBGWHCM]
 	}
+	if a.happyWan != nil {
+		return baseURL + ali.VideoSynthesisPath, nil
+	}
 	return baseURL + "/api/portal/jobs", nil
 }
 
 func (a *TaskAdaptor) BuildRequestHeader(_ *gin.Context, req *http.Request, _ *relaycommon.RelayInfo) error {
+	if a.happyWan != nil {
+		req.Header.Set("X-DashScope-Async", "enable")
+	}
 	req.Header.Set("Authorization", "Bearer "+a.apiKey)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -636,6 +644,18 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 
 	if err = validateOutboundBGWHCMMedia(bodyBytes); err != nil {
 		return nil, err
+	}
+	if a.happyWan != nil {
+		req := ali.BuildWan3Request(a.happyWan)
+		// Keep the channel's existing staging policy and only use the
+		// materialized media URLs in the DashScope payload.
+		for i := range req.Input.Media {
+			req.Input.Media[i].URL = gjson.GetBytes(bodyBytes, fmt.Sprintf("media.%d.url", i)).String()
+		}
+		bodyBytes, err = common.Marshal(req)
+		if err != nil {
+			return nil, err
+		}
 	}
 	snapshotBytes := sanitizeBGWHCMRequestSnapshot(bodyBytes)
 	if err = relaycommon.RecordVideoTaskUpstreamRequestBody(c, snapshotBytes); err != nil {
@@ -706,7 +726,11 @@ func validateOutboundBGWHCMMedia(bodyBytes []byte) error {
 }
 
 func sanitizeBGWHCMRequestSnapshot(bodyBytes []byte) []byte {
-	media := gjson.GetBytes(bodyBytes, "media")
+	mediaPath := "media"
+	if gjson.GetBytes(bodyBytes, "input.media").IsArray() {
+		mediaPath = "input.media"
+	}
+	media := gjson.GetBytes(bodyBytes, mediaPath)
 	if !media.IsArray() {
 		return bodyBytes
 	}
@@ -720,7 +744,7 @@ func sanitizeBGWHCMRequestSnapshot(bodyBytes []byte) []byte {
 		if masked == rawURL {
 			continue
 		}
-		if updated, err := sjson.SetBytes(sanitized, fmt.Sprintf("media.%d.url", index), masked); err == nil {
+		if updated, err := sjson.SetBytes(sanitized, fmt.Sprintf("%s.%d.url", mediaPath, index), masked); err == nil {
 			sanitized = updated
 		}
 	}
@@ -752,6 +776,9 @@ func (a *TaskAdaptor) HandleSubmitResult(
 	publicID := ""
 	if info != nil {
 		publicID = info.PublicTaskID
+	}
+	if a.happyWan != nil {
+		return handleHappyWanSubmit(resp, reqErr, publicID)
 	}
 	pendingOutcome := func(statusCode int) (string, []byte, model.TaskStatus, bool, *taskdto.TaskError) {
 		b, _ := common.Marshal(SanitizedTaskData{ID: publicID, Status: "submitted", ReconcilePending: true})
@@ -946,6 +973,9 @@ func (a *TaskAdaptor) fetchJobWithOptions(baseUrl, key, taskID, proxy string, fu
 	if trimmedBase == "" {
 		trimmedBase = constant.ChannelBaseURLs[constant.ChannelTypeBGWHCM]
 	}
+	if id, ok := strings.CutPrefix(trimmedID, dashScopeTaskPrefix); ok {
+		return fetchHappyWanVideo(trimmedBase, key, id, proxy)
+	}
 	uri := fmt.Sprintf("%s/api/portal/jobs/%s", trimmedBase, url.PathEscape(trimmedID))
 	if full {
 		uri += "?full=1"
@@ -1021,6 +1051,10 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 			RawOutputURL: validURL,
 			DownloadPath: downloadPath,
 		}
+		if item.InputSeconds != nil && *item.InputSeconds >= 0 && *item.InputSeconds <= relaycommon.MaxTaskDurationSeconds {
+			vu.HasInputDuration = true
+			vu.InputVideoSeconds = *item.InputSeconds
+		}
 		if item.Seconds > 0 {
 			vu.OutputVideoSeconds = item.Seconds
 			vu.HasOutputDuration = true
@@ -1065,7 +1099,7 @@ func (a *TaskAdaptor) VideoQueryUsage(task *model.Task) *dto.VideoTaskUsage {
 
 func publicBGWHCMVideoUsage(task *model.Task, stored SanitizedTaskData) *dto.VideoTaskUsage {
 	output, resolution := stored.OutputVideoDuration, stored.Resolution
-	var input *float64
+	input := stored.InputVideoDuration
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.VideoBilling != nil {
 		v := bc.VideoBilling
 		if v.ActualOutputSeconds > 0 && v.ActualOutputSeconds <= relaycommon.MaxTaskDurationSeconds {
@@ -1082,6 +1116,18 @@ func publicBGWHCMVideoUsage(task *model.Task, stored SanitizedTaskData) *dto.Vid
 		}
 	}
 	usage := &dto.VideoTaskUsage{VideoCount: lo.ToPtr(1), InputVideoDuration: input}
+	if stored.FPS > 0 {
+		usage.FPS = &stored.FPS
+	}
+	if stored.Ratio != "" {
+		usage.Ratio = &stored.Ratio
+	}
+	if task.PrivateData.OutputFPS > 0 {
+		usage.FPS = &task.PrivateData.OutputFPS
+	}
+	if task.PrivateData.OutputRatio != "" {
+		usage.Ratio = &task.PrivateData.OutputRatio
+	}
 	resolution, _ = billing_setting.NormalizeVideoResolution(resolution)
 	if sr, err := strconv.Atoi(strings.TrimSuffix(resolution, "P")); err == nil {
 		usage.SR = &sr
@@ -1115,7 +1161,17 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 		_ = common.Unmarshal(task.Data, &sanitized)
 	}
 	if task.Status == model.TaskStatusSuccess {
-		openAIResp.SetDurationSeconds(publicBGWHCMVideoUsage(task, sanitized).OutputVideoDuration)
+		usage := publicBGWHCMVideoUsage(task, sanitized)
+		openAIResp.SetDurationSeconds(usage.OutputVideoDuration)
+		if sanitized.LastFrameURL != "" {
+			openAIResp.SetMetadata("last_frame_url", sanitized.LastFrameURL)
+		}
+		if task.IsHappyWanVideo() {
+			openAIResp.SetMetadata("usage", usage)
+		}
+		if sanitized.OutputFormat != "" {
+			openAIResp.SetMetadata("output_format", sanitized.OutputFormat)
+		}
 		if resultURL := wan3common.FirstNonEmpty(task.PrivateData.ResultURL, sanitized.VideoURL); resultURL != "" {
 			openAIResp.SetMetadata("url", resultURL)
 		}
