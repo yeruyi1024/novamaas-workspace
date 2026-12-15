@@ -408,7 +408,7 @@ func updatePricing() {
 				pricing.BillingExpr = expr
 			}
 		case billing_setting.BillingModeVideoPerSecond:
-			if cfg, ok := billing_setting.GetVideoPricing(model); ok {
+			if cfg, ok := billing_setting.USDVideoPricing(model); ok {
 				pricing.BillingMode = billingMode
 				pricing.VideoPricing = &cfg
 				pricing.QuotaType = 1

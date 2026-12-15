@@ -29,6 +29,19 @@ import type { LogOtherData } from '../types'
 
 export { normalizeTierLabel }
 
+export function formatVideoLogRate(
+  other: LogOtherData,
+  formatUSD: (usd: number) => string
+) {
+  const video = other.video_billing
+  const rate = video?.actual_resolution
+    ? (video.rates?.[video.actual_resolution] ?? video.default_rate)
+    : video
+  const price = rate?.output_price_per_second ?? other.model_price
+  if (price == null || price < 0) return '—'
+  return rate?.currency === 'CNY' ? `¥${price}` : formatUSD(price)
+}
+
 export function getVideoPricingMultiplier(other: LogOtherData): number {
   if (!other.is_task && !other.task_id) return 1
   // A structured snapshot is authoritative, including an empty base-tier map.

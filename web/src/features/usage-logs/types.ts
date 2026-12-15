@@ -202,6 +202,11 @@ export interface LogOtherData {
   has_video?: boolean
   total_tokens?: number
   billing_mode?: string
+  video_billing?: VideoLogRate & {
+    actual_resolution?: string
+    rates?: Record<string, VideoLogRate>
+    default_rate?: VideoLogRate
+  }
   expr_b64?: string
   matched_tier?: string
   request_rules?: RequestRuleTrace[]
@@ -449,4 +454,9 @@ export interface UserInfo {
   aff_count?: number
   aff_quota?: number
   remark?: string
+}
+
+type VideoLogRate = {
+  currency?: string
+  output_price_per_second?: number
 }

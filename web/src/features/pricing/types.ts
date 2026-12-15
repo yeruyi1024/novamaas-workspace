@@ -33,6 +33,7 @@ export type VideoPerSecondRate = {
 }
 
 export type VideoPricingConfig = {
+  currency?: 'USD' | 'CNY'
   output_price_per_second?: number
   input_video_price_per_second?: number
   resolutions?: Record<string, VideoPerSecondRate>

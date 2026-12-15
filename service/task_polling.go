@@ -936,11 +936,11 @@ func settleVideoPerSecondTask(ctx context.Context, ch *model.Channel, task *mode
 	vb.ActualInputSource = inputSource
 	vb.ActualQuota = actualQuota
 
-	reason := fmt.Sprintf("video_per_second结算：resolution=%s, output=%.3fs×$%g/s (%s)",
-		normResolution, actualOutputSeconds, rate.OutputPricePerSecond, outputSource)
+	reason := fmt.Sprintf("video_per_second结算：resolution=%s, output=%.3fs×%s%g/s (%s)",
+		normResolution, actualOutputSeconds, rate.Symbol(), rate.OutputPricePerSecond, outputSource)
 	if vb.HasInputVideo {
-		reason = fmt.Sprintf("%s, input=%.3fs×$%g/s (%s)",
-			reason, actualInputSeconds, rate.InputVideoPricePerSecond, inputSource)
+		reason = fmt.Sprintf("%s, input=%.3fs×%s%g/s (%s)",
+			reason, actualInputSeconds, rate.Symbol(), rate.InputVideoPricePerSecond, inputSource)
 	}
 
 	if err := recalculateTaskQuota(ctx, task, actualQuota, reason, clamp); err != nil {

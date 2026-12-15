@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/shopspring/decimal"
 )
 
@@ -30,8 +31,11 @@ var presetSizeResolutionMap = map[string]string{
 	"1248*1632": "1080P",
 }
 
-// VideoPerSecondRate defines customer-facing USD per-second prices for a single resolution tier.
+// VideoPerSecondRate defines customer-facing per-second prices for a single resolution tier.
 type VideoPerSecondRate struct {
+	// Snapshot only. Empty currency on legacy tasks means USD.
+	Currency                 string  `json:"currency,omitempty"`
+	CNYPerUSD                float64 `json:"cny_per_usd,omitempty"`
 	OutputPricePerSecond     float64 `json:"output_price_per_second"`
 	InputVideoPricePerSecond float64 `json:"input_video_price_per_second"`
 }
@@ -39,6 +43,7 @@ type VideoPerSecondRate struct {
 // VideoPricingConfig configures per-second video billing for a public model.
 // Operators can configure per-resolution tiers (480P / 720P / 1080P) and/or a flat rate.
 type VideoPricingConfig struct {
+	Currency                 string                        `json:"currency,omitempty"`
 	OutputPricePerSecond     *float64                      `json:"output_price_per_second,omitempty"`
 	InputVideoPricePerSecond *float64                      `json:"input_video_price_per_second,omitempty"`
 	Resolutions              map[string]VideoPerSecondRate `json:"resolutions,omitempty"`
@@ -60,13 +65,14 @@ func (c VideoPricingConfig) FlatRate() VideoPerSecondRate {
 		return VideoPerSecondRate{}
 	}
 	return VideoPerSecondRate{
+		Currency:                 c.Currency,
 		OutputPricePerSecond:     *c.OutputPricePerSecond,
 		InputVideoPricePerSecond: *c.InputVideoPricePerSecond,
 	}
 }
 
 func (c VideoPricingConfig) Clone() VideoPricingConfig {
-	cloned := VideoPricingConfig{}
+	cloned := VideoPricingConfig{Currency: c.Currency}
 	if c.OutputPricePerSecond != nil {
 		v := *c.OutputPricePerSecond
 		cloned.OutputPricePerSecond = &v
@@ -209,6 +215,9 @@ func InferResolutionFromModelName(modelName string) (resolution, prefix, sep str
 // are resolved from explicit Resolutions entries, sibling aliases (wan3.0-video-720p/1080p),
 // or the base model (wan3.0-video) if configured in video_per_second mode.
 func ResolveVideoPricingSnapshot(originModel string) (*VideoPricingSnapshot, bool) {
+	// Keep alias lookups and FX consistent with option updates.
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
 	if GetBillingMode(originModel) != BillingModeVideoPerSecond {
 		return nil, false
 	}
@@ -223,6 +232,7 @@ func ResolveVideoPricingSnapshot(originModel string) (*VideoPricingSnapshot, boo
 	}
 	for res, rate := range cfg.Resolutions {
 		if norm, valid := NormalizeVideoResolution(res); valid {
+			rate.Currency = cfg.Currency
 			snapshot.Rates[norm] = rate
 		}
 	}
@@ -250,6 +260,23 @@ func ResolveVideoPricingSnapshot(originModel string) (*VideoPricingSnapshot, boo
 	if len(snapshot.Rates) == 0 && snapshot.Default == nil {
 		return nil, false
 	}
+	// Tiers can originate from aliases priced in different currencies.
+	fx := operation_setting.USDExchangeRate
+	for tier, rate := range snapshot.Rates {
+		if rate.Currency == "CNY" {
+			if !validVideoFX(fx) {
+				return nil, false
+			}
+			rate.CNYPerUSD = fx
+			snapshot.Rates[tier] = rate
+		}
+	}
+	if snapshot.Default != nil && snapshot.Default.Currency == "CNY" {
+		if !validVideoFX(fx) {
+			return nil, false
+		}
+		snapshot.Default.CNYPerUSD = fx
+	}
 	return snapshot, true
 }
 
@@ -267,6 +294,7 @@ func lookupSiblingOrBaseTierRate(prefix, sep, tier string) (VideoPerSecondRate, 
 			continue
 		}
 		if rate, exists := sibCfg.Resolutions[tier]; exists {
+			rate.Currency = sibCfg.Currency
 			return rate, true
 		}
 		if sibCfg.HasFlatRate() {
@@ -276,6 +304,7 @@ func lookupSiblingOrBaseTierRate(prefix, sep, tier string) (VideoPerSecondRate, 
 	if GetBillingMode(prefix) == BillingModeVideoPerSecond {
 		if baseCfg, ok := GetVideoPricing(prefix); ok {
 			if rate, exists := baseCfg.Resolutions[tier]; exists {
+				rate.Currency = baseCfg.Currency
 				return rate, true
 			}
 			if baseCfg.HasFlatRate() {
@@ -347,6 +376,9 @@ func validateRateValue(field string, value float64) error {
 }
 
 func ValidateVideoPricingConfig(cfg VideoPricingConfig) error {
+	if cfg.Currency != "" && cfg.Currency != "USD" && cfg.Currency != "CNY" {
+		return fmt.Errorf("unsupported video currency %q", cfg.Currency)
+	}
 	hasOut := cfg.OutputPricePerSecond != nil
 	hasIn := cfg.InputVideoPricePerSecond != nil
 	if hasOut != hasIn {
@@ -362,6 +394,9 @@ func ValidateVideoPricingConfig(cfg VideoPricingConfig) error {
 	}
 	seenResolutions := make(map[string]struct{}, len(cfg.Resolutions))
 	for rawRes, rate := range cfg.Resolutions {
+		if rate.Currency != "" || rate.CNYPerUSD != 0 {
+			return fmt.Errorf("set currency at model level only")
+		}
 		norm, ok := NormalizeVideoResolution(rawRes)
 		if !ok {
 			return fmt.Errorf("unsupported video resolution %q (expected 480P, 720P, or 1080P)", rawRes)
@@ -392,7 +427,28 @@ func ValidateVideoPricingJSON(raw string) error {
 	if err := common.UnmarshalJsonStr(trimmed, &parsed); err != nil {
 		return fmt.Errorf("invalid video_pricing JSON: %w", err)
 	}
+	// Legacy USD tiers allow an omitted price to mean zero. CNY rates
+	// require both values, including an explicit zero for a free component.
+	var explicit map[string]struct {
+		Resolutions map[string]struct {
+			Output *float64 `json:"output_price_per_second"`
+			Input  *float64 `json:"input_video_price_per_second"`
+		} `json:"resolutions"`
+	}
 	for modelName, cfg := range parsed {
+		if cfg.Currency == "CNY" && len(cfg.Resolutions) > 0 {
+			if explicit == nil {
+				if err := common.UnmarshalJsonStr(trimmed, &explicit); err != nil {
+					return fmt.Errorf("invalid CNY pricing: %w", err)
+				}
+			}
+			for tier := range cfg.Resolutions {
+				r := explicit[modelName].Resolutions[tier]
+				if r.Output == nil || r.Input == nil {
+					return fmt.Errorf("video_pricing[%s] %s requires both CNY rates", modelName, tier)
+				}
+			}
+		}
 		if strings.TrimSpace(modelName) == "" {
 			return fmt.Errorf("video_pricing contains an empty model name")
 		}
@@ -425,6 +481,49 @@ func ValidateBillingModeJSON(raw string) error {
 	return nil
 }
 
+func validVideoFX(fx float64) bool {
+	return fx > 0 && !math.IsInf(fx, 0) && !math.IsInf(maxVideoPricePerSecondUSD/fx, 0)
+}
+
+// USDVideoPricing keeps the public pricing API in USD. Never use these
+// display values for billing or write them back into the original config.
+func USDVideoPricing(model string) (VideoPricingConfig, bool) {
+	cfg, ok := GetVideoPricing(model)
+	if !ok || cfg.Currency != "CNY" {
+		return cfg, ok
+	}
+	fx := operation_setting.USDExchangeRate
+	if !validVideoFX(fx) {
+		return VideoPricingConfig{}, false
+	}
+	cfg.Currency = ""
+	if cfg.HasFlatRate() {
+		*cfg.OutputPricePerSecond /= fx
+		*cfg.InputVideoPricePerSecond /= fx
+	}
+	for tier, rate := range cfg.Resolutions {
+		rate.OutputPricePerSecond /= fx
+		rate.InputVideoPricePerSecond /= fx
+		cfg.Resolutions[tier] = rate
+	}
+	return cfg, true
+}
+
+// OutputUSD is the compatibility model_price field for logs and reporting.
+func (r VideoPerSecondRate) OutputUSD() float64 {
+	if r.Currency == "CNY" && validVideoFX(r.CNYPerUSD) {
+		return r.OutputPricePerSecond / r.CNYPerUSD
+	}
+	return r.OutputPricePerSecond
+}
+
+func (r VideoPerSecondRate) Symbol() string {
+	if r.Currency == "CNY" {
+		return "¥"
+	}
+	return "$"
+}
+
 // CalculateVideoPerSecondQuota computes exact quota for output + optional input reference video
 // seconds using decimal arithmetic and half-away-from-zero rounding with saturation auditing.
 func CalculateVideoPerSecondQuota(
@@ -452,15 +551,29 @@ func CalculateVideoPerSecondQuota(
 		return 0, nil, fmt.Errorf("invalid group ratio: %v", groupRatio)
 	}
 
-	outputUSD := decimal.NewFromFloat(outputSeconds).Mul(decimal.NewFromFloat(rate.OutputPricePerSecond))
-	inputUSD := decimal.Zero
+	outputAmount := decimal.NewFromFloat(outputSeconds).Mul(decimal.NewFromFloat(rate.OutputPricePerSecond))
+	inputAmount := decimal.Zero
 	if hasInputVideo && inputVideoSeconds > 0 {
-		inputUSD = decimal.NewFromFloat(inputVideoSeconds).Mul(decimal.NewFromFloat(rate.InputVideoPricePerSecond))
+		inputAmount = decimal.NewFromFloat(inputVideoSeconds).Mul(decimal.NewFromFloat(rate.InputVideoPricePerSecond))
 	}
-	totalQuota := outputUSD.Add(inputUSD).
+	totalQuota := outputAmount.Add(inputAmount).
 		Mul(decimal.NewFromFloat(common.QuotaPerUnit)).
 		Mul(decimal.NewFromFloat(groupRatio))
 
+	switch rate.Currency {
+	case "CNY":
+		if !validVideoFX(rate.CNYPerUSD) {
+			return 0, nil, fmt.Errorf("invalid frozen CNY exchange rate")
+		}
+		// Round only the final wallet units, never the USD unit price.
+		totalQuota = totalQuota.DivRound(decimal.NewFromFloat(rate.CNYPerUSD), 0)
+	case "", "USD":
+		if rate.CNYPerUSD != 0 {
+			return 0, nil, fmt.Errorf("unexpected exchange rate for USD")
+		}
+	default:
+		return 0, nil, fmt.Errorf("invalid video billing currency")
+	}
 	quota, clamp := common.QuotaFromDecimalChecked(totalQuota)
 	return quota, clamp, nil
 }

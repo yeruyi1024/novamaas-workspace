@@ -143,7 +143,7 @@ const modelJsonFields: Array<{
     name: 'VideoPricing',
     labelKey: 'Video per-second pricing',
     descriptionKey:
-      'JSON map of model → per-second USD output and input reference video rates by resolution.',
+      'Set currency to CNY for yuan rates. Omit currency for USD.',
   },
 ]
 
