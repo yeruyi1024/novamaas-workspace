@@ -257,3 +257,39 @@ func TestSettleVideoPerSecondTask_BGWHCMScenarios(t *testing.T) {
 	assert.True(t, portalAuth.Load())
 	assert.False(t, cdnAuth.Load())
 }
+
+func TestSettleVideoPerSecondTask_BGWHCMHappyWanTrailingFrame(t *testing.T) {
+	for _, tc := range []struct {
+		name, upstream string
+		ms             uint32
+		want           int
+		entries        int64
+	}{
+		{"standard", "happywan", 5042, 250000, 0},
+		{"prime", "happywan-prime", 5042, 250000, 0},
+		{"shorter clip", "happywan", 3042, 150000, 1},
+		{"longer clip", "happywan", 6042, 300000, 1},
+		{"outside tolerance", "happywan", 5043, 252150, 1},
+		{"other model", "wan3.0-video", 5042, 252100, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupVideoBillingSettlementDB(t)
+			mp4 := testmedia.MP4(1000, tc.ms, 0, 1280, 720, true, 128*1024)
+			useMockProbeTransport(t, map[string]http.Handler{
+				"cdn.bgw.test": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					http.ServeContent(w, r, "clip.mp4", time.Unix(0, 0), bytes.NewReader(mp4))
+				}),
+			})
+			task := newVideoSettlementTask(t, db, 250000, model.VideoPerSecondBillingContext{PreConsumeOutputSeconds: 5})
+			task.Platform = "bgwhcm"
+			task.Properties.UpstreamModelName = tc.upstream
+			require.NoError(t, db.Create(task).Error)
+			channel := &model.Channel{Id: 11, Type: constant.ChannelTypeBGWHCM}
+			settleTaskBillingOnCompleteWithChannel(context.Background(), channel, nil, task,
+				&relaycommon.TaskInfo{VideoUsage: &relaycommon.TaskVideoUsage{RawOutputURL: "https://cdn.bgw.test/clip.mp4"}})
+			require.Equal(t, "settled", task.PrivateData.BillingContext.VideoBilling.SettlementStatus)
+			assert.Equal(t, tc.want, task.Quota)
+			assertVideoSettlementBalance(t, db, task, 1000000+250000-tc.want, tc.entries)
+		})
+	}
+}

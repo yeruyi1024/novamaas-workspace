@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"sort"
 	"strings"
@@ -863,6 +864,23 @@ func settleVideoPerSecondTask(ctx context.Context, ch *model.Channel, task *mode
 	if actualOutputSeconds <= 0 || actualOutputSeconds > float64(relaycommon.MaxTaskDurationSeconds) {
 		failVideoPerSecondSettlement(ctx, task, vb, fmt.Sprintf("actual output video duration %.3fs out of valid bounds", actualOutputSeconds))
 		return
+	}
+
+	// BGWHCM bills HappyWan clips at whole seconds when the container
+	// includes one trailing 24 fps frame (42 ms at millisecond precision).
+	if isBGWHCM && outputSource == "probed_output_media" {
+		name := task.Properties.UpstreamModelName
+		if name == "" {
+			name = taskModelName(task)
+		}
+		switch strings.ToLower(name) {
+		case "happywan", "happywan-prime", "happywan-480p", "happywan-720p", "happywan-1080p",
+			"happywan-prime-480p", "happywan-prime-720p", "happywan-prime-1080p":
+			whole := math.Floor(actualOutputSeconds)
+			if whole > 0 && actualOutputSeconds <= whole+0.042 {
+				actualOutputSeconds = whole
+			}
+		}
 	}
 
 	snapshot := vb.Snapshot(taskModelName(task))
