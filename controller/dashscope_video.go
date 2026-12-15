@@ -37,26 +37,30 @@ func DashScopeTaskFetch(c *gin.Context) {
 			base = constant.ChannelBaseURLs[ch.Type]
 		}
 		a := ali.NativeAdaptor{}
-		resp, err := a.FetchTask(base, task.PrivateData.Key, map[string]any{"task_id": task.GetUpstreamTaskID()}, ch.GetSetting().Proxy)
-		if err != nil {
-			c.AbortWithStatus(http.StatusBadGateway)
-			return
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			if resp.StatusCode == http.StatusTooManyRequests {
-				c.AbortWithStatus(429)
-			} else {
-				c.AbortWithStatus(502)
+		resp, err := a.FetchTask(base, task.PrivateData.Key, map[string]any{"task_id": task.GetUpstreamTaskID(), "realtime": true}, ch.GetSetting().Proxy)
+		// If the shared query budget is exhausted, keep the last persisted
+		// PENDING/RUNNING snapshot. Only the worker settles the task.
+		if err != ali.ErrQueryBusy {
+			if err != nil {
+				c.AbortWithStatus(http.StatusBadGateway)
+				return
 			}
-			return
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				if resp.StatusCode == http.StatusTooManyRequests {
+					c.AbortWithStatus(429)
+				} else {
+					c.AbortWithStatus(502)
+				}
+				return
+			}
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				c.AbortWithStatus(http.StatusBadGateway)
+				return
+			}
+			raw = a.SanitizeTaskData(id, body)
 		}
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			c.AbortWithStatus(http.StatusBadGateway)
-			return
-		}
-		raw = a.SanitizeTaskData(id, body)
 	}
 	var data map[string]any
 	if common.Unmarshal(raw, &data) != nil || data == nil {

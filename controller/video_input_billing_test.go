@@ -447,6 +447,7 @@ func TestHappyWanDashScopeAndPortalRefundIsolation(t *testing.T) {
 			polls++
 			switch polls {
 			case 1:
+				w.Header().Set("Retry-After", "1")
 				w.WriteHeader(http.StatusTooManyRequests)
 			case 2:
 				_, _ = fmt.Fprintf(w, `{"output":{"task_id":%q,"task_status":"UNKNOWN"}}`, vendorID)
@@ -465,8 +466,13 @@ func TestHappyWanDashScopeAndPortalRefundIsolation(t *testing.T) {
 	rec := submitVideoTask(t, "/v1/videos", `{"model":"happywan","prompt":"boat","duration":2}`, user, token, ch, "happywan")
 	require.Equal(t, 200, rec.Code)
 	id := gjson.GetBytes(rec.Body.Bytes(), "id").String()
-	for _, want := range []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusQueued, model.TaskStatusFailure} {
+	// A second pass during Retry-After must neither query nor refund.
+	for i, want := range []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusQueued, model.TaskStatusQueued, model.TaskStatusFailure} {
+		if i == 2 {
+			time.Sleep(time.Second) // resume after the mock provider's Retry-After
+		}
 		service.RunTaskPollingOnce(context.Background(), nil)
+		require.Equal(t, []int{1, 1, 2, 3}[i], polls)
 		var row model.Task
 		require.NoError(t, db.Where("task_id = ?", id).First(&row).Error)
 		require.Equal(t, want, row.Status)

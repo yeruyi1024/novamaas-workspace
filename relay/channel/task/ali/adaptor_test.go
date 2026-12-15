@@ -752,8 +752,8 @@ func TestHappyWanLookupCacheIsolation(t *testing.T) {
 		_, _ = io.WriteString(w, `{"output":{"task_id":"example","task_status":"RUNNING"}}`)
 	}))
 	defer upstream.Close()
-	for i, key := range []string{"a", "a", "b", "invalid", "invalid"} {
-		resp, err := FetchDashScopeTask(upstream.URL, key, "example", "")
+	for i, key := range []string{"a", "a", "b", "invalid"} {
+		resp, err := FetchDashScopeTask(upstream.URL, key, "example", "", true)
 		require.NoError(t, err)
 		body, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
@@ -763,8 +763,13 @@ func TestHappyWanLookupCacheIsolation(t *testing.T) {
 		} else {
 			assert.Equal(t, "RUNNING", gjson.GetBytes(body, "output.task_status").String())
 		}
-		assert.EqualValues(t, []int{1, 1, 2, 3, 4}[i], hits.Load())
+		assert.EqualValues(t, []int{1, 1, 2, 3}[i], hits.Load())
 	}
-	_, err := FetchDashScopeTask(upstream.URL, "a", "other", "")
+	// A 429 pauses queries for this credential, even for another task and
+	// from the background worker. Other credentials remain independent.
+	_, err := FetchDashScopeTask(upstream.URL+"/", "invalid", "other", "", false)
+	require.ErrorIs(t, err, ErrQueryBusy)
+	assert.EqualValues(t, 3, hits.Load())
+	_, err = FetchDashScopeTask(upstream.URL, "a", "other", "", false)
 	require.Error(t, err)
 }

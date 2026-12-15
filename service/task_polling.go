@@ -436,7 +436,7 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 		seen := make(map[string]bool)
 		var workers sync.WaitGroup
 		defer workers.Wait()
-		slots := make(chan struct{}, 6)
+		slots := make(chan struct{}, constant.DashScopeQueryConcurrency)
 		for _, id := range taskIds {
 			// A worker may already be updating the task's billing snapshot.
 			if seen[id] {

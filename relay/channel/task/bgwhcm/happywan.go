@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/task/ali"
@@ -45,8 +47,12 @@ func handleHappyWanSubmit(resp *http.Response, reqErr error, publicID string) (s
 	return fail(http.StatusBadGateway, "submit_status_unknown", "HappyWan submission status unknown; do not resubmit automatically")
 }
 
-func fetchHappyWanVideo(base, key, id, proxy string) (*http.Response, error) {
-	resp, err := ali.FetchDashScopeTask(base, key, id, proxy)
+func fetchHappyWanVideo(base, key, id, proxy string, realtime bool) (*http.Response, error) {
+	base = strings.TrimSpace(base)
+	if base == "" {
+		base = constant.ChannelBaseURLs[constant.ChannelTypeBGWHCM]
+	}
+	resp, err := ali.FetchDashScopeTask(base, key, id, proxy, realtime)
 	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return resp, err
 	}

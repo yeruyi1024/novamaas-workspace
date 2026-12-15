@@ -203,7 +203,8 @@ func (a *NativeAdaptor) WriteSubmitResponse(c *gin.Context, info *relaycommon.Re
 
 func (a *NativeAdaptor) FetchTask(base, key string, body map[string]any, proxy string) (*http.Response, error) {
 	id, _ := body["task_id"].(string)
-	resp, err := FetchDashScopeTask(base, key, id, proxy)
+	realtime, _ := body["realtime"].(bool)
+	resp, err := FetchDashScopeTask(base, key, id, proxy, realtime)
 	if err == errUnknownTask {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"output":{"task_status":"UNKNOWN"}}`))}, nil
 	}

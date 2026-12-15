@@ -734,7 +734,8 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 	}
 
 	if shared, _ := body["dashscope"].(bool); shared {
-		return FetchDashScopeTask(baseUrl, key, taskID, proxy)
+		realtime, _ := body["realtime"].(bool)
+		return FetchDashScopeTask(baseUrl, key, taskID, proxy, realtime)
 	}
 	uri := fmt.Sprintf("%s/api/v1/tasks/%s", baseUrl, taskID)
 

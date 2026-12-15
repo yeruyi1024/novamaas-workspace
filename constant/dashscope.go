@@ -1,9 +1,10 @@
 package constant
 
 const (
-	TaskPlatformDashScope TaskPlatform = "dashscope-video"
-	DashScopeVideoPath                 = "/api/v1/services/aigc/video-generation/video-synthesis"
-	DashScopeTasksPath                 = "/api/v1/tasks/"
+	DashScopeQueryConcurrency              = 4
+	TaskPlatformDashScope     TaskPlatform = "dashscope-video"
+	DashScopeVideoPath                     = "/api/v1/services/aigc/video-generation/video-synthesis"
+	DashScopeTasksPath                     = "/api/v1/tasks/"
 )
 
 func DashScopeChannelMatchesPath(channelType int, path string) bool {

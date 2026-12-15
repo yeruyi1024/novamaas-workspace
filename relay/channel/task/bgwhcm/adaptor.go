@@ -961,6 +961,10 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 	if !ok {
 		return nil, fmt.Errorf("invalid task_id")
 	}
+	if id, ok := strings.CutPrefix(taskID, dashScopeTaskPrefix); ok {
+		realtime, _ := body["realtime"].(bool)
+		return fetchHappyWanVideo(baseUrl, key, id, proxy, realtime)
+	}
 	return a.fetchJobWithOptions(baseUrl, key, taskID, proxy, false)
 }
 
@@ -972,9 +976,6 @@ func (a *TaskAdaptor) fetchJobWithOptions(baseUrl, key, taskID, proxy string, fu
 	trimmedBase := strings.TrimRight(strings.TrimSpace(baseUrl), "/")
 	if trimmedBase == "" {
 		trimmedBase = constant.ChannelBaseURLs[constant.ChannelTypeBGWHCM]
-	}
-	if id, ok := strings.CutPrefix(trimmedID, dashScopeTaskPrefix); ok {
-		return fetchHappyWanVideo(trimmedBase, key, id, proxy)
 	}
 	uri := fmt.Sprintf("%s/api/portal/jobs/%s", trimmedBase, url.PathEscape(trimmedID))
 	if full {

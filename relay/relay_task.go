@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel"
+	"github.com/QuantumNous/new-api/relay/channel/task/ali"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	"github.com/QuantumNous/new-api/relay/channel/task/wan3common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -838,7 +839,11 @@ func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
 		"task_id":   task.GetUpstreamTaskID(),
 		"action":    task.Action,
 		"dashscope": dashScope,
+		"realtime":  true,
 	}, proxy)
+	if errors.Is(err, ali.ErrQueryBusy) && !bgHappy && !isOpenAIVideoAPI {
+		return marshalRealtimeVideo(task, adaptor, task.Data)
+	}
 	if err != nil || resp == nil {
 		return nil
 	}

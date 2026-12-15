@@ -36,7 +36,7 @@ var dashScopeQueries singleflight.Group
 
 // FetchDashScopeTask coalesces dashboard, API and worker lookups. Each caller
 // gets an independent body. Never cache HTTP errors or unidentified results.
-func FetchDashScopeTask(base, key, id, proxy string) (*http.Response, error) {
+func FetchDashScopeTask(base, key, id, proxy string, realtime bool) (*http.Response, error) {
 	if !ValidTaskID(id) {
 		return nil, fmt.Errorf("invalid DashScope task ID")
 	}
@@ -50,17 +50,27 @@ func FetchDashScopeTask(base, key, id, proxy string) (*http.Response, error) {
 		if err != nil {
 			return nil, err
 		}
-		req, err := http.NewRequest(http.MethodGet, uri, nil)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil)
 		if err != nil {
 			return nil, err
 		}
 		req.Header.Set("Authorization", "Bearer "+key)
 		req.Header.Set("Accept", "application/json")
+		budget := budgetFor(base, key)
+		if err := budget.acquire(ctx, realtime); err != nil {
+			return nil, err
+		}
+		defer budget.release()
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil, err
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusTooManyRequests {
+			budget.pause(resp.Header.Get("Retry-After"))
+		}
 		const limit = 4 << 20
 		body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		if err != nil || len(body) > limit {
@@ -87,7 +97,15 @@ func FetchDashScopeTask(base, key, id, proxy string) (*http.Response, error) {
 				return nil, fmt.Errorf("unrecognized DashScope task status")
 			}
 			if len(reply.body) <= 32<<10 {
-				dashScopeReplies.Set(cacheKey, reply)
+				switch data.Output.TaskStatus {
+				case "PENDING":
+					dashScopeReplies.SetWithTTL(cacheKey, reply, 15*time.Second)
+				case "RUNNING":
+					dashScopeReplies.Set(cacheKey, reply)
+				default:
+					// Keep a client-observed final result until the worker can settle it.
+					dashScopeReplies.SetWithTTL(cacheKey, reply, time.Minute)
+				}
 			}
 		}
 		return reply, nil
