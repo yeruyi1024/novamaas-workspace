@@ -113,6 +113,11 @@ func TestClearLibraryFailuresDeletesUnusableAssetsAndKeepsUsableOnes(t *testing.
 	require.NoError(t, db.First(&untouched, untouched.ID).Error)
 	assert.Equal(t, model.AssetReplicaStatusFailed, untouched.Status, "another account's failures are not touched")
 
+	backfillMissingAssets(cleared.ID, true)
+	libraryFills.wg.Wait()
+	require.NoError(t, db.First(&neverAccepted, neverAccepted.ID).Error)
+	assert.Equal(t, model.AssetReplicaStatusDeleted, neverAccepted.Status, "automatic backfill must not revive an explicitly cleared copy")
+
 	require.NoError(t, QueueLibrarySync(cleared.ID))
 	libraryFills.wg.Wait()
 	require.NoError(t, db.First(&neverAccepted, neverAccepted.ID).Error)
@@ -156,6 +161,9 @@ func TestUpstreamDeletionStopsRetryingAfterAboutADay(t *testing.T) {
 	var gaveUp, retrying model.AssetReplica
 	require.NoError(t, db.First(&gaveUp, replicas[0].ID).Error)
 	assert.Equal(t, model.AssetReplicaStatusDeleted, gaveUp.Status, "the last allowed failure closes the deletion")
+	assert.Contains(t, gaveUp.LastError, "unconfirmed")
+	assert.Equal(t, "gone-copy", gaveUp.UpstreamAssetID)
+	assert.Zero(t, gaveUp.NextSyncAt)
 	require.NoError(t, db.First(&retrying, replicas[1].ID).Error)
 	assert.Equal(t, model.AssetReplicaStatusDeleting, retrying.Status)
 	assert.Equal(t, 1, retrying.Attempts)

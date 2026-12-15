@@ -96,6 +96,7 @@ type AssetChannelConfig struct {
 	LibraryID            int    `json:"library_id" gorm:"index;default:0"`
 	RateLimitLibraryID   int    `json:"-" gorm:"-"`
 	DeleteRequestedAt    int64  `json:"-" gorm:"-"`
+	AuthRejectedAt       int64  `json:"-" gorm:"bigint;default:0"`
 	Enabled              bool   `json:"enabled"`
 	Protocol             string `json:"protocol" gorm:"type:varchar(32)"`
 	AuthType             string `json:"auth_type" gorm:"type:varchar(16)"`
@@ -149,7 +150,7 @@ type AssetReplica struct {
 	AssetID           int64  `json:"-" gorm:"uniqueIndex:idx_asset_channel,priority:1;uniqueIndex:idx_asset_library,priority:1"`
 	ChannelID         int    `json:"channel_id,omitempty" gorm:"default:null;uniqueIndex:idx_asset_channel,priority:2;index"`
 	LibraryID         *int   `json:"library_id,omitempty" gorm:"uniqueIndex:idx_asset_library,priority:2;index"`
-	UpstreamAssetID   string `json:"upstream_asset_id,omitempty" gorm:"type:varchar(255)"`
+	UpstreamAssetID   string `json:"upstream_asset_id,omitempty" gorm:"type:varchar(255);index"`
 	Operation         string `json:"-" gorm:"type:varchar(16);index"`
 	Status            string `json:"status" gorm:"type:varchar(32);index:idx_asset_replicas_work,priority:1"`
 	Progress          int    `json:"progress"`
@@ -329,10 +330,9 @@ func queueAssetReplicas(tx *gorm.DB, assetID int64, channelIDs []int, retryFaile
 		}
 		if createResult.RowsAffected > 0 {
 			activated = true
-		} else {
-			// A copy an administrator cleared from this account (see
-			// ClearAssetReplicaFailure) counts as missing and comes back as a
-			// fresh upload whenever the account is filled again.
+		} else if retryFailed {
+			// Only explicit synchronization can bring a cleared copy back.
+			// Linking a channel or resuming automatic backfill must respect removal.
 			revive := tx.Model(&AssetReplica{}).Where("asset_id = ? AND operation = ? AND status = ?", assetID, AssetReplicaOperationDelete, AssetReplicaStatusDeleted)
 			if replica.LibraryID != nil {
 				revive = revive.Where("library_id = ?", *replica.LibraryID)
@@ -487,6 +487,18 @@ func ClaimAssetReplicas(now int64, leaseUntil int64, lockedBy string, limit int)
 	return claimed, nil
 }
 
+// ReleaseAssetReplica hands back a lease without counting a provider failure.
+// A removal may have overtaken the claim and must take precedence.
+func ReleaseAssetReplica(id int64, owner, previousStatus string) error {
+	if owner == "" {
+		return errors.New("asset replica synchronization owner is required")
+	}
+	return DB.Model(&AssetReplica{}).Where("id = ? AND locked_by = ?", id, owner).Updates(map[string]any{
+		"status":    gorm.Expr("CASE WHEN operation = ? THEN ? ELSE ? END", AssetReplicaOperationDelete, AssetReplicaStatusDeleting, previousStatus),
+		"locked_by": "", "lease_until": 0,
+	}).Error
+}
+
 func FinishAssetReplica(id int64, lockedBy string, status string, progress int, upstreamAssetID string, nextSyncAt int64, lastError string, operation ...string) error {
 	return DB.Transaction(func(tx *gorm.DB) error {
 		asset, replica, err := lockAssetReplica(tx, id)
@@ -518,24 +530,44 @@ func FinishAssetReplica(id int64, lockedBy string, status string, progress int, 
 		}
 		if status == AssetReplicaStatusFailed && !startsDeletion {
 			updates["attempts"] = gorm.Expr("attempts + ?", 1)
-		} else if status == AssetReplicaStatusActive && !deletion {
-			updates["attempts"] = 0
+		} else if !deletion && progress == 100 && (status == AssetReplicaStatusActive || status == AssetReplicaStatusProcessing) {
+			// A review can keep a previously usable copy active during transient errors.
+			if lastError != "" {
+				updates["attempts"] = gorm.Expr("attempts + ?", 1)
+			} else {
+				updates["attempts"] = 0
+			}
 		}
 		if err := tx.Model(replica).Updates(updates).Error; err != nil {
 			return err
 		}
-		if status == AssetReplicaStatusFailed && nextSyncAt == 0 && asset.Status == AssetStatusProcessing && !deletion {
-			var remaining int64
-			if err := tx.Model(&AssetReplica{}).Where("asset_id = ? AND status NOT IN ? AND NOT (status = ? AND next_sync_at = 0)", asset.ID,
-				[]string{AssetReplicaStatusDeleted, AssetReplicaStatusRejected}, AssetReplicaStatusFailed).Count(&remaining).Error; err != nil {
-				return err
-			}
-			if remaining == 0 {
-				return tx.Model(asset).Updates(map[string]any{"status": AssetStatusSyncFailed, "updated_at": now}).Error
-			}
+		if status == AssetReplicaStatusFailed && nextSyncAt == 0 && !deletion {
+			return failAssetIfNoCopyCanFinish(tx, asset, now, true)
 		}
 		return nil
 	})
+}
+
+// failAssetIfNoCopyCanFinish marks a processing or ready asset as failed once none of
+// its copies can still finish synchronizing, so it can be retried or cleared.
+// Copies being deleted (for example with their resource account) no longer
+// count, while copies paused on a disabled account still do.
+func failAssetIfNoCopyCanFinish(tx *gorm.DB, asset *MediaAsset, now int64, syncFailure bool) error {
+	// Intentionally removing an account does not invalidate a ready local asset.
+	if asset.Status != AssetStatusProcessing && !(syncFailure && asset.Status == AssetStatusReady) {
+		return nil
+	}
+	var remaining int64
+	if err := tx.Model(&AssetReplica{}).Where("asset_id = ? AND operation = ? AND status NOT IN ? AND NOT (status = ? AND next_sync_at = 0)",
+		asset.ID, AssetReplicaOperationSync, []string{AssetReplicaStatusDeleted, AssetReplicaStatusDeleting, AssetReplicaStatusRejected},
+		AssetReplicaStatusFailed).Count(&remaining).Error; err != nil {
+		return err
+	}
+	if remaining > 0 {
+		return nil
+	}
+	asset.Status = AssetStatusSyncFailed
+	return tx.Model(asset).Updates(map[string]any{"status": AssetStatusSyncFailed, "updated_at": now}).Error
 }
 
 // ActivateAssetReplicaWithTx marks an upstream replica usable and promotes a

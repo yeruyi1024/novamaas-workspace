@@ -229,3 +229,63 @@ func runSyncPass(runnerID string) {
 		}
 	}
 }
+
+func TestReviewStopsOnMissingOrRepeatedFailure(t *testing.T) {
+	for _, tc := range []struct {
+		code, tries int
+		wantID      string
+	}{
+		{404, 1, ""}, {503, 3, "remote"},
+	} {
+		t.Run(fmt.Sprint(tc.code), func(t *testing.T) {
+			db := setupAssetLibraryTestDB(t)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodGet, r.Method)
+				http.Error(w, "provider error", tc.code)
+			}))
+			defer server.Close()
+			seedSyncChannel(t, 7411, 1000000, model.AssetChannelProtocolYoufangREST, server.URL)
+			copy := seedSyncReplicas(t, 7411, model.AssetReplica{Status: model.AssetReplicaStatusActive, Progress: 100, UpstreamAssetID: "remote"})[0]
+			require.NoError(t, db.Model(&model.MediaAsset{}).Where("id = ?", copy.AssetID).Update("status", model.AssetStatusReady).Error)
+			for i := 1; i <= tc.tries; i++ {
+				require.NoError(t, db.Model(&copy).Update("next_sync_at", 0).Error)
+				runSyncPass("review-failure")
+				require.NoError(t, db.First(&copy, copy.ID).Error)
+				assert.Equal(t, i, copy.Attempts)
+				if i < tc.tries {
+					require.Equal(t, model.AssetReplicaStatusActive, copy.Status)
+					require.Positive(t, copy.NextSyncAt)
+				}
+			}
+			assert.Equal(t, model.AssetReplicaStatusFailed, copy.Status)
+			assert.Zero(t, copy.NextSyncAt)
+			assert.Equal(t, tc.wantID, copy.UpstreamAssetID)
+			var asset model.MediaAsset
+			require.NoError(t, db.First(&asset, copy.AssetID).Error)
+			assert.Equal(t, model.AssetStatusSyncFailed, asset.Status)
+			due, err := model.ClaimAssetReplicas(common.GetTimestamp()+86400, common.GetTimestamp()+86500, "later", 5)
+			require.NoError(t, err)
+			assert.Empty(t, due)
+		})
+	}
+}
+
+func TestAuthFailurePausesAccountUntilEdited(t *testing.T) {
+	db := setupAssetLibraryTestDB(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unauthorized", 401)
+	}))
+	defer server.Close()
+	seedSyncChannel(t, 7412, 1000000, model.AssetChannelProtocolVolcAction, server.URL)
+	seedSyncReplicas(t, 7412, model.AssetReplica{Status: model.AssetReplicaStatusActive, Progress: 100, UpstreamAssetID: "first"}, model.AssetReplica{Status: model.AssetReplicaStatusActive, Progress: 100, UpstreamAssetID: "second"})
+	runSyncPass("auth")
+	var n int64
+	count := func() int64 {
+		require.NoError(t, db.Model(&model.AssetReplica{}).Where("attempts > 0").Count(&n).Error)
+		return n
+	}
+	assert.EqualValues(t, 1, count())
+	require.NoError(t, db.Model(&model.AssetChannelConfig{}).Where("channel_id = ?", 7412).Update("updated_at", common.GetTimestamp()+1).Error)
+	runSyncPass("edited")
+	assert.EqualValues(t, 2, count())
+}

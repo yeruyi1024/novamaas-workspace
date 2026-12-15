@@ -186,7 +186,7 @@ func buildLibraryViews(libraries []model.AssetLibraryConnection) ([]LibraryConne
 			missing = 0
 		}
 		credentialStatus := "available"
-		if _, err := decryptChannelCredential(library.EncryptedCredential); err != nil {
+		if _, err := decryptChannelCredential(library.EncryptedCredential); err != nil || library.AuthRejectedAt > 0 {
 			credentialStatus = "unavailable"
 		}
 		result = append(result, LibraryConnectionView{
@@ -509,6 +509,7 @@ func sameLibraryIdentityConfig(first, second model.AssetChannelConfig) bool {
 		config.LibraryID = 0
 		config.RateLimitLibraryID = 0
 		config.DeleteRequestedAt = 0
+		config.AuthRejectedAt = 0
 		config.Enabled = false
 		config.QPM = 0
 		config.AccessKeyHint = ""
@@ -632,7 +633,15 @@ func TestLibraryConnection(ctx context.Context, libraryID int, input *LibraryCon
 	if err != nil {
 		return err
 	}
-	return client.test(withRequestLogContext(ctx, "test", 0, 0))
+	if err := client.test(withRequestLogContext(ctx, "test", 0, 0)); err != nil {
+		return err
+	}
+	// A test of unrelated, unsaved credentials must not resume a blocked account.
+	if library != nil && library.AuthRejectedAt > 0 && sameLibraryIdentityConfig(library.ProviderConfig(0), config) {
+		return model.DB.Model(library).Where("auth_rejected_at = ? AND updated_at = ?", library.AuthRejectedAt, library.UpdatedAt).
+			UpdateColumn("auth_rejected_at", 0).Error
+	}
+	return nil
 }
 
 type LibraryFailureCleanup struct {
@@ -854,7 +863,7 @@ func backfillMissingAssets(libraryID int, resume bool) {
 // scheduling fields only and never touches stored credentials.
 func assetSyncConfigs() ([]model.AssetChannelConfig, error) {
 	var libraries []model.AssetLibraryConnection
-	if err := model.DB.Select("id", "enabled", "qpm", "rate_limit_library_id", "delete_requested_at").Find(&libraries).Error; err != nil {
+	if err := model.DB.Select("id", "enabled", "qpm", "rate_limit_library_id", "delete_requested_at", "auth_rejected_at").Find(&libraries).Error; err != nil {
 		return nil, err
 	}
 	var linkedIDs []int
@@ -875,11 +884,11 @@ func assetSyncConfigs() ([]model.AssetChannelConfig, error) {
 		if budget, ok := budgets[library.RateLimitLibraryID]; ok {
 			qpm = budget
 		}
-		configs = append(configs, model.AssetChannelConfig{LibraryID: library.ID, RateLimitLibraryID: library.RateLimitLibraryID, DeleteRequestedAt: library.DeleteRequestedAt, QPM: qpm, Enabled: library.Enabled && linked[library.ID]})
+		configs = append(configs, model.AssetChannelConfig{LibraryID: library.ID, RateLimitLibraryID: library.RateLimitLibraryID, DeleteRequestedAt: library.DeleteRequestedAt, QPM: qpm, AuthRejectedAt: library.AuthRejectedAt, Enabled: library.Enabled && linked[library.ID]})
 	}
 	// Configurations that predate shared libraries stay usable until migrated.
 	var legacy []model.AssetChannelConfig
-	if err := model.DB.Select("channel_id", "qpm").Where("(library_id = ? OR library_id IS NULL) AND protocol <> ?", 0, "").Find(&legacy).Error; err != nil {
+	if err := model.DB.Select("channel_id", "qpm", "updated_at", "auth_rejected_at").Where("(library_id = ? OR library_id IS NULL) AND protocol <> ?", 0, "").Find(&legacy).Error; err != nil {
 		return nil, err
 	}
 	return append(configs, legacy...), nil
@@ -900,12 +909,13 @@ func DeleteLibraryConnection(libraryID int) error {
 	return err
 }
 
-// A duplicate upstream ID can still serve another account. Removing the local
-// reference is sufficient in that case; deleting upstream would break its user.
-func upstreamAssetIsShared(config model.AssetChannelConfig, upstreamID string) (bool, error) {
+// An upstream ID is shared only within the same provider namespace. Include
+// other pending deletions: whichever reference remains last sends DeleteAsset.
+func detachSharedAsset(config model.AssetChannelConfig, replica *model.AssetReplica) (bool, error) {
 	var references []model.AssetReplica
-	if err := model.DB.Select("library_id", "channel_id").Where("upstream_asset_id = ? AND (library_id <> ? OR library_id IS NULL) AND status <> ? AND (operation <> ? OR operation IS NULL)",
-		upstreamID, config.LibraryID, model.AssetReplicaStatusDeleted, model.AssetReplicaOperationDelete).Find(&references).Error; err != nil {
+	if err := model.DB.Select("id", "library_id", "channel_id").
+		Where("upstream_asset_id = ? AND id <> ? AND status <> ?", replica.UpstreamAssetID, replica.ID, model.AssetReplicaStatusDeleted).
+		Find(&references).Error; err != nil {
 		return false, err
 	}
 	if len(references) == 0 {
@@ -916,22 +926,29 @@ func upstreamAssetIsShared(config model.AssetChannelConfig, upstreamID string) (
 		return false, err
 	}
 	for _, reference := range references {
-		var other model.AssetChannelConfig
-		if reference.LibraryID != nil {
-			var library model.AssetLibraryConnection
-			if err := model.DB.First(&library, *reference.LibraryID).Error; err != nil {
+		sameAccount := (reference.LibraryID != nil && *reference.LibraryID == config.LibraryID) ||
+			(reference.LibraryID == nil && config.LibraryID == 0 && reference.ChannelID == config.ChannelID)
+		if !sameAccount {
+			var other model.AssetChannelConfig
+			if reference.LibraryID != nil {
+				var library model.AssetLibraryConnection
+				if err := model.DB.First(&library, *reference.LibraryID).Error; err != nil {
+					return false, err
+				}
+				other = library.ProviderConfig(0)
+			} else if err := model.DB.Where("channel_id = ?", reference.ChannelID).First(&other).Error; err != nil {
 				return false, err
 			}
-			other = library.ProviderConfig(0)
-		} else if err := model.DB.Where("channel_id = ?", reference.ChannelID).First(&other).Error; err != nil {
-			return false, err
+			otherKey, err := libraryResourceKey(other)
+			if err != nil {
+				return false, err
+			}
+			if key != otherKey {
+				continue
+			}
 		}
-		otherKey, err := libraryResourceKey(other)
-		if err != nil {
-			return false, err
-		}
-		if key == otherKey {
-			return true, nil
+		if detached, err := model.DetachSharedAssetReplica(replica, reference.ID); detached || err != nil {
+			return detached, err
 		}
 	}
 	return false, nil
