@@ -9,25 +9,25 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relay/channel/task/wan3common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 )
 
 const (
-	ChannelName                      = "bgwhcm"
-	wan3PrimeModel                   = "wan3.0-video-prime"
-	MaxPromptRunes                   = 20000
-	MaxReferenceImages               = 10
-	MaxReferenceAudios               = 5
-	MaxReferenceVideos               = 5
-	MaxReferenceVideoSeconds         = 15
-	MaxTotalMedia                    = 20
-	maxHappyWanReferenceImages       = 50
-	maxHappyWanReferenceVideos       = 10
-	maxHappyWanReferenceAudios       = 10
-	maxHappyWanTotalMedia            = maxHappyWanReferenceImages + maxHappyWanReferenceVideos + maxHappyWanReferenceAudios
-	maxHappyWanReferenceVideoSeconds = 45
-	MaxResponseBodyBytes             = 4 << 20
+	ChannelName                = "bgwhcm"
+	wan3PrimeModel             = "wan3.0-video-prime"
+	MaxPromptRunes             = 20000
+	MaxReferenceImages         = 10
+	MaxReferenceAudios         = 5
+	MaxReferenceVideos         = 5
+	MaxReferenceVideoSeconds   = 15
+	MaxTotalMedia              = 20
+	maxHappyWanReferenceImages = 50
+	maxHappyWanReferenceVideos = 10
+	maxHappyWanReferenceAudios = 10
+	maxHappyWanTotalMedia      = maxHappyWanReferenceImages + maxHappyWanReferenceVideos + maxHappyWanReferenceAudios
+	MaxResponseBodyBytes       = 4 << 20
 )
 
 var ModelList = []string{
@@ -82,48 +82,57 @@ type Media struct {
 }
 
 type JobTask struct {
-	Index       int     `json:"index"`
-	Status      string  `json:"status"`
-	Progress    *int    `json:"progress,omitempty"`
-	Seconds     float64 `json:"seconds,omitempty"`
-	GenSeconds  float64 `json:"gen_seconds,omitempty"`
-	VideoURL    string  `json:"video_url,omitempty"`
-	DownloadURL string  `json:"download_url,omitempty"`
-	ExpiresAt   string  `json:"expires_at,omitempty"`
-	Error       any     `json:"error,omitempty"`
-	ErrorCode   string  `json:"error_code,omitempty"`
-	Message     string  `json:"message,omitempty"`
+	InputSeconds *float64 `json:"input_video_duration,omitempty"`
+	Index        int      `json:"index"`
+	Status       string   `json:"status"`
+	Progress     *int     `json:"progress,omitempty"`
+	Seconds      float64  `json:"seconds,omitempty"`
+	GenSeconds   float64  `json:"gen_seconds,omitempty"`
+	VideoURL     string   `json:"video_url,omitempty"`
+	DownloadURL  string   `json:"download_url,omitempty"`
+	LastFrameURL string   `json:"last_frame_url,omitempty"`
+	ExpiresAt    string   `json:"expires_at,omitempty"`
+	Error        any      `json:"error,omitempty"`
+	ErrorCode    string   `json:"error_code,omitempty"`
+	Message      string   `json:"message,omitempty"`
 }
 
 // JobResponse intentionally omits supplier balance/cost/refund/account fields.
 type JobResponse struct {
-	Model      string    `json:"model,omitempty"`
-	ID         string    `json:"id"`
-	JobID      string    `json:"job_id,omitempty"`
-	Status     string    `json:"status,omitempty"`
-	Progress   *int      `json:"progress,omitempty"`
-	Copies     int       `json:"copies,omitempty"`
-	Tasks      []JobTask `json:"tasks,omitempty"`
-	Error      any       `json:"error,omitempty"`
-	Code       string    `json:"code,omitempty"`
-	Message    string    `json:"message,omitempty"`
-	Prompt     string    `json:"prompt,omitempty"`
-	Resolution string    `json:"resolution,omitempty"`
-	Ratio      string    `json:"ratio,omitempty"`
-	Duration   int       `json:"duration,omitempty"`
+	OutputFormat string    `json:"output_format,omitempty"`
+	FPS          int       `json:"fps,omitempty"`
+	Model        string    `json:"model,omitempty"`
+	ID           string    `json:"id"`
+	JobID        string    `json:"job_id,omitempty"`
+	Status       string    `json:"status,omitempty"`
+	Progress     *int      `json:"progress,omitempty"`
+	Copies       int       `json:"copies,omitempty"`
+	Tasks        []JobTask `json:"tasks,omitempty"`
+	Error        any       `json:"error,omitempty"`
+	Code         string    `json:"code,omitempty"`
+	Message      string    `json:"message,omitempty"`
+	Prompt       string    `json:"prompt,omitempty"`
+	Resolution   string    `json:"resolution,omitempty"`
+	Ratio        string    `json:"ratio,omitempty"`
+	Duration     int       `json:"duration,omitempty"`
 }
 
 // SanitizedTaskData is the strict whitelist persisted into Task.Data.
 type SanitizedTaskData struct {
-	ID               string `json:"id"`
-	Status           string `json:"status"`
-	Progress         int    `json:"progress"`
-	VideoURL         string `json:"video_url,omitempty"`
-	DownloadPath     string `json:"download_path,omitempty"`
-	ExpiresAt        string `json:"expires_at,omitempty"`
-	ErrorCode        string `json:"error_code,omitempty"`
-	Error            string `json:"error,omitempty"`
-	ReconcilePending bool   `json:"reconcile_pending,omitempty"`
+	InputVideoDuration *float64 `json:"input_video_duration,omitempty"`
+	OutputFormat       string   `json:"output_format,omitempty"`
+	FPS                int      `json:"fps,omitempty"`
+	Ratio              string   `json:"ratio,omitempty"`
+	ID                 string   `json:"id"`
+	Status             string   `json:"status"`
+	Progress           int      `json:"progress"`
+	VideoURL           string   `json:"video_url,omitempty"`
+	DownloadPath       string   `json:"download_path,omitempty"`
+	LastFrameURL       string   `json:"last_frame_url,omitempty"`
+	ExpiresAt          string   `json:"expires_at,omitempty"`
+	ErrorCode          string   `json:"error_code,omitempty"`
+	Error              string   `json:"error,omitempty"`
+	ReconcilePending   bool     `json:"reconcile_pending,omitempty"`
 
 	OutputVideoDuration float64 `json:"output_video_duration,omitempty"`
 	Resolution          string  `json:"resolution,omitempty"`
@@ -315,6 +324,22 @@ func SanitizeJobResponse(publicTaskID string, respBody []byte) []byte {
 		}
 		sanitized.ExpiresAt = strings.TrimSpace(item.ExpiresAt)
 		if sanitized.Status == "succeeded" {
+			if item.InputSeconds != nil && *item.InputSeconds >= 0 && *item.InputSeconds <= relaycommon.MaxTaskDurationSeconds {
+				sanitized.InputVideoDuration = item.InputSeconds
+			}
+			if job.OutputFormat == "mov" {
+				sanitized.OutputFormat = "mov"
+			}
+			if job.FPS > 0 && job.FPS <= 240 {
+				sanitized.FPS = job.FPS
+			}
+			if wan3common.ValidOutputRatio(job.Ratio) {
+				sanitized.Ratio = job.Ratio
+			}
+			frame := strings.TrimSpace(item.LastFrameURL)
+			if strings.HasPrefix(frame, "https://") && ValidatePublicMediaURL(frame) == nil {
+				sanitized.LastFrameURL = frame
+			}
 			if item.Seconds > 0 && item.Seconds <= relaycommon.MaxTaskDurationSeconds {
 				sanitized.OutputVideoDuration = item.Seconds
 			}

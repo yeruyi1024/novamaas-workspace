@@ -190,10 +190,10 @@ func RelayVolcNativeTaskList(c *gin.Context) {
 			respondVolcNativeError(c, http.StatusInternalServerError, "task_lookup_failed", "failed to list tasks")
 			return
 		}
-		if !volcNativeTaskAllowed(c, task) {
+		if !nativeTaskAllowed(c, task) {
 			continue
 		}
-		if filter := c.Query("filter.model"); filter != "" && volcNativeTaskModel(task) != filter {
+		if filter := c.Query("filter.model"); filter != "" && nativeTaskModel(task) != filter {
 			continue
 		}
 		if filter := c.Query("filter.status"); filter != "" && volcNativeTaskStatus(task) != filter {
@@ -334,7 +334,7 @@ func getVolcNativeTask(c *gin.Context) (*model.Task, bool) {
 		respondVolcNativeError(c, http.StatusNotFound, "task_not_found", "task not found")
 		return nil, false
 	}
-	if !volcNativeTaskAllowed(c, task) {
+	if !nativeTaskAllowed(c, task) {
 		respondVolcNativeError(c, http.StatusForbidden, "task_access_denied", "the token cannot access this task")
 		return nil, false
 	}
@@ -385,7 +385,7 @@ func buildVolcNativeTaskResponse(task *model.Task, taskIDCompat bool) []byte {
 	if body == nil {
 		synthesized, err := common.Marshal(gin.H{
 			"id":         task.TaskID,
-			"model":      volcNativeTaskModel(task),
+			"model":      nativeTaskModel(task),
 			"status":     volcNativeTaskStatus(task),
 			"created_at": task.CreatedAt,
 			"updated_at": task.UpdatedAt,
@@ -402,7 +402,7 @@ func buildVolcNativeTaskResponse(task *model.Task, taskIDCompat bool) []byte {
 	return body
 }
 
-func volcNativeTaskModel(task *model.Task) string {
+func nativeTaskModel(task *model.Task) string {
 	if task.Properties.OriginModelName != "" {
 		return task.Properties.OriginModelName
 	}
@@ -448,7 +448,7 @@ func respondVolcNativeError(c *gin.Context, statusCode int, code, message string
 
 // Authenticated task operations use stored ownership and token model/channel
 // restrictions, without selecting an unrelated channel from an empty GET body.
-func volcNativeTaskAllowed(c *gin.Context, task *model.Task) bool {
+func nativeTaskAllowed(c *gin.Context, task *model.Task) bool {
 	if value := common.GetContextKeyString(c, constant.ContextKeyTokenSpecificChannelId); value != "" && value != strconv.Itoa(task.ChannelId) {
 		return false
 	}
@@ -463,6 +463,6 @@ func volcNativeTaskAllowed(c *gin.Context, task *model.Task) bool {
 	if !ok {
 		return false
 	}
-	_, exists = allowed[ratio_setting.FormatMatchingModelName(volcNativeTaskModel(task))]
+	_, exists = allowed[ratio_setting.FormatMatchingModelName(nativeTaskModel(task))]
 	return exists
 }

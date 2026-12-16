@@ -6,19 +6,21 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"github.com/QuantumNous/new-api/internal/testmedia"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/testmedia"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/service"
 	storageService "github.com/QuantumNous/new-api/service/storage"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -525,15 +527,16 @@ func TestAliHappyWanAndVideoPerSecondBillingEstimate(t *testing.T) {
 	settings := config.GlobalConfig.Get("billing_setting").(*billing_setting.BillingSetting)
 	oldModes := settings.BillingMode
 	t.Cleanup(func() { settings.BillingMode = oldModes })
-	settings.BillingMode = map[string]string{"happywan": billing_setting.BillingModeVideoPerSecond}
+	settings.BillingMode = map[string]string{"happywan": billing_setting.BillingModeVideoPerSecond, "next-video": billing_setting.BillingModeVideoPerSecond}
 	rate := billing_setting.VideoPerSecondRate{OutputPricePerSecond: .10, InputVideoPricePerSecond: .04}
 	video := "data:video/mp4;base64," + base64.StdEncoding.EncodeToString(testmedia.MP4(1000, 4350, 0, 1280, 720, false, 0))
 	for _, tc := range []struct {
 		name, media, model, parameters, mapping, resolution, source, errorCode string
 		reserve, probed, output                                                float64
 	}{
-		{name: "auto probes fractional media", model: "happywan", media: video, parameters: `"duration":-1,"resolution":"1080P"`, resolution: "1080P", reserve: 4.35, probed: 4.35, output: 30, source: "probed_input_media"},
-		{name: "OSS holds conservative reserve", model: "happywan", media: "oss://dashscope-instant/ref.mp4", resolution: "720P", reserve: 30, output: 5, source: "oss_conservative_reserve"},
+		{name: "configured custom model reserves 45s independently of input", model: "next-video", media: video, parameters: `"duration":-1,"resolution":"720P"`, resolution: "720P", reserve: 4.35, probed: 4.35, output: 45, source: "probed_input_media"},
+		{name: "auto probes fractional media", model: "happywan", media: video, parameters: `"duration":-1,"resolution":"1080P"`, resolution: "1080P", reserve: 4.35, probed: 4.35, output: 45, source: "probed_input_media"},
+		{name: "OSS holds conservative reserve", model: "happywan", media: "oss://dashscope-instant/ref.mp4", resolution: "720P", reserve: 45, output: 5, source: "oss_conservative_reserve"},
 		{name: "unreadable video is rejected", model: "happywan", media: "data:video/mp4;base64,bm90LWEtdmlkZW8=", errorCode: "invalid_input_video"},
 		{name: "alias cannot use cheap rate for actual tier", model: "wan3.0-video-480p", media: video, mapping: `{"wan3.0-video-480p":"wan3.0-video"}`, errorCode: "video_pricing_resolution_not_configured"},
 	} {
@@ -735,4 +738,38 @@ func TestAliOSSInputCompatibilityHeadersStagingAndErrors(t *testing.T) {
 			assert.True(t, stagingErr.ShouldSkipRetry())
 		})
 	}
+}
+
+func TestHappyWanLookupCacheIsolation(t *testing.T) {
+	service.InitHttpClient()
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Header.Get("Authorization") == "Bearer invalid" {
+			w.WriteHeader(429)
+			return
+		}
+		_, _ = io.WriteString(w, `{"output":{"task_id":"example","task_status":"RUNNING"}}`)
+	}))
+	defer upstream.Close()
+	for i, key := range []string{"a", "a", "b", "invalid"} {
+		resp, err := FetchDashScopeTask(upstream.URL, key, "example", "", true)
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		require.NoError(t, err)
+		if key == "invalid" {
+			assert.Equal(t, 429, resp.StatusCode)
+		} else {
+			assert.Equal(t, "RUNNING", gjson.GetBytes(body, "output.task_status").String())
+		}
+		assert.EqualValues(t, []int{1, 1, 2, 3}[i], hits.Load())
+	}
+	// A 429 pauses queries for this credential, even for another task and
+	// from the background worker. Other credentials remain independent.
+	_, err := FetchDashScopeTask(upstream.URL+"/", "invalid", "other", "", false)
+	require.ErrorIs(t, err, ErrQueryBusy)
+	assert.EqualValues(t, 3, hits.Load())
+	_, err = FetchDashScopeTask(upstream.URL, "a", "other", "", false)
+	require.Error(t, err)
 }

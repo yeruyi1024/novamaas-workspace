@@ -150,6 +150,8 @@ func GetTaskAdaptor(platform constant.TaskPlatform) channel.TaskAdaptor {
 	switch platform {
 	//case constant.APITypeAIProxyLibrary:
 	//	return &aiproxy.Adaptor{}
+	case constant.TaskPlatformDashScope:
+		return &taskali.NativeAdaptor{}
 	case constant.TaskPlatformSuno:
 		return &suno.TaskAdaptor{}
 	}

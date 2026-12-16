@@ -1,6 +1,7 @@
 package router
 
 import (
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
 
@@ -36,6 +37,11 @@ func SetVideoRouter(router *gin.Engine) {
 		videoV1ReadRouter.GET("/video/generations/:task_id", controller.RelayTaskFetch)
 		videoV1ReadRouter.GET("/videos/:task_id", controller.RelayTaskFetch)
 	}
+
+	// Async DashScope video clients use the provider SDK with a gateway key.
+	native := router.Group("", middleware.RouteTag("relay"), middleware.BodyStorageCleanup(), middleware.DashScopeVideo(), middleware.SystemPerformanceCheck(), middleware.TokenAuth())
+	native.POST(constant.DashScopeVideoPath, middleware.ModelRequestRateLimit(), middleware.Distribute(), controller.RelayTask)
+	native.GET(constant.DashScopeTasksPath+":task_id", controller.DashScopeTaskFetch)
 
 	// Fire Ark native async content-generation API. These routes deliberately
 	// stay outside /v1 so only ChannelTypeVolcNative can serve them.

@@ -15,7 +15,9 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel"
+	"github.com/QuantumNous/new-api/relay/channel/task/ali"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
+	"github.com/QuantumNous/new-api/relay/channel/task/wan3common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -165,6 +167,12 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	if platform == "" {
 		platform = GetTaskPlatform(c)
 	}
+	if c.Request.URL.Path == constant.DashScopeVideoPath {
+		if !constant.DashScopeChannelMatchesPath(info.ChannelType, c.Request.URL.Path) {
+			return nil, service.TaskErrorWrapperLocal(errors.New("invalid DashScope channel"), "invalid_channel_type", http.StatusBadRequest)
+		}
+		platform = constant.TaskPlatformDashScope
+	}
 	if constant.IsVolcNativeRequestPath(c.Request.URL.Path) && info.ChannelType != constant.ChannelTypeVolcNative {
 		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("this endpoint requires a Volc Native channel"), "invalid_channel_type", http.StatusBadRequest)
 	}
@@ -283,7 +291,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// 9. 发送请求
 	lifecycle, hasLifecycle := adaptor.(channel.TaskSubmitLifecycle)
 	var preInsertedTask *model.Task
-	if hasLifecycle && model.DB != nil {
+	if hasLifecycle && model.DB != nil && platform != constant.TaskPlatformDashScope {
 		preInsertedTask = initPreSubmitTask(c, platform, info)
 		if err := model.DB.Create(preInsertedTask).Error; err != nil {
 			return nil, &dto.TaskError{
@@ -699,8 +707,9 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 		if hasVideoUsage {
 			data = struct {
 				*dto.TaskDto
-				Usage *relaykitdto.VideoTaskUsage `json:"usage"`
-			}{legacy, videoQueryUsage(originTask, converter)}
+				Usage        *relaykitdto.VideoTaskUsage `json:"usage"`
+				LastFrameURL string                      `json:"last_frame_url,omitempty"`
+			}{legacy, videoQueryUsage(originTask, converter), aliLastFrame(originTask)}
 		}
 		respBody, err = common.Marshal(dto.TaskResponse[any]{
 			Code: "success",
@@ -744,6 +753,14 @@ func marshalBGWHCMGenericTaskResponse(task *model.Task, converter channel.VideoT
 		"metadata":   nil,
 		"usage":      videoQueryUsage(task, converter),
 	}
+	if task.Status == model.TaskStatusSuccess {
+		if gjson.GetBytes(task.Data, "output_format").String() == "mov" {
+			out["format"] = "mov"
+		}
+		if frame := gjson.GetBytes(task.Data, "last_frame_url").String(); frame != "" {
+			out["last_frame_url"] = frame
+		}
+	}
 	if failReason != "" {
 		out["fail_reason"] = failReason
 	}
@@ -762,15 +779,39 @@ func videoQueryUsage(task *model.Task, converter channel.VideoTaskUsageConverter
 	return &relaykitdto.VideoTaskUsage{}
 }
 
+func aliLastFrame(task *model.Task) string {
+	if task.Status != model.TaskStatusSuccess || !task.UsesDashScopeVideo() {
+		return ""
+	}
+	frame := gjson.GetBytes(task.Data, "output.last_frame_url").String()
+	if !wan3common.ValidLastFrameURL(frame) {
+		return ""
+	}
+	return frame
+}
+
 // tryRealtimeFetch 尝试从上游实时拉取 Gemini/Vertex/Ali 任务状态。
 // 仅当渠道类型支持实时查询时触发；其他渠道或出错时返回 nil。
 // 当非 OpenAI Video API 时，还会构建自定义格式的响应体。
 func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
+	if task.Platform == constant.TaskPlatformDashScope {
+		return nil
+	}
+	dashScope := task.UsesDashScopeVideo()
+	if dashScope && (task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure) {
+		// Preserve the live response shape when serving a completed Ali
+		// task locally. Legacy records without a stored URL use TaskDto.
+		if !isOpenAIVideoAPI && task.Platform == constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeAli)) && task.Status == model.TaskStatusSuccess && task.PrivateData.ResultURL != "" {
+			return marshalRealtimeVideo(task, GetTaskAdaptor(task.Platform), task.Data)
+		}
+		return nil
+	}
 	channelModel, err := model.GetChannelById(task.ChannelId, true)
 	if err != nil {
 		return nil
 	}
-	if channelModel.Type != constant.ChannelTypeVertexAi &&
+	bgHappy := channelModel.Type == constant.ChannelTypeBGWHCM && strings.HasPrefix(task.GetUpstreamTaskID(), model.BGWHCMDashScopePrefix)
+	if !bgHappy && channelModel.Type != constant.ChannelTypeVertexAi &&
 		channelModel.Type != constant.ChannelTypeGemini &&
 		channelModel.Type != constant.ChannelTypeAli {
 		return nil
@@ -795,9 +836,14 @@ func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
 	}
 
 	resp, err := adaptor.FetchTask(baseURL, key, map[string]any{
-		"task_id": task.GetUpstreamTaskID(),
-		"action":  task.Action,
+		"task_id":   task.GetUpstreamTaskID(),
+		"action":    task.Action,
+		"dashscope": dashScope,
+		"realtime":  true,
 	}, proxy)
+	if errors.Is(err, ali.ErrQueryBusy) && !bgHappy && !isOpenAIVideoAPI {
+		return marshalRealtimeVideo(task, adaptor, task.Data)
+	}
 	if err != nil || resp == nil {
 		return nil
 	}
@@ -815,6 +861,22 @@ func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
 		return nil
 	}
 
+	if bgHappy {
+		// Only the background worker persists transitions and settles the task.
+		// Never expose the upstream ID, account data or raw prompt.
+		sanitizer, ok := adaptor.(channel.TaskDataSanitizer)
+		if !ok || ti.TaskID != task.GetUpstreamTaskID() {
+			return nil
+		}
+		task.Data = sanitizer.SanitizeTaskData(task.TaskID, body)
+		task.Status = model.TaskStatus(ti.Status)
+		if ti.Progress != "" {
+			task.Progress = ti.Progress
+		}
+		task.PrivateData.ResultURL = ti.Url
+		task.FailReason = ti.Reason
+		return nil
+	}
 	snap := task.Snapshot()
 
 	// 将上游最新状态更新到 task
@@ -842,7 +904,7 @@ func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
 	// The fresh terminal result is still returned from this in-memory snapshot.
 	isNewTerminalState := (task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure) &&
 		snap.Status != task.Status
-	if !isNewTerminalState && !snap.Equal(task.Snapshot()) {
+	if !dashScope && !isNewTerminalState && !snap.Equal(task.Snapshot()) {
 		_, _ = task.UpdateWithStatus(snap.Status)
 	}
 
@@ -851,7 +913,10 @@ func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
 		return nil
 	}
 
-	// 非 OpenAI Video API: 构建自定义格式响应
+	return marshalRealtimeVideo(task, adaptor, body)
+}
+
+func marshalRealtimeVideo(task *model.Task, adaptor channel.TaskAdaptor, body []byte) []byte {
 	format := detectVideoFormat(body)
 	out := map[string]any{
 		"error":    nil,
@@ -873,6 +938,12 @@ func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
 			out["result_url"] = task.GetResultURL()
 		}
 		out["usage"] = videoQueryUsage(task, converter)
+		if frame := aliLastFrame(task); frame != "" {
+			out["last_frame_url"] = frame
+		}
+		if gjson.GetBytes(task.Data, "output.output_format").String() == "mov" {
+			out["format"] = "mov"
+		}
 	}
 	respBody, _ := common.Marshal(dto.TaskResponse[any]{
 		Code: "success",

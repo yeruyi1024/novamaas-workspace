@@ -186,7 +186,8 @@ func filterAbilitiesByRequestPathAndModel(abilities []Ability, requestPath strin
 		if !constant.VolcNativeChannelMatchesPath(channelTypes[ability.ChannelId], requestPath) {
 			continue
 		}
-		if !constant.KlingChannelMatchesPath(channelTypes[ability.ChannelId], requestPath) {
+		if !constant.KlingChannelMatchesPath(channelTypes[ability.ChannelId], requestPath) ||
+			!constant.DashScopeChannelMatchesPath(channelTypes[ability.ChannelId], requestPath) {
 			continue
 		}
 		config, isAdvancedCustom := advancedConfigs[ability.ChannelId]

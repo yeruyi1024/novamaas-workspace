@@ -1386,6 +1386,22 @@ func TestHappyWanPrimeAndLegacyWan3Requests(t *testing.T) {
 
 			raw, err := io.ReadAll(mustReader(t, a, c, info))
 			require.NoError(t, err)
+			if tc.wantModel == "happywan-prime" {
+				assert.Equal(t, tc.wantModel, gjson.GetBytes(raw, "model").String())
+				assert.Equal(t, tc.wantPrompt, gjson.GetBytes(raw, "input.prompt").String())
+				assert.Equal(t, tc.wantRes, gjson.GetBytes(raw, "parameters.resolution").String())
+				assert.Equal(t, tc.wantRatio, gjson.GetBytes(raw, "parameters.ratio").String())
+				assert.EqualValues(t, tc.wantDur, gjson.GetBytes(raw, "parameters.duration").Int())
+				assert.Equal(t, "false", gjson.GetBytes(raw, "parameters.audio").Raw)
+				assert.False(t, gjson.GetBytes(raw, "parameters.seed").Exists())
+				media := gjson.GetBytes(raw, "input.media").Array()
+				require.Len(t, media, len(tc.wantMedia))
+				for i, item := range tc.wantMedia {
+					assert.Equal(t, "reference_"+item.Kind, media[i].Get("type").String())
+					assert.Equal(t, item.URL, media[i].Get("url").String())
+				}
+				return
+			}
 			assert.False(t, gjson.GetBytes(raw, "input").Exists())
 			assert.False(t, gjson.GetBytes(raw, "parameters").Exists())
 			assert.False(t, gjson.GetBytes(raw, "seed").Exists())
@@ -1416,5 +1432,26 @@ func TestHappyWanPrimeAndLegacyWan3Requests(t *testing.T) {
 				assert.Equal(t, *tc.wantAudio, gjson.GetBytes(raw, "audio").Bool())
 			}
 		})
+	}
+}
+
+func TestHappyWanWatermarkSafety(t *testing.T) {
+	c, _ := newJSONContext(t, "/v1/videos", `{"model":"happywan","input":{"media":[{"type":"first_frame","url":"https://media.example.com/start.jpg?Signature=private"}]},"parameters":{"watermark":true,"return_last_frame":false}}`)
+	info := newTestRelayInfo("https://www.bgwhcm.com", "key")
+	a := &TaskAdaptor{}
+	a.Init(info)
+	require.Nil(t, a.ValidateRequestAndSetAction(c, info))
+	body, err := io.ReadAll(mustReader(t, a, c, info))
+	require.NoError(t, err)
+	assert.Equal(t, "first_frame", gjson.GetBytes(body, "input.media.0.type").String())
+	assert.Equal(t, "false", gjson.GetBytes(body, "parameters.return_last_frame").Raw)
+	assert.NotContains(t, string(sanitizeBGWHCMRequestSnapshot(body)), "private")
+	_, _, _, pending, taskErr := a.HandleSubmitResult(c, nil, context.DeadlineExceeded, info)
+	require.NotNil(t, taskErr)
+	assert.True(t, taskErr.SkipRetry)
+	assert.False(t, pending)
+	for _, frame := range []string{"http://media.example.com/last.jpg", "https://127.0.0.1/last.jpg", "https://user:pass@example.com/last.jpg", "/api/portal/tasks/abc/last_frame"} {
+		body := []byte(fmt.Sprintf(`{"tasks":[{"status":"succeeded","last_frame_url":%q}]}`, frame))
+		assert.False(t, gjson.GetBytes(a.SanitizeTaskData("public", body), "last_frame_url").Exists())
 	}
 }

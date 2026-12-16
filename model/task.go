@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -147,7 +148,36 @@ func (m Properties) Value() (driver.Value, error) {
 	})
 }
 
+const BGWHCMDashScopePrefix = "dashscope:"
+
+// Use the persisted protocol and pricing snapshot for new Ali video models.
+// Older HappyWan tasks can predate the per-second billing snapshot.
+func (t *Task) UsesDashScopeVideo() bool {
+	return t.Platform == constant.TaskPlatformDashScope || t.IsHappyWanVideo() ||
+		t.Platform == constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeAli)) && t.PrivateData.BillingContext != nil && t.PrivateData.BillingContext.VideoBilling != nil
+}
+
+func (t *Task) IsHappyWanVideo() bool {
+	if strings.HasPrefix(t.GetUpstreamTaskID(), BGWHCMDashScopePrefix) {
+		return true
+	}
+	name := t.Properties.UpstreamModelName
+	if name == "" {
+		name = t.Properties.OriginModelName
+	}
+	if name == "" && t.PrivateData.BillingContext != nil {
+		name = t.PrivateData.BillingContext.OriginModelName
+	}
+	name = strings.ToLower(name)
+	if _, base, _, ok := billing_setting.InferResolutionFromModelName(name); ok {
+		name = base
+	}
+	return name == "happywan" || name == "happywan-prime"
+}
+
 type TaskPrivateData struct {
+	OutputFPS      int    `json:"output_fps,omitempty"`
+	OutputRatio    string `json:"output_ratio,omitempty"`
 	Key            string `json:"key,omitempty"`
 	UpstreamTaskID string `json:"upstream_task_id,omitempty"` // 上游真实 task ID
 	ResultURL      string `json:"result_url,omitempty"`       // 任务成功后的结果 URL（视频地址等）

@@ -176,6 +176,9 @@ func channelSupportsRequestPath(channel *model.Channel, requestPath string, requ
 	if channel == nil {
 		return false
 	}
+	if requestPath == constant.DashScopeVideoPath {
+		return constant.DashScopeChannelMatchesPath(channel.Type, requestPath)
+	}
 	if !constant.VolcNativeChannelMatchesPath(channel.Type, requestPath) {
 		return false
 	}
@@ -244,6 +247,9 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 		return nil, err
 	}
 
+	if c.Request.URL.Path == constant.DashScopeVideoPath {
+		model = dashScopeRoutingModel(c, model, gjson.GetBytes(requestBody, "parameters.resolution").String())
+	}
 	if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
 		return nil, seekErr
 	}
@@ -334,7 +340,7 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 			modelRequest.Model = getTaskOriginModelName(c)
 		}
 		c.Set("relay_mode", relayMode)
-	} else if strings.Contains(c.Request.URL.Path, "/v1/video/generations") {
+	} else if c.Request.URL.Path == constant.DashScopeVideoPath || strings.Contains(c.Request.URL.Path, "/v1/video/generations") {
 		relayMode := relayconstant.RelayModeUnknown
 		if c.Request.Method == http.MethodPost {
 			req, err := getModelFromRequest(c)

@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/internal/testmedia"
 	"github.com/QuantumNous/new-api/model"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	relayhelper "github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
@@ -176,8 +177,8 @@ func TestVideoInputBillingEndToEnd(t *testing.T) {
 	hwID := gjson.GetBytes(recHW.Body.Bytes(), "id").String()
 	var taskHW model.Task
 	require.NoError(t, db.Where("task_id = ?", hwID).First(&taskHW).Error)
-	// Pre-consume: 30s * $0.10 + (3.20 + 4.35)s * $0.04 = $3.302 = 1,651,000
-	assert.Equal(t, 1_651_000, taskHW.Quota)
+	// Pre-consume: 45s * $0.10 + (3.20 + 4.35)s * $0.04 = $4.802 = 2,401,000
+	assert.Equal(t, 2_401_000, taskHW.Quota)
 	assert.InDelta(t, 7.55, taskHW.PrivateData.BillingContext.VideoBilling.ProbedInputVideoSeconds, 1e-6)
 	assert.Equal(t, pngURI, gjson.GetBytes(aliSubmitted, "input.media.0.url").String())
 	assert.Equal(t, publicURL, gjson.GetBytes(aliSubmitted, "input.media.1.url").String())
@@ -281,25 +282,27 @@ func checkHappyWanSettlement(t *testing.T, currency string, output, input float6
 		}},
 	}
 	ref := testmedia.MP4(1000, 3200, 0, 832, 480, false, 0)
-	out := testmedia.MP4(1000, 6250, 0, 832, 480, false, 0)
-	var jobID string
+	out := testmedia.ConstantRateMP4(6250, 854, 480, 150, 24)
+	var outputProbes int
+	vendorID := "prime-" + common.GetUUID()
 	base := useInMemoryUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/portal/jobs":
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/services/aigc/video-generation/video-synthesis":
 			raw, err := io.ReadAll(r.Body)
 			require.NoError(t, err)
-			jobID = gjson.GetBytes(raw, "id").String()
+			assert.True(t, gjson.GetBytes(raw, "parameters.return_last_frame").Bool())
+			assert.Equal(t, "false", gjson.GetBytes(raw, "parameters.watermark").Raw)
 			assert.Equal(t, "happywan-prime", gjson.GetBytes(raw, "model").String())
-			assert.EqualValues(t, -1, gjson.GetBytes(raw, "duration").Int())
-			assert.Equal(t, "480P", gjson.GetBytes(raw, "resolution").String())
-			assert.Equal(t, "video", gjson.GetBytes(raw, "media.0.kind").String())
-			w.WriteHeader(http.StatusCreated)
-			_, _ = fmt.Fprintf(w, `{"id":%q,"status":"queued","tasks":[{"status":"queued"}]}`, jobID)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/portal/jobs/"+jobID:
-			_, _ = fmt.Fprintf(w, `{"id":%q,"model":"happywan-prime","status":"succeeded","resolution":"480P","duration":-1,"tasks":[{"status":"succeeded","seconds":6.25,"video_url":"http://mock-upstream.internal/out.mp4"}]}`, jobID)
+			assert.EqualValues(t, -1, gjson.GetBytes(raw, "parameters.duration").Int())
+			assert.Equal(t, "480P", gjson.GetBytes(raw, "parameters.resolution").String())
+			assert.Equal(t, "reference_video", gjson.GetBytes(raw, "input.media.0.type").String())
+			_, _ = fmt.Fprintf(w, `{"output":{"task_id":%q,"task_status":"PENDING"}}`, vendorID)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tasks/"+vendorID:
+			_, _ = fmt.Fprintf(w, `{"output":{"task_id":%q,"task_status":"SUCCEEDED","last_frame_url":"https://example.com/last.jpg?Signature=hidden","video_url":"http://mock-upstream.internal/out.mp4"},"usage":{"duration":9.45,"input_video_duration":3.2,"SR":480}}`, vendorID)
 		case r.Method == http.MethodGet && r.URL.Path == "/ref.mp4":
 			http.ServeContent(w, r, "ref.mp4", time.Unix(0, 0), bytes.NewReader(ref))
 		case r.Method == http.MethodGet && r.URL.Path == "/out.mp4":
+			outputProbes++
 			http.ServeContent(w, r, "out.mp4", time.Unix(0, 0), bytes.NewReader(out))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -312,11 +315,12 @@ func checkHappyWanSettlement(t *testing.T, currency string, output, input float6
 	ch.ParamOverride = common.GetPointer(`{"operations":[{"path":"parameters.duration","mode":"set","value":-1}]}`)
 	ch.CostDiscount = "0.6"
 	require.NoError(t, ch.Update())
-	body := fmt.Sprintf(`{"model":%q,"input":{"prompt":"Keep the motion of the reference","media":[{"type":"reference_video","url":"https://media.example.com/ref.mp4"}]},"parameters":{"duration":5,"resolution":"480P"}}`, alias)
+	body := fmt.Sprintf(`{"model":%q,"input":{"prompt":"Keep the motion of the reference","media":[{"type":"reference_video","url":"https://media.example.com/ref.mp4"}]},"parameters":{"duration":5,"resolution":"480P","return_last_frame":true,"watermark":false}}`, alias)
 	rec := submitVideoTask(t, "/v1/video/generations", body, user, token, ch, alias)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	jobID := gjson.GetBytes(rec.Body.Bytes(), "id").String()
 	require.NotEmpty(t, jobID)
-	assert.Equal(t, jobID, gjson.GetBytes(rec.Body.Bytes(), "id").String())
+	assert.NotContains(t, rec.Body.String(), vendorID)
 	assert.Equal(t, alias, gjson.GetBytes(rec.Body.Bytes(), "model").String())
 
 	var saved model.Task
@@ -335,6 +339,14 @@ func checkHappyWanSettlement(t *testing.T, currency string, output, input float6
 	assert.Equal(t, model.TaskStatus(model.TaskStatusSuccess), saved.Status)
 	require.NotNil(t, saved.PrivateData.BillingContext.VideoBilling)
 	assert.Equal(t, "settled", saved.PrivateData.BillingContext.VideoBilling.SettlementStatus)
+	assert.Equal(t, 1, outputProbes)
+	assert.EqualValues(t, 24, gjson.GetBytes(saved.Data, "fps").Int())
+	assert.Equal(t, "16:9", gjson.GetBytes(saved.Data, "ratio").String())
+	assert.Equal(t, "https://example.com/last.jpg?Signature=hidden", gjson.GetBytes(saved.Data, "last_frame_url").String())
+	entries, err := model.ListTaskPollHistory(context.Background(), jobID, 0, 10)
+	require.NoError(t, err)
+	require.NotEmpty(t, entries)
+	assert.NotContains(t, string(entries[0].Response), "hidden")
 	assert.Equal(t, 376_500, saved.Quota) // 6.25s output and 3.2s input.
 	var balance model.User
 	var remaining model.Token
@@ -346,4 +358,140 @@ func checkHappyWanSettlement(t *testing.T, currency string, output, input float6
 	require.NoError(t, db.Model(&model.CostAccountingSnapshot{}).
 		Where("channel_id = ?", ch.Id).Select("SUM(cost_quota)").Scan(&costQuota).Error)
 	assert.EqualValues(t, 225_900, costQuota) // The 0.6 discount applies to both components.
+}
+
+func TestBGWHCMHappyWanWatermarkedVideo(t *testing.T) {
+	db := setupBGWHCMIntegrationTest(t)
+	bs := setupVideoBillingConfig(t)
+	bs.BillingMode = map[string]string{"happywan": billing_setting.BillingModeVideoPerSecond}
+	bs.VideoPricing = map[string]billing_setting.VideoPricingConfig{"happywan": {Resolutions: map[string]billing_setting.VideoPerSecondRate{"480P": {OutputPricePerSecond: 0.1}}}}
+	clip := testmedia.ConstantRateMP4(2042, 854, 480, 49, 24)
+	const frame = "https://media.example.com/frame.jpg?Signature=private"
+	var posts, polls, probes int
+	base := useInMemoryUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/services/aigc/video-generation/video-synthesis":
+			posts++
+			raw, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			assert.Equal(t, http.MethodPost, r.Method)
+			assert.Equal(t, "enable", r.Header.Get("X-DashScope-Async"))
+			assert.JSONEq(t, `{"model":"happywan","input":{"prompt":"boat"},"parameters":{"audio":false,"ratio":"16:9","duration":2,"resolution":"480P","watermark":true,"return_last_frame":true}}`, string(raw))
+			_, _ = io.WriteString(w, `{"output":{"task_id":"vendor-0001","task_status":"PENDING"}}`)
+		case "/api/v1/tasks/vendor-0001":
+			polls++
+			_, _ = fmt.Fprintf(w, `{"output":{"task_id":"vendor-0001","task_status":"SUCCEEDED","video_url":"http://mock-upstream.internal/boat.mp4","last_frame_url":%q},"usage":{"fps":24,"ratio":"16:9","SR":480,"output_video_duration":2}}`, frame)
+		case "/boat.mp4":
+			probes++
+			http.ServeContent(w, r, "boat.mp4", time.Unix(0, 0), bytes.NewReader(clip))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	system_setting.GetFetchSetting().AllowPrivateIp = true
+	user, token, ch := seedBGWHCMTestEntities(t, db, 5000000, 5000000, "default", base, "test-key")
+	rec := submitVideoTask(t, "/v1/video/generations", `{"model":"happywan","prompt":"boat","parameters":{"resolution":"480P","duration":2,"ratio":"16:9","audio":false,"watermark":true,"return_last_frame":true}}`, user, token, ch, "happywan")
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	publicID := gjson.GetBytes(rec.Body.Bytes(), "id").String()
+	require.NotEmpty(t, publicID)
+	// Client reads may see a terminal response before the worker. They must
+	// neither settle it nor trigger another upstream fetch on every read.
+	var saved model.Task
+	for _, live := range []bool{true, false} {
+		if !live {
+			service.RunTaskPollingOnce(context.Background(), nil)
+		}
+		for path, prefix := range map[string]string{"/v1/video/generations/": "data.", "/v1/videos/": "metadata."} {
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(http.MethodGet, path+publicID, nil)
+			c.Params = gin.Params{{Key: "task_id", Value: publicID}}
+			c.Set("id", user.Id)
+			c.Set("relay_mode", relayconstant.RelayModeVideoFetchByID)
+			RelayTaskFetch(c)
+			require.Equal(t, 200, response.Code)
+			data := response.Body.Bytes()
+			assert.NotContains(t, string(data), "vendor-0001")
+			assert.Equal(t, frame, gjson.GetBytes(data, prefix+"last_frame_url").String())
+			assert.EqualValues(t, 24, gjson.GetBytes(data, prefix+"usage.fps").Int())
+			assert.Equal(t, "16:9", gjson.GetBytes(data, prefix+"usage.ratio").String())
+			assert.EqualValues(t, 2, gjson.GetBytes(data, prefix+"usage.output_video_duration").Int())
+		}
+		require.NoError(t, db.Where("task_id = ?", publicID).First(&saved).Error)
+		if live {
+			assert.Equal(t, model.TaskStatus(model.TaskStatusQueued), saved.Status)
+		} else {
+			assert.Equal(t, model.TaskStatus(model.TaskStatusSuccess), saved.Status)
+			assert.Equal(t, "settled", saved.PrivateData.BillingContext.VideoBilling.SettlementStatus)
+		}
+	}
+	assert.Equal(t, 1, posts)
+	assert.Equal(t, 1, polls)
+	assert.Zero(t, probes)
+	assert.Equal(t, 100000, saved.Quota)
+}
+
+func TestHappyWanDashScopeAndPortalRefundIsolation(t *testing.T) {
+	db := setupBGWHCMIntegrationTest(t)
+	bs := setupVideoBillingConfig(t)
+	bs.BillingMode = map[string]string{"happywan": billing_setting.BillingModeVideoPerSecond}
+	bs.VideoPricing = map[string]billing_setting.VideoPricingConfig{"happywan": {Resolutions: map[string]billing_setting.VideoPerSecondRate{"480P": {OutputPricePerSecond: 0.1}}}}
+	vendorID := "hw-" + common.GetUUID()
+	var polls int
+	base := useInMemoryUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/services/aigc/video-generation/video-synthesis":
+			_, _ = fmt.Fprintf(w, `{"output":{"task_id":%q,"task_status":"PENDING"}}`, vendorID)
+		case "/api/v1/tasks/" + vendorID:
+			polls++
+			switch polls {
+			case 1:
+				w.Header().Set("Retry-After", "1")
+				w.WriteHeader(http.StatusTooManyRequests)
+			case 2:
+				_, _ = fmt.Fprintf(w, `{"output":{"task_id":%q,"task_status":"UNKNOWN"}}`, vendorID)
+			default:
+				_, _ = fmt.Fprintf(w, `{"output":{"task_id":%q,"task_status":"FAILED","message":"generation failed"}}`, vendorID)
+			}
+		case "/api/portal/jobs/task_old_portal":
+			_, _ = io.WriteString(w, `{"id":"task_old_portal","tasks":[{"status":"failed","message":"legacy failure"}]}`)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	const initial = 5000000
+	user, token, ch := seedBGWHCMTestEntities(t, db, initial, initial, "default", base, "fixture-key")
+	rec := submitVideoTask(t, "/v1/videos", `{"model":"happywan","prompt":"boat","duration":2}`, user, token, ch, "happywan")
+	require.Equal(t, 200, rec.Code)
+	id := gjson.GetBytes(rec.Body.Bytes(), "id").String()
+	// A second pass during Retry-After must neither query nor refund.
+	for i, want := range []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusQueued, model.TaskStatusQueued, model.TaskStatusFailure} {
+		if i == 2 {
+			time.Sleep(time.Second) // resume after the mock provider's Retry-After
+		}
+		service.RunTaskPollingOnce(context.Background(), nil)
+		require.Equal(t, []int{1, 1, 2, 3}[i], polls)
+		var row model.Task
+		require.NoError(t, db.Where("task_id = ?", id).First(&row).Error)
+		require.Equal(t, want, row.Status)
+		if want == model.TaskStatusQueued {
+			assert.Equal(t, 100000, row.Quota)
+		} else {
+			assert.Zero(t, row.Quota)
+		}
+	}
+	legacy := model.Task{TaskID: "task_old_portal", Platform: "62", UserId: user.Id, ChannelId: ch.Id, Status: model.TaskStatusQueued, SubmitTime: time.Now().Unix(), Properties: model.Properties{UpstreamModelName: "happywan"}}
+	require.NoError(t, db.Create(&legacy).Error)
+	service.RunTaskPollingOnce(context.Background(), nil)
+	require.NoError(t, db.First(&legacy, legacy.ID).Error)
+	assert.Equal(t, model.TaskStatus(model.TaskStatusFailure), legacy.Status)
+	assert.Equal(t, "legacy failure", legacy.FailReason)
+	var refunds int64
+	require.NoError(t, db.Model(&model.Log{}).Where("type = ?", model.LogTypeRefund).Count(&refunds).Error)
+	assert.EqualValues(t, 1, refunds)
+	var balance model.User
+	require.NoError(t, db.First(&balance, user.Id).Error)
+	assert.Equal(t, initial, balance.Quota)
 }

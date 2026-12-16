@@ -21,9 +21,30 @@ const (
 // VideoProbeInfo contains verified container-level metadata extracted from a video stream.
 type VideoProbeInfo struct {
 	DurationSeconds float64
+	FPS             int
 	Width           uint32
 	Height          uint32
 	Container       string
+}
+
+// AspectRatio returns the display ratio for the delivered video.
+func (v VideoProbeInfo) AspectRatio() string {
+	w, h := v.Width, v.Height
+	if w == 0 || h == 0 {
+		return ""
+	}
+	// HappyWan aligns 480P to even pixels (854x480 for 16:9).
+	switch {
+	case w == 854 && h == 480:
+		return "16:9"
+	case w == 480 && h == 854:
+		return "9:16"
+	}
+	x, y := w, h
+	for y != 0 {
+		x, y = y, x%y
+	}
+	return fmt.Sprintf("%d:%d", w/x, h/x)
 }
 
 // ProbeVideo extracts duration and pixel dimensions from MP4/MOV or WebM/Matroska
@@ -90,18 +111,30 @@ func probeISOBMFFVideo(r io.ReadSeeker) (VideoProbeInfo, error) {
 	}
 
 	var (
-		mvhdTimescale uint32
-		mvhdDuration  uint64
-		mehdDuration  uint64
-		maxMdhdSec    float64
-		width         uint32
-		height        uint32
-		foundMoov     bool
+		mvhdTimescale  uint32
+		mvhdDuration   uint64
+		mehdDuration   uint64
+		maxMdhdSec     float64
+		width          uint32
+		height         uint32
+		foundMoov      bool
+		videoTrack     bool
+		trackTimescale uint32
+		fps            int
 	)
 
 	errMoovDone := errors.New("moov_done")
 	_, err := mp4.ReadBoxStructure(r, func(h *mp4.ReadHandle) (any, error) {
 		boxType := h.BoxInfo.Type
+		// Descending into sample tables must never affect movie/track
+		// duration or dimensions, including on malformed nested boxes.
+		if len(h.Path) > 1 {
+			parent := h.Path[len(h.Path)-2]
+			if (parent == mp4.BoxTypeMinf() && boxType != mp4.BoxTypeStbl()) ||
+				(parent == mp4.BoxTypeStbl() && boxType != mp4.BoxTypeStts()) {
+				return nil, nil
+			}
+		}
 		switch boxType {
 		case mp4.BoxTypeMoov():
 			foundMoov = true
@@ -109,7 +142,31 @@ func probeISOBMFFVideo(r io.ReadSeeker) (VideoProbeInfo, error) {
 				return nil, expErr
 			}
 			return nil, errMoovDone
-		case mp4.BoxTypeTrak(), mp4.BoxTypeMvex(), mp4.BoxTypeMdia():
+		case mp4.BoxTypeTrak():
+			videoTrack, trackTimescale = false, 0
+			return h.Expand()
+		case mp4.BoxTypeMinf(), mp4.BoxTypeStbl():
+			// Timing metadata is optional. A damaged timing table must not
+			// invalidate the container duration used for settlement.
+			if videoTrack && trackTimescale > 0 {
+				_, _ = h.Expand()
+			}
+		case mp4.BoxTypeStts():
+			// A single sample delta describes constant-rate video. Never
+			// infer FPS from the rounded movie duration or an audio track.
+			if !videoTrack || len(h.Path) != 6 || h.BoxInfo.Size != h.BoxInfo.HeaderSize+16 {
+				break
+			}
+			var buf bytes.Buffer
+			if n, err := h.ReadData(&buf); err == nil && n == 16 {
+				b := buf.Bytes()
+				delta := binary.BigEndian.Uint32(b[12:])
+				if binary.BigEndian.Uint32(b[4:]) == 1 && binary.BigEndian.Uint32(b[8:]) > 0 &&
+					delta > 0 && trackTimescale%delta == 0 && trackTimescale/delta <= 240 {
+					fps = int(trackTimescale / delta)
+				}
+			}
+		case mp4.BoxTypeMvex(), mp4.BoxTypeMdia():
 			return h.Expand()
 		case mp4.BoxTypeMvhd():
 			payload, _, decErr := h.ReadPayload()
@@ -133,7 +190,8 @@ func probeISOBMFFVideo(r io.ReadSeeker) (VideoProbeInfo, error) {
 			if decErr != nil {
 				return nil, decErr
 			}
-			if mdhd, ok := payload.(*mp4.Mdhd); ok && mdhd.Timescale > 0 && mdhd.GetDuration() > 0 {
+			if mdhd, ok := payload.(*mp4.Mdhd); ok && mdhd.Timescale > 0 {
+				trackTimescale = mdhd.Timescale
 				sec := float64(mdhd.GetDuration()) / float64(mdhd.Timescale)
 				if sec > maxMdhdSec {
 					maxMdhdSec = sec
@@ -148,6 +206,7 @@ func probeISOBMFFVideo(r io.ReadSeeker) (VideoProbeInfo, error) {
 				w := uint32(tkhd.GetWidthInt())
 				hVal := uint32(tkhd.GetHeightInt())
 				if w > 0 && hVal > 0 && uint64(w)*uint64(hVal) > uint64(width)*uint64(height) {
+					videoTrack, fps = true, 0
 					width = w
 					height = hVal
 				}
@@ -181,6 +240,7 @@ func probeISOBMFFVideo(r io.ReadSeeker) (VideoProbeInfo, error) {
 		Width:           width,
 		Height:          height,
 		Container:       "mp4",
+		FPS:             fps,
 	}, nil
 }
 
