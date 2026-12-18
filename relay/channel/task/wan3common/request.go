@@ -33,7 +33,7 @@ var (
 	size480p         = []string{"832*480", "480*832", "624*624"}
 	size720p         = []string{"1280*720", "720*1280", "960*960", "1088*832", "832*1088"}
 	size1080p        = []string{"1920*1080", "1080*1920", "1440*1440", "1632*1248", "1248*1632"}
-	validResolutions = []string{"480P", "720P", "1080P"}
+	validResolutions = []string{"480P", "720P", "1080P", "4K"}
 	validRatios      = []string{"adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}
 )
 
@@ -68,6 +68,7 @@ type ParsedRequest struct {
 	Copies            *int
 	ReferenceTaskType string
 	OutputFormat      string
+	DynamicRange      string
 	ReturnLastFrame   *dto.BoolValue
 
 	TaskReq  relaycommon.TaskSubmitReq
@@ -153,6 +154,8 @@ func (p *ParsedRequest) HasInputVideo() bool {
 
 func SizeToResolution(size string) (string, error) {
 	switch {
+	case size == "3840*2160" || size == "4096*2160":
+		return "4K", nil
 	case lo.Contains(size480p, size):
 		return "480P", nil
 	case lo.Contains(size720p, size):
@@ -189,6 +192,8 @@ func ParseSize(raw string) (resolution, ratio string, err error) {
 		}
 		ratio = fmt.Sprintf("%d:%d", w/x, h/x)
 		switch normalized {
+		case "4096*2160":
+			ratio = "DCI"
 		case "832*480":
 			ratio = "16:9"
 		case "480*832":
@@ -201,7 +206,7 @@ func ParseSize(raw string) (resolution, ratio string, err error) {
 		return resolution, ratio, nil
 	}
 	resolution = strings.ToUpper(normalized)
-	if !strings.HasSuffix(resolution, "P") {
+	if resolution != "4K" && !strings.HasSuffix(resolution, "P") {
 		resolution += "P"
 	}
 	if !lo.Contains(validResolutions, resolution) {
@@ -275,7 +280,11 @@ func ParseRequestWithOptions(c *gin.Context, info *relaycommon.RelayInfo, opts P
 		}
 		info.ParamOverrideAudit = mappedInfo.ParamOverrideAudit
 	}
-	return ParseBodyWithOptions(body, mappedInfo.OriginModelName, mappedInfo.UpstreamModelName, opts)
+	parsed, parseErr := ParseBodyWithOptions(body, mappedInfo.OriginModelName, mappedInfo.UpstreamModelName, opts)
+	if parseErr == nil && parsed.Resolution == "4K" && billing_setting.GetBillingMode(parsed.OriginModel) != billing_setting.BillingModeVideoPerSecond {
+		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("4K requires per-second video pricing"), "invalid_request", 400)
+	}
+	return parsed, parseErr
 }
 
 func ParseBody(body []byte, originModel, upstreamModel string) (*ParsedRequest, *taskdto.TaskError) {
@@ -353,7 +362,7 @@ func ParseBodyWithOptions(body []byte, originModel, upstreamModel string, opts P
 
 	// Merge parameters: flat -> parameters -> metadata.parameters.
 	mergedParams := make(map[string]json.RawMessage)
-	for _, key := range []string{"audio", "ratio", "resolution", "size", "prompt_extend", "watermark", "seed", "reference_task_type", "output_format", "return_last_frame"} {
+	for _, key := range []string{"audio", "ratio", "resolution", "size", "prompt_extend", "watermark", "seed", "reference_task_type", "output_format", "dynamic_range", "return_last_frame"} {
 		if raw, ok := topRaw[key]; ok {
 			mergedParams[key] = raw
 		}
@@ -428,12 +437,49 @@ func ParseBodyWithOptions(body []byte, originModel, upstreamModel string, opts P
 		return nil, badReq("invalid_request", err)
 	}
 
+	if err := validateDynamicRange(parsed, mergedParams); err != nil {
+		return nil, badReq("invalid_request", err)
+	}
 	if parsed.TaskReq.Metadata == nil {
 		parsed.TaskReq.Metadata = make(map[string]any)
 	}
 	parsed.TaskReq.Metadata["input"] = rawMapToAnyMap(mergedInput)
 	parsed.TaskReq.Metadata["parameters"] = rawMapToAnyMap(mergedParams)
 	return parsed, nil
+}
+
+func validateDynamicRange(p *ParsedRequest, params map[string]json.RawMessage) error {
+	if raw, ok := params["dynamic_range"]; ok {
+		if IsWan30Model(p.UpstreamModel) || common.Unmarshal(raw, &p.DynamicRange) != nil || (p.DynamicRange != "hdr" && p.DynamicRange != "sdr") {
+			return fmt.Errorf("unsupported dynamic_range for this video model")
+		}
+	}
+	tier, _, _, _ := billing_setting.InferResolutionFromModelName(p.OriginModel)
+	if tier != "4K" && p.Resolution != "4K" && p.SizeResolution != "4K" {
+		if p.DynamicRange == "hdr" || p.Ratio == "UHD" || p.Ratio == "DCI" {
+			return fmt.Errorf("HDR, UHD and DCI require 4K resolution")
+		}
+		return nil
+	}
+	for _, r := range []string{tier, p.Resolution, p.SizeResolution} {
+		if r != "" && r != "4K" {
+			return fmt.Errorf("conflicting 4K resolution")
+		}
+	}
+	model := p.UpstreamModel
+	if _, base, _, ok := billing_setting.InferResolutionFromModelName(model); ok {
+		model = base
+	}
+	if model == "happywan" || model == "happywan-prime-us" || IsWan30Model(model) || p.OutputFormat == "mov" {
+		return fmt.Errorf("4K requires a compatible model and mp4 output")
+	}
+	for _, item := range p.Media {
+		if item.Type == "first_frame" || item.Type == "last_frame" {
+			return fmt.Errorf("4K is unavailable for frame-based generation")
+		}
+	}
+	p.Resolution = "4K"
+	return nil
 }
 
 func mergeDurationSource(target, src map[string]json.RawMessage, name string) error {
@@ -563,7 +609,7 @@ func parseParameterFields(parsed *ParsedRequest, mergedParams map[string]json.Ra
 		}
 		norm, valid := billing_setting.NormalizeVideoResolution(r)
 		if !valid || !lo.Contains(validResolutions, norm) {
-			return fmt.Errorf("video resolution must be 480P, 720P, or 1080P")
+			return fmt.Errorf("video resolution must be 480P, 720P, 1080P, or 4K")
 		}
 		parsed.Resolution = norm
 	}
@@ -573,7 +619,7 @@ func parseParameterFields(parsed *ParsedRequest, mergedParams map[string]json.Ra
 			return fmt.Errorf("ratio must be a string")
 		}
 		trimmed := strings.TrimSpace(r)
-		if !lo.Contains(validRatios, trimmed) {
+		if trimmed != "UHD" && trimmed != "DCI" && !lo.Contains(validRatios, trimmed) {
 			return fmt.Errorf("invalid video ratio")
 		}
 		parsed.Ratio = trimmed

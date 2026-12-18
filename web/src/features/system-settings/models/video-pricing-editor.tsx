@@ -99,9 +99,7 @@ function VideoRateRow(props: {
                   }
                 }}
               />
-              <InputGroupAddon align='inline-end'>
-                / {t('sec')}
-              </InputGroupAddon>
+              <InputGroupAddon align='inline-end'>/ {t('sec')}</InputGroupAddon>
             </InputGroup>
           </Field>
 
@@ -120,9 +118,7 @@ function VideoRateRow(props: {
                   }
                 }}
               />
-              <InputGroupAddon align='inline-end'>
-                / {t('sec')}
-              </InputGroupAddon>
+              <InputGroupAddon align='inline-end'>/ {t('sec')}</InputGroupAddon>
             </InputGroup>
           </Field>
         </div>
@@ -203,12 +199,40 @@ export function VideoPricingEditor(props: VideoPricingEditorProps) {
     })
   }
 
+  const renderTier = (tier: VideoResolutionTier) => {
+    const item = props.draft.resolutions[tier]
+    return (
+      <VideoRateRow
+        symbol={props.draft.currency === 'CNY' ? '¥' : '$'}
+        key={tier}
+        title={tier}
+        description={t(
+          'Applies when actual sent or delivered video resolution is {{resolution}}.',
+          { resolution: tier }
+        )}
+        enabled={item.enabled}
+        outputPrice={item.outputPrice}
+        inputVideoPrice={item.inputVideoPrice}
+        onEnabledChange={(checked) => handleResolutionToggle(tier, checked)}
+        onOutputPriceChange={(value) =>
+          handleResolutionFieldChange(tier, 'outputPrice', value)
+        }
+        onInputVideoPriceChange={(value) =>
+          handleResolutionFieldChange(tier, 'inputVideoPrice', value)
+        }
+      />
+    )
+  }
+
   const activeAliasRate = aliasTier
     ? getEffectiveAliasVideoRateDraft(props.draft, aliasTier)
     : null
   const hiddenLegacyTiers = aliasTier
     ? VIDEO_RESOLUTION_TIERS.filter(
-        (tier) => tier !== aliasTier && props.draft.resolutions[tier].enabled
+        (tier) =>
+          tier !== aliasTier &&
+          !(aliasTier === '4K' && tier === '4K HDR') &&
+          props.draft.resolutions[tier].enabled
       )
     : []
 
@@ -282,6 +306,7 @@ export function VideoPricingEditor(props: VideoPricingEditorProps) {
             }
           />
 
+          {aliasTier === '4K' && renderTier('4K HDR')}
           {hiddenLegacyTiers.length > 0 && (
             <p className='text-muted-foreground px-0.5 text-xs leading-5'>
               {t(
@@ -293,32 +318,7 @@ export function VideoPricingEditor(props: VideoPricingEditorProps) {
         </div>
       ) : (
         <div className='flex flex-col gap-3'>
-          {VIDEO_RESOLUTION_TIERS.map((tier) => {
-            const item = props.draft.resolutions[tier]
-            return (
-              <VideoRateRow
-                symbol={props.draft.currency === 'CNY' ? '¥' : '$'}
-                key={tier}
-                title={tier}
-                description={t(
-                  'Applies when actual sent or delivered video resolution is {{resolution}}.',
-                  { resolution: tier }
-                )}
-                enabled={item.enabled}
-                outputPrice={item.outputPrice}
-                inputVideoPrice={item.inputVideoPrice}
-                onEnabledChange={(checked) =>
-                  handleResolutionToggle(tier, checked)
-                }
-                onOutputPriceChange={(value) =>
-                  handleResolutionFieldChange(tier, 'outputPrice', value)
-                }
-                onInputVideoPriceChange={(value) =>
-                  handleResolutionFieldChange(tier, 'inputVideoPrice', value)
-                }
-              />
-            )
-          })}
+          {VIDEO_RESOLUTION_TIERS.map(renderTier)}
 
           <VideoRateRow
             symbol={props.draft.currency === 'CNY' ? '¥' : '$'}

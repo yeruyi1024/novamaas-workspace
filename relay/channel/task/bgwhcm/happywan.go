@@ -72,6 +72,7 @@ func fetchHappyWanVideo(base, key, id, proxy string, realtime bool) (*http.Respo
 	item := JobTask{Status: out.TaskStatus, VideoURL: out.VideoURL, LastFrameURL: out.LastFrameURL, ErrorCode: out.Code, Message: out.Message}
 	job := JobResponse{ID: dashScopeTaskPrefix + id, Status: out.TaskStatus, OutputFormat: out.OutputFormat}
 	if u := ali.PublicVideoUsage(&reply); u != nil {
+		job.DynamicRange = u.DynamicRange
 		if u.SR != nil {
 			job.Resolution = fmt.Sprintf("%dP", *u.SR)
 		}

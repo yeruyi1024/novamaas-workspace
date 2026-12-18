@@ -124,6 +124,7 @@ func (f *aliFlexFloat) UnmarshalJSON(data []byte) error {
 
 // AliUsage 使用统计
 type AliUsage struct {
+	DynamicRange        string          `json:"dynamic_range,omitempty"`
 	Duration            aliFlexFloat    `json:"duration,omitempty"`
 	OutputVideoDuration aliFlexFloat    `json:"output_video_duration,omitempty"`
 	InputVideoDuration  aliFlexFloat    `json:"input_video_duration,omitempty"`
@@ -583,6 +584,9 @@ func (a *TaskAdaptor) EstimateVideoPerSecondBilling(
 			http.StatusBadRequest,
 		)
 	}
+	if a.wan3Parsed.DynamicRange == "hdr" {
+		sentResolution = "4K HDR"
+	}
 	if _, rateOK := snapshot.RateForResolution(sentResolution); !rateOK {
 		return nil, service.TaskErrorWrapperLocal(
 			fmt.Errorf("video_per_second pricing is not configured for model %q at resolution %s", snapshot.ModelName, sentResolution),
@@ -862,6 +866,9 @@ func PublicVideoUsage(resp *AliVideoResponse) *dto.VideoTaskUsage {
 	if raw == nil {
 		return &usage
 	}
+	if raw.DynamicRange == "sdr" || raw.DynamicRange == "hdr" {
+		usage.DynamicRange = raw.DynamicRange
+	}
 	if raw.Duration.Present && raw.Duration.Value > 0 && raw.Duration.Value <= 2*relaycommon.MaxTaskDurationSeconds {
 		usage.Duration = &raw.Duration.Value
 	}
@@ -879,7 +886,7 @@ func PublicVideoUsage(resp *AliVideoResponse) *dto.VideoTaskUsage {
 		usage.VideoCount = lo.ToPtr(int(raw.VideoCount))
 	}
 	if media := extractAliVideoUsage(resp); media != nil {
-		if sr, err := strconv.Atoi(strings.TrimSuffix(media.Resolution, "P")); err == nil {
+		if sr := billing_setting.VideoSR(media.Resolution); sr > 0 {
 			usage.SR = &sr
 		}
 	}
@@ -962,6 +969,7 @@ type wan3VideoRequest struct {
 }
 
 type wan3VideoParameters struct {
+	DynamicRange      string         `json:"dynamic_range,omitempty"`
 	Resolution        string         `json:"resolution,omitempty"`
 	Size              string         `json:"size,omitempty"`
 	Ratio             string         `json:"ratio,omitempty"`
@@ -1026,6 +1034,7 @@ func BuildWan3Request(parsed *wan3common.ParsedRequest) *wan3VideoRequest {
 			Seed:              seed,
 			ReferenceTaskType: parsed.ReferenceTaskType,
 			OutputFormat:      parsed.OutputFormat,
+			DynamicRange:      parsed.DynamicRange,
 			ReturnLastFrame:   parsed.ReturnLastFrame,
 		},
 	}

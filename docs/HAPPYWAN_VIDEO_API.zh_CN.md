@@ -240,7 +240,8 @@
 | `model` | string，必填 | 原生接口使用 `happywan` 或 `happywan-prime`。兼容接口填写已开通的模型 ID，例如 `happywan-720p`、`happywan-prime-720p`。分辨率须与模型档位一致。 |
 | `prompt` | string | 文本提示词，最多 25,000 字符。原生接口放在 `input.prompt`。提示词和素材至少提供一项。 |
 | `input.media` | array | 素材列表，每项提供 `type` 和 `url`，建议使用可公开读取的 HTTPS 地址。 |
-| `resolution` | string | `480P`、`720P`、`1080P`。原生接口未指定档位时默认 `1080P`。 |
+| `resolution` | string | `480P`、`720P`、`1080P`。已开通 4K 的 `happywan-prime` 可传 `4K`。原生接口未指定档位时默认 `1080P`。 |
+| `dynamic_range` | string | 4K 动态范围，`sdr`（默认）或 `hdr`。4K SDR 和 4K HDR 分别定价。 |
 | `duration` | integer | 生成时长，单位秒，取值 2–45。`-1` 为智能时长，需支持按秒计费。原生接口默认 `-1`，两个兼容接口默认 5 秒。 |
 | `ratio` | string | `adaptive`、`21:9`、`16:9`、`4:3`、`1:1`、`3:4`、`9:16`。 |
 | `audio` | boolean | 是否生成音频，默认 `true`。 |
@@ -250,6 +251,27 @@
 | `reference_task_type` | string | `auto`（默认）、`reference`（参考生成）、`edit`（编辑）、`extend`（延长）。 |
 
 百炼原生和通用视频将生成参数放在 `parameters`。OpenAI 兼容接口用顶层 `seconds`（字符串）和 `size`（如 `1280x720`）指定时长及尺寸，其余生成参数放在 `metadata.parameters`。同一参数仅填写一次。
+
+### HappyWan Prime 4K HDR 文生视频（需开通）
+
+百炼原生提交示例。4K 使用 MP4，`UHD` 为 3840×2160，`DCI` 为 4096×2160。首尾帧图生视频不支持 4K。
+
+```json
+{
+  "model": "happywan-prime",
+  "input": { "prompt": "雪山日出，湖面泛起金色波纹。" },
+  "parameters": {
+    "resolution": "4K",
+    "dynamic_range": "hdr",
+    "ratio": "UHD",
+    "duration": 2,
+    "output_format": "mp4",
+    "audio": false
+  }
+}
+```
+
+通用视频可用已开通的 `happywan-prime-4k`，保留上述 `parameters`。OpenAI 兼容接口可用 `size: "3840x2160"` 或 `"4096x2160"`，将 `dynamic_range` 放入 `metadata.parameters`。查询成功时 `usage.SR` 为 `2160`，`usage.dynamic_range` 按服务端实际返回读取，字段缺失时请勿推断已生成 HDR。
 
 ### 素材示例
 

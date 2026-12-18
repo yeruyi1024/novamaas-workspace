@@ -38,7 +38,7 @@ func TestNormalizeVideoResolutionAndDimensions(t *testing.T) {
 		{"480", "480P"}, {"480x832", "480P"}, {"624*624", "480P"},
 		{"720p", "720P"}, {"960*960", "720P"}, {"1088*832", "720P"},
 		{"1080", "1080P"}, {"1440x1440", "1080P"}, {"2520x1080", "1080P"},
-		{"3840x2160", ""}, {"4K", ""}, {"", ""},
+		{"3840x2160", "4K"}, {"4K", "4K"}, {"2160", "4K"}, {"", ""},
 	} {
 		got, ok := NormalizeVideoResolution(tc.raw)
 		assert.Equal(t, tc.want != "", ok, "raw=%q", tc.raw)
@@ -102,7 +102,7 @@ func TestValidateVideoPricingJSON(t *testing.T) {
 		{"partial default rate", `{"wan3.0-video":{"output_price_per_second":0.1}}`},
 		{"negative output price", `{"wan3.0-video":{"output_price_per_second":-0.1,"input_video_price_per_second":0.05}}`},
 		{"negative input price", `{"wan3.0-video":{"resolutions":{"720P":{"output_price_per_second":0.1,"input_video_price_per_second":-0.05}}}}`},
-		{"unsupported resolution", `{"wan3.0-video":{"resolutions":{"4K":{"output_price_per_second":0.5,"input_video_price_per_second":0.2}}}}`},
+		{"unsupported resolution", `{"wan3.0-video":{"resolutions":{"8K":{"output_price_per_second":0.5,"input_video_price_per_second":0.2}}}}`},
 		{"duplicate normalized resolution", `{"wan3.0-video":{"resolutions":{"720p":{"output_price_per_second":0.1,"input_video_price_per_second":0.05},"720P":{"output_price_per_second":0.2,"input_video_price_per_second":0.1}}}}`},
 		{"excessive price", `{"wan3.0-video":{"output_price_per_second":10001,"input_video_price_per_second":0}}`},
 	}

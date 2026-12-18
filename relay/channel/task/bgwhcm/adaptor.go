@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -502,6 +501,9 @@ func (a *TaskAdaptor) EstimateVideoPerSecondBilling(
 			"invalid_resolution",
 			http.StatusBadRequest,
 		)
+	}
+	if a.happyWan != nil && a.happyWan.DynamicRange == "hdr" {
+		sentResolution = "4K HDR"
 	}
 	if _, rateOK := snapshot.RateForResolution(sentResolution); !rateOK {
 		return nil, service.TaskErrorWrapperLocal(
@@ -1117,6 +1119,7 @@ func publicBGWHCMVideoUsage(task *model.Task, stored SanitizedTaskData) *dto.Vid
 		}
 	}
 	usage := &dto.VideoTaskUsage{VideoCount: lo.ToPtr(1), InputVideoDuration: input}
+	usage.DynamicRange = stored.DynamicRange
 	if stored.FPS > 0 {
 		usage.FPS = &stored.FPS
 	}
@@ -1130,7 +1133,7 @@ func publicBGWHCMVideoUsage(task *model.Task, stored SanitizedTaskData) *dto.Vid
 		usage.Ratio = &task.PrivateData.OutputRatio
 	}
 	resolution, _ = billing_setting.NormalizeVideoResolution(resolution)
-	if sr, err := strconv.Atoi(strings.TrimSuffix(resolution, "P")); err == nil {
+	if sr := billing_setting.VideoSR(resolution); sr > 0 {
 		usage.SR = &sr
 	}
 	if output > 0 && output <= relaycommon.MaxTaskDurationSeconds {

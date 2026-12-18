@@ -99,6 +99,7 @@ type JobTask struct {
 
 // JobResponse intentionally omits supplier balance/cost/refund/account fields.
 type JobResponse struct {
+	DynamicRange string    `json:"dynamic_range,omitempty"`
 	OutputFormat string    `json:"output_format,omitempty"`
 	FPS          int       `json:"fps,omitempty"`
 	Model        string    `json:"model,omitempty"`
@@ -120,6 +121,7 @@ type JobResponse struct {
 // SanitizedTaskData is the strict whitelist persisted into Task.Data.
 type SanitizedTaskData struct {
 	InputVideoDuration *float64 `json:"input_video_duration,omitempty"`
+	DynamicRange       string   `json:"dynamic_range,omitempty"`
 	OutputFormat       string   `json:"output_format,omitempty"`
 	FPS                int      `json:"fps,omitempty"`
 	Ratio              string   `json:"ratio,omitempty"`
@@ -326,6 +328,9 @@ func SanitizeJobResponse(publicTaskID string, respBody []byte) []byte {
 		if sanitized.Status == "succeeded" {
 			if item.InputSeconds != nil && *item.InputSeconds >= 0 && *item.InputSeconds <= relaycommon.MaxTaskDurationSeconds {
 				sanitized.InputVideoDuration = item.InputSeconds
+			}
+			if job.DynamicRange == "sdr" || job.DynamicRange == "hdr" {
+				sanitized.DynamicRange = job.DynamicRange
 			}
 			if job.OutputFormat == "mov" {
 				sanitized.OutputFormat = "mov"

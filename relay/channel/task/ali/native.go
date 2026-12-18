@@ -64,7 +64,7 @@ func (a *NativeAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relayc
 	for k := range gjson.ParseBytes(parsed.TopLevel["parameters"]).Map() {
 		switch k {
 		case "resolution", "duration", "ratio", "audio", "watermark":
-		case "reference_task_type", "return_last_frame", "output_format":
+		case "reference_task_type", "return_last_frame", "output_format", "dynamic_range":
 			if wan30 {
 				return bad(k + " is not supported on Wan 3.0.")
 			}
@@ -248,7 +248,7 @@ func (a *NativeAdaptor) SanitizeTaskData(publicID string, raw []byte) []byte {
 		}
 		if v.Usage != nil {
 			usage := make(map[string]any)
-			for _, k := range []string{"duration", "input_video_duration", "output_video_duration", "fps", "SR", "video_count", "ratio", "served_model", "output_format", "model"} {
+			for _, k := range []string{"duration", "input_video_duration", "output_video_duration", "fps", "SR", "video_count", "ratio", "served_model", "output_format", "dynamic_range", "model"} {
 				field := gjson.GetBytes(raw, "usage."+k)
 				if field.Type == gjson.String || field.Type == gjson.Number {
 					usage[k] = field.Value()
