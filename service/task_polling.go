@@ -939,6 +939,19 @@ func settleVideoPerSecondTask(ctx context.Context, ch *model.Channel, task *mode
 	}
 
 	snapshot := vb.Snapshot(taskModelName(task))
+	// SR=2160 identifies both SDR and HDR. Use the delivered range when
+	// available, otherwise retain the range reserved at submission.
+	if normResolution == "4K" || normResolution == "4K HDR" {
+		delivered := gjson.GetBytes(task.Data, "usage.dynamic_range").String()
+		if delivered == "" {
+			delivered = gjson.GetBytes(task.Data, "dynamic_range").String()
+		}
+		if delivered == "sdr" {
+			normResolution = "4K"
+		} else if vb.SentResolution == "4K HDR" {
+			normResolution = "4K HDR"
+		}
+	}
 	rate, rateOK := snapshot.RateForResolution(normResolution)
 	if !rateOK {
 		failVideoPerSecondSettlement(ctx, task, vb, fmt.Sprintf("frozen video_per_second pricing has no rate for actual resolution %s", normResolution))

@@ -128,3 +128,15 @@ func TestHappyWanEditRequiresReferenceAndAutomaticDuration(t *testing.T) {
 	_, e = ParseBodyWithOptions([]byte(`{"model":"happywan","prompt":"boat","reference_task_type":"extend"}`), "happywan", "happywan", opts)
 	require.NotNil(t, e)
 }
+
+func TestHappyWanDynamicRange(t *testing.T) {
+	const prime = "happywan-prime"
+	p, err := ParseBody([]byte(`{"model":"happywan-prime","size":"3840x2160","metadata":{"parameters":{"dynamic_range":"hdr"}}}`), prime, prime)
+	require.Nil(t, err)
+	assert.Equal(t, "4K", p.Resolution)
+	assert.Equal(t, "hdr", p.DynamicRange)
+	for _, params := range []string{`{"resolution":"720P","dynamic_range":"hdr"}`, `{"resolution":"4K","output_format":"mov"}`, `{"ratio":"UHD"}`, `{"dynamic_range":"unknown"}`} {
+		_, err := ParseBody([]byte(`{"model":"happywan-prime","parameters":`+params+`}`), prime, prime)
+		require.NotNil(t, err, params)
+	}
+}

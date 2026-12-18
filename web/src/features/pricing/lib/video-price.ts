@@ -28,7 +28,13 @@ import type {
 } from '../types'
 import { getDisplayGroupRatio } from './model-helpers'
 
-export const VIDEO_RESOLUTION_TIERS = ['480P', '720P', '1080P'] as const
+export const VIDEO_RESOLUTION_TIERS = [
+  '480P',
+  '720P',
+  '1080P',
+  '4K',
+  '4K HDR',
+] as const
 export type VideoResolutionTier = (typeof VIDEO_RESOLUTION_TIERS)[number]
 
 const MODEL_NAME_RESOLUTION_SUFFIXES: ReadonlyArray<{
@@ -41,6 +47,8 @@ const MODEL_NAME_RESOLUTION_SUFFIXES: ReadonlyArray<{
   { suffix: '_720p', tier: '720P' },
   { suffix: '-1080p', tier: '1080P' },
   { suffix: '_1080p', tier: '1080P' },
+  { suffix: '-4k', tier: '4K' },
+  { suffix: '_4k', tier: '4K' },
 ]
 
 // Matches backend billing_setting.InferResolutionFromModelName (-480p/_480p/-720p/_720p/-1080p/_1080p).
@@ -69,7 +77,9 @@ export type VideoPricingRow = {
 export function isVideoPerSecondModel(
   model: Pick<PricingModel, 'billing_mode' | 'video_pricing'>
 ): boolean {
-  return model.billing_mode === 'video_per_second' && Boolean(model.video_pricing)
+  return (
+    model.billing_mode === 'video_per_second' && Boolean(model.video_pricing)
+  )
 }
 
 export function hasValidVideoPricingConfig(

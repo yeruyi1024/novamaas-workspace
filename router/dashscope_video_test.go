@@ -243,3 +243,57 @@ func TestDashScopeAliasAndFailedJob(t *testing.T) {
 	assert.Equal(t, 100000000, user.Quota)
 	assert.EqualValues(t, 2, hits.Load())
 }
+
+func TestDashScopePrimeHDR(t *testing.T) {
+	var posts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			seq := posts.Add(1)
+			raw, err := io.ReadAll(r.Body)
+			assert.NoError(t, err)
+			assert.Equal(t, "4K", gjson.GetBytes(raw, "parameters.resolution").String())
+			assert.Equal(t, "DCI", gjson.GetBytes(raw, "parameters.ratio").String())
+			assert.Equal(t, "hdr", gjson.GetBytes(raw, "parameters.dynamic_range").String())
+			fmt.Fprintf(w, `{"output":{"task_id":"vendor-hdr-%d","task_status":"PENDING"}}`, seq)
+			return
+		}
+		fmt.Fprintf(w, `{"output":{"task_id":%q,"task_status":"SUCCEEDED","video_url":"https://example.com/movie.mp4"},"usage":{"duration":2,"input_video_duration":0,"output_video_duration":2,"SR":2160,"dynamic_range":"hdr","ratio":"17:9","fps":24,"video_count":1}}`, strings.TrimPrefix(r.URL.Path, constant.DashScopeTasksPath))
+	}))
+	defer server.Close()
+	engine := dashScopeTestRouter(t, server.URL)
+	settings := config.GlobalConfig.Get("billing_setting").(*billing_setting.BillingSetting)
+	rates := map[string]billing_setting.VideoPerSecondRate{"4K": {OutputPricePerSecond: 0.2}}
+	settings.VideoPricing["happywan-prime"] = billing_setting.VideoPricingConfig{Resolutions: rates}
+	do := func(t *testing.T, method, path, body string, want int) gjson.Result {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer fixtureowner")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-DashScope-Async", "enable")
+		engine.ServeHTTP(rec, req)
+		require.Equal(t, want, rec.Code, rec.Body.String())
+		return gjson.Parse(rec.Body.String())
+	}
+	const body = `{"model":"happywan-prime","input":{"prompt":"lake"},"parameters":{"duration":2,"resolution":"4K","ratio":"DCI","dynamic_range":"hdr"}}`
+	do(t, "POST", constant.DashScopeVideoPath, body, 400)
+	require.Zero(t, posts.Load())
+	rates["4K HDR"] = billing_setting.VideoPerSecondRate{OutputPricePerSecond: 0.3}
+	for _, tc := range []struct{ path, query, body, idPath, usagePath string }{
+		{constant.DashScopeVideoPath, constant.DashScopeTasksPath, body, "output.task_id", "usage"},
+		{"/v1/video/generations", "/v1/video/generations/", body, "id", "data.usage"},
+		{"/v1/videos", "/v1/videos/", `{"model":"happywan-prime","prompt":"lake","size":"4096x2160","seconds":"2","metadata":{"parameters":{"dynamic_range":"hdr"}}}`, "id", "metadata.usage"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			id := do(t, "POST", tc.path, tc.body, 200).Get(tc.idPath).String()
+			require.NotEmpty(t, id)
+			service.RunTaskPollingOnce(context.Background(), nil)
+			usage := do(t, "GET", tc.query+id, "", 200).Get(tc.usagePath)
+			assert.Equal(t, "hdr", usage.Get("dynamic_range").String())
+			assert.EqualValues(t, 2160, usage.Get("SR").Int())
+			var saved model.Task
+			require.NoError(t, model.DB.Where("task_id = ?", id).First(&saved).Error)
+			assert.Equal(t, 300000, saved.Quota)
+			assert.Equal(t, "4K HDR", saved.PrivateData.BillingContext.VideoBilling.ActualResolution)
+		})
+	}
+}

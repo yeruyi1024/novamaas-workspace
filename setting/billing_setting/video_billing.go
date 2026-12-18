@@ -13,9 +13,10 @@ import (
 
 const maxVideoPricePerSecondUSD = 10000.0
 
-var canonicalVideoResolutions = []string{"480P", "720P", "1080P"}
+var canonicalVideoResolutions = []string{"480P", "720P", "1080P", "4K", "4K HDR"}
 
 var presetSizeResolutionMap = map[string]string{
+	"3840*2160": "4K", "4096*2160": "4K", "3336*2502": "4K", "2880*2880": "4K", "2502*3336": "4K", "2160*3840": "4K", "4410*1890": "4K",
 	"832*480":   "480P",
 	"480*832":   "480P",
 	"624*624":   "480P",
@@ -126,6 +127,15 @@ func HasValidVideoPricing(model string) bool {
 	return ok
 }
 
+// VideoSR returns the numeric resolution reported by DashScope.
+func VideoSR(resolution string) int {
+	if resolution == "4K" || resolution == "4K HDR" {
+		return 2160
+	}
+	sr, _ := strconv.Atoi(strings.TrimSuffix(resolution, "P"))
+	return sr
+}
+
 // NormalizeVideoResolution normalizes resolution strings, numeric SR values ("720"),
 // and pixel sizes ("1280*720", "1280x720") into canonical "480P" / "720P" / "1080P".
 func NormalizeVideoResolution(raw string) (string, bool) {
@@ -156,6 +166,10 @@ func NormalizeVideoResolution(raw string) (string, bool) {
 		return "480P", true
 	case "720", "720P":
 		return "720P", true
+	case "4K HDR":
+		return "4K HDR", true
+	case "4K", "2160", "2160P":
+		return "4K", true
 	case "1080", "1080P":
 		return "1080P", true
 	default:
@@ -199,6 +213,8 @@ func InferResolutionFromModelName(modelName string) (resolution, prefix, sep str
 		{"_480p", "480P"},
 		{"-720p", "720P"},
 		{"_720p", "720P"},
+		{"-4k", "4K"},
+		{"_4k", "4K"},
 		{"-1080p", "1080P"},
 		{"_1080p", "1080P"},
 	} {
@@ -281,10 +297,9 @@ func ResolveVideoPricingSnapshot(originModel string) (*VideoPricingSnapshot, boo
 }
 
 func lookupSiblingOrBaseTierRate(prefix, sep, tier string) (VideoPerSecondRate, bool) {
-	candidates := []string{
-		prefix + sep + strings.ToLower(tier),
-		prefix + sep + tier,
-	}
+	// Both 4K tariffs share the same model alias.
+	suffix := strings.TrimSuffix(tier, " HDR")
+	candidates := []string{prefix + sep + strings.ToLower(suffix), prefix + sep + suffix}
 	for _, sibling := range candidates {
 		if GetBillingMode(sibling) != BillingModeVideoPerSecond {
 			continue
@@ -297,7 +312,7 @@ func lookupSiblingOrBaseTierRate(prefix, sep, tier string) (VideoPerSecondRate, 
 			rate.Currency = sibCfg.Currency
 			return rate, true
 		}
-		if sibCfg.HasFlatRate() {
+		if tier != "4K HDR" && sibCfg.HasFlatRate() {
 			return sibCfg.FlatRate(), true
 		}
 	}
@@ -307,7 +322,7 @@ func lookupSiblingOrBaseTierRate(prefix, sep, tier string) (VideoPerSecondRate, 
 				rate.Currency = baseCfg.Currency
 				return rate, true
 			}
-			if baseCfg.HasFlatRate() {
+			if tier != "4K" && tier != "4K HDR" && baseCfg.HasFlatRate() {
 				return baseCfg.FlatRate(), true
 			}
 		}
@@ -326,7 +341,7 @@ func (s *VideoPricingSnapshot) RateForResolution(resolution string) (VideoPerSec
 	if rate, exists := s.Rates[norm]; exists {
 		return rate, true
 	}
-	if s.Default != nil {
+	if s.Default != nil && norm != "4K" && norm != "4K HDR" {
 		return *s.Default, true
 	}
 	return VideoPerSecondRate{}, false
@@ -399,7 +414,7 @@ func ValidateVideoPricingConfig(cfg VideoPricingConfig) error {
 		}
 		norm, ok := NormalizeVideoResolution(rawRes)
 		if !ok {
-			return fmt.Errorf("unsupported video resolution %q (expected 480P, 720P, or 1080P)", rawRes)
+			return fmt.Errorf("unsupported video resolution %q (expected 480P, 720P, 1080P, 4K, or 4K HDR)", rawRes)
 		}
 		if _, dup := seenResolutions[norm]; dup {
 			return fmt.Errorf("duplicate video resolution %s", norm)

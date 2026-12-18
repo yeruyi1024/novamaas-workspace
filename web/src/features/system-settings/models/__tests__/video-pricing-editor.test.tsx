@@ -52,6 +52,25 @@ function StatefulVideoPricingEditor(props: {
 }
 
 describe('VideoPricingEditor single-tier alias behavior', () => {
+  it('offers separate SDR and HDR prices for a 4K alias', () => {
+    render(
+      <StatefulVideoPricingEditor
+        modelName='happywan-prime-4k'
+        initialConfig={{
+          resolutions: {
+            '4K': {
+              output_price_per_second: 0.3,
+              input_video_price_per_second: 0.1,
+            },
+          },
+        }}
+      />
+    )
+    expect(screen.getByText('4K')).toBeInTheDocument()
+    expect(screen.getByText('4K HDR')).toBeInTheDocument()
+    expect(screen.queryByText('1080P')).not.toBeInTheDocument()
+  })
+
   it('shows only the inferred resolution tier without other tiers or default rate for -480p/-720p/-1080p aliases', () => {
     render(
       <StatefulVideoPricingEditor
