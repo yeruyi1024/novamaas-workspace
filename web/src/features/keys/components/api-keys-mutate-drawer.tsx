@@ -81,11 +81,12 @@ import {
   transformFormDataToPayload,
   transformApiKeyToFormDefaults,
 } from '../lib'
-import type { ApiKey } from '../types'
+import { type ApiKey, isAgentKey } from '../types'
 import {
   ApiKeyGroupCombobox,
   type ApiKeyGroupOption,
 } from './api-key-group-combobox'
+import { AgentBadge } from './api-keys-cells'
 import { useApiKeys } from './api-keys-provider'
 import { AutoGroupOrderEditor } from './auto-group-order-editor'
 
@@ -183,14 +184,15 @@ export function ApiKeysMutateDrawer({
       return option ? [option] : []
     })
   }, [globalAutoGroups, groups])
+  const agent = isAgentKey(currentRow) || isAgentKey(apiKeyData?.data)
   const maxAutoGroups =
     Number.isInteger(autoGroupsData?.data?.max_count) &&
     Number(autoGroupsData?.data?.max_count) > 0
       ? Number(autoGroupsData?.data?.max_count)
       : 5
   const schema = useMemo(
-    () => getApiKeyFormSchema(t, maxAutoGroups),
-    [t, maxAutoGroups]
+    () => getApiKeyFormSchema(t, maxAutoGroups, currentRow?.name),
+    [t, maxAutoGroups, currentRow?.name]
   )
 
   const form = useForm<ApiKeyFormValues>({
@@ -285,6 +287,7 @@ export function ApiKeysMutateDrawer({
       if (isUpdate && currentRow) {
         const result = await updateApiKey({
           ...basePayload,
+          name: agent ? currentRow.name : basePayload.name,
           id: currentRow.id,
         })
         if (result.success) {
@@ -374,8 +377,9 @@ export function ApiKeysMutateDrawer({
         className={sideDrawerContentClassName('max-w-none sm:!max-w-[620px]')}
       >
         <SheetHeader className={sideDrawerHeaderClassName()}>
-          <SheetTitle>
+          <SheetTitle className='flex items-center gap-2'>
             {isUpdate ? t('Update API Key') : t('Create API Key')}
+            {agent && <AgentBadge />}
           </SheetTitle>
           <SheetDescription>
             {isUpdate
@@ -405,7 +409,11 @@ export function ApiKeysMutateDrawer({
                   <FormItem>
                     <FormLabel>{t('Name')}</FormLabel>
                     <FormControl>
-                      <Input {...field} placeholder={t('Enter a name')} />
+                      <Input
+                        {...field}
+                        readOnly={agent}
+                        placeholder={t('Enter a name')}
+                      />
                     </FormControl>
                     <FormMessage />
                   </FormItem>

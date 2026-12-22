@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -30,6 +31,10 @@ type agentPrices struct {
 
 func AgentPricingCatalog(c *gin.Context) {
 	// Always use anonymous visibility, even if the caller sends credentials.
+	if !middleware.IsPricingPublic() {
+		agentSuccess(c, agentPrices{Text: []agentPrice{}, Image: []agentPrice{}, Video: []agentPrice{}})
+		return
+	}
 	public := filterPricingByUsableGroups(model.GetPricing(), service.GetUserUsableGroups(""))
 	agentSuccess(c, buildAgentPrices(public, agentVendors()))
 }

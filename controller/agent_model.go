@@ -32,8 +32,16 @@ type AgentModel struct {
 	RuntimeProfile      string `json:"runtimeProfile,omitempty"`
 }
 
+func agentSuccess(c *gin.Context, data any) {
+	c.JSON(http.StatusOK, gin.H{"code": 0, "data": data})
+}
+
+func agentFailure(c *gin.Context, status, code int, message string) {
+	c.AbortWithStatusJSON(status, gin.H{"code": code, "message": message})
+}
+
 func AgentAvailableModels(c *gin.Context) {
-	token, err := model.FindAgentCatalogToken(c.GetInt("id"))
+	token, err := model.GetAgentToken(c.GetInt("id"))
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		agentSuccess(c, []AgentModel{})
 		return
@@ -66,7 +74,8 @@ func AgentModelAllowed(c *gin.Context, token *model.Token, modelID, apiFormat st
 func agentModels(c *gin.Context, token *model.Token, requested string) ([]AgentModel, error) {
 	out := []AgentModel{}
 	id := c.GetInt("id")
-	if id <= 0 || token == nil || token.UserId != id || token.DeletedAt.Valid || token.Status != common.TokenStatusEnabled ||
+	if id <= 0 || token == nil || token.UserId != id || token.SystemType == nil || *token.SystemType != model.AgentSystemType ||
+		token.DeletedAt.Valid || token.Status != common.TokenStatusEnabled ||
 		(token.ExpiredTime != -1 && token.ExpiredTime < common.GetTimestamp()) || (!token.UnlimitedQuota && token.RemainQuota <= 0) {
 		return out, nil
 	}

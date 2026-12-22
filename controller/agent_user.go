@@ -2,42 +2,62 @@ package controller
 
 import (
 	"net/http"
+	"strconv"
 
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
 
-func agentSuccess(c *gin.Context, data any) {
-	c.JSON(http.StatusOK, gin.H{"code": 0, "data": data})
-}
-
-func agentFailure(c *gin.Context, status, code int, message string) {
-	c.AbortWithStatusJSON(status, gin.H{"code": code, "message": message})
+func agentProfile(user *model.User) gin.H {
+	nickname := user.DisplayName
+	if nickname == "" {
+		nickname = user.Username
+	}
+	id := strconv.Itoa(user.Id)
+	return gin.H{"yid": id, "userId": id, "nickname": nickname, "avatarUrl": nil, "accountMode": "personal"}
 }
 
 func AgentProfile(c *gin.Context) {
-	profile, err := service.GetAgentProfile(c.GetInt("id"))
+	user, err := model.GetUserById(c.GetInt("id"), false)
 	if err != nil {
-		agentFailure(c, http.StatusInternalServerError, 50000, "读取用户资料失败")
+		agentAuthError(c, err)
 		return
 	}
-	agentSuccess(c, profile)
+	profile := agentProfile(user)
+	profile["id"] = user.Id
+	profile["status"] = user.Status
+	c.JSON(http.StatusOK, gin.H{"code": 0, "data": profile})
 }
 
-func AgentQuota(c *gin.Context) {
-	snapshot, err := service.GetAgentAccountSnapshot(c.GetInt("id"))
+func AgentUserQuota(c *gin.Context) {
+	user, err := model.GetUserById(c.GetInt("id"), false)
 	if err != nil {
-		agentFailure(c, http.StatusInternalServerError, 50000, "读取账户额度失败")
+		agentAuthError(c, err)
 		return
 	}
-	agentSuccess(c, snapshot.Quota)
+	quota, err := service.AgentQuota(user)
+	if err != nil {
+		agentAuthError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"code": 0, "data": quota})
 }
 
 func AgentProfileSummary(c *gin.Context) {
-	snapshot, err := service.GetAgentAccountSnapshot(c.GetInt("id"))
+	user, err := model.GetUserById(c.GetInt("id"), false)
 	if err != nil {
-		agentFailure(c, http.StatusInternalServerError, 50000, "读取账户摘要失败")
+		agentAuthError(c, err)
 		return
 	}
-	agentSuccess(c, snapshot.Summary)
+	quota, err := service.AgentQuota(user)
+	if err != nil {
+		agentAuthError(c, err)
+		return
+	}
+	profile := agentProfile(user)
+	c.JSON(http.StatusOK, gin.H{"code": 0, "data": gin.H{
+		"id": user.Id, "nickname": profile["nickname"], "avatarUrl": profile["avatarUrl"],
+		"totalCreditsRemaining": quota.CreditsRemaining, "creditItems": quota.CreditItems,
+	}})
 }

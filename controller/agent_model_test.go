@@ -27,11 +27,7 @@ func TestAgentAvailableModelsAndRelayAccess(t *testing.T) {
 	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","auto":"Auto","vip":"VIP"}`))
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1}`))
 	db := setupModelListControllerTestDB(t)
-	// Emulate only A's column in the isolated fixture, without a production migration.
 	require.NoError(t, db.AutoMigrate(&model.Token{}))
-	if !db.Migrator().HasColumn(&model.Token{}, "system_type") {
-		require.NoError(t, db.Exec("ALTER TABLE tokens ADD COLUMN system_type varchar(32)").Error)
-	}
 	require.NoError(t, db.Create(&model.User{Id: 42, Username: "alice", Group: "default", Status: common.UserStatusEnabled}).Error)
 	require.NoError(t, db.Create(&model.Channel{Id: 1, Type: constant.ChannelTypeOpenAI, Name: "openai", Status: common.ChannelStatusEnabled}).Error)
 	require.NoError(t, db.Create(&model.Channel{Id: 2, Type: constant.ChannelTypeAnthropic, Name: "other", Status: common.ChannelStatusEnabled}).Error)
@@ -61,9 +57,9 @@ func TestAgentAvailableModelsAndRelayAccess(t *testing.T) {
 		return resp.Data
 	}
 	assert.Empty(t, request())
-	token := &model.Token{UserId: 42, Key: "dedicated", UnlimitedQuota: true, ModelLimitsEnabled: true, ModelLimits: "chat-a,vip-only,gpt-image-1"}
-	require.NoError(t, db.Create(token).Error)
-	require.NoError(t, db.Model(token).Update("system_type", "agnet").Error)
+	token, err := model.GetOrCreateAgentToken(42)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(token).Updates(map[string]any{"model_limits_enabled": true, "model_limits": "chat-a,vip-only,gpt-image-1"}).Error)
 	items := request()
 	require.Len(t, items, 1)
 	assert.Equal(t, "chat-a", items[0].ModelID)
@@ -83,13 +79,17 @@ func TestAgentAvailableModelsAndRelayAccess(t *testing.T) {
 	allowed, err := AgentModelAllowed(c, token, "chat-a", "openai")
 	require.NoError(t, err)
 	assert.True(t, allowed)
+	ordinary := *token
+	ordinary.SystemType = nil
+	allowed, err = AgentModelAllowed(c, &ordinary, "chat-a", "openai")
+	require.NoError(t, err)
+	assert.False(t, allowed)
 	require.NoError(t, db.Model(token).Update("model_limits", "chat-b").Error)
 	items = request()
 	require.Len(t, items, 1)
 	assert.Equal(t, "chat-b", items[0].ModelID)
-	updated, err := model.FindAgentCatalogToken(42)
+	updated, err := model.GetAgentToken(42)
 	require.NoError(t, err)
-	assert.Empty(t, updated.Key)
 	allowed, err = AgentModelAllowed(c, updated, "chat-a", "openai")
 	require.NoError(t, err)
 	assert.False(t, allowed)

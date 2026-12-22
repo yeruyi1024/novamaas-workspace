@@ -2,17 +2,6 @@ package model
 
 import "github.com/QuantumNous/new-api/constant"
 
-// FindAgentCatalogToken is read-only. A owns the system_type migration and
-// token lifecycle. Never fall back to a name match, ordinary token or creation.
-func FindAgentCatalogToken(userID int) (*Token, error) {
-	var token Token
-	err := DB.Omit("key").Where("user_id = ? AND system_type = ?", userID, "agnet").First(&token).Error
-	if err != nil {
-		return nil, err
-	}
-	return &token, nil
-}
-
 type AgentModelRoute struct {
 	ChannelType int
 	Endpoints   []constant.EndpointType
