@@ -20,6 +20,7 @@ import { useQuery } from '@tanstack/react-query'
 
 import { fetchTokenKey, getApiKeys } from '@/features/keys/api'
 import { API_KEY_STATUS } from '@/features/keys/constants'
+import { isAgentKey } from '@/features/keys/types'
 import { useAuthStore } from '@/stores/auth-store'
 
 export async function fetchActiveChatKey() {
@@ -29,7 +30,9 @@ export async function fetchActiveChatKey() {
   }
 
   const items = result.data?.items ?? []
-  const active = items.find((item) => item.status === API_KEY_STATUS.ENABLED)
+  const active = items.find(
+    (item) => !isAgentKey(item) && item.status === API_KEY_STATUS.ENABLED
+  )
   if (!active) {
     throw new Error('No enabled API keys found. Create or enable one first.')
   }

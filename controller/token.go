@@ -197,6 +197,10 @@ func GetTokenKey(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if token.SystemType != nil {
+		common.ApiError(c, model.ErrSystemToken)
+		return
+	}
 	common.ApiSuccess(c, gin.H{
 		"key": token.GetFullKey(),
 	})
@@ -280,6 +284,10 @@ func AddToken(c *gin.Context) {
 		return
 	}
 	token := request.Token
+	if token.SystemType != nil || model.IsReservedTokenName(token.Name) {
+		common.ApiError(c, model.ErrSystemToken)
+		return
+	}
 	if len(token.Name) > 50 {
 		common.ApiErrorI18n(c, i18n.MsgTokenNameTooLong)
 		return
@@ -395,6 +403,12 @@ func UpdateToken(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	renaming := token.Name != cleanToken.Name && (statusOnly == "" || token.Name != "")
+	protectedName := cleanToken.SystemType != nil || model.IsReservedTokenName(token.Name)
+	if token.SystemType != nil || (renaming && protectedName) {
+		common.ApiError(c, model.ErrSystemToken)
+		return
+	}
 	if token.Status == common.TokenStatusEnabled {
 		if cleanToken.Status == common.TokenStatusExpired && cleanToken.ExpiredTime <= common.GetTimestamp() && cleanToken.ExpiredTime != -1 {
 			common.ApiErrorI18n(c, i18n.MsgTokenExpiredCannotEnable)
@@ -480,6 +494,10 @@ func GetTokenKeysBatch(c *gin.Context) {
 	}
 	keysMap := make(map[int]string)
 	for _, t := range tokens {
+		if t.SystemType != nil {
+			common.ApiError(c, model.ErrSystemToken)
+			return
+		}
 		keysMap[t.Id] = t.GetFullKey()
 	}
 	common.ApiSuccess(c, gin.H{"keys": keysMap})

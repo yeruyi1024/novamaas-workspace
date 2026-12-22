@@ -53,7 +53,7 @@ import {
   ERROR_MESSAGES,
 } from '../constants'
 import type { ApiKey } from '../types'
-import { ApiKeyCell, UnlimitedQuotaBadge } from './api-keys-cells'
+import { ApiKeyCell, ApiKeyName, UnlimitedQuotaBadge } from './api-keys-cells'
 import { useApiKeysColumns } from './api-keys-columns'
 import { useApiKeys } from './api-keys-provider'
 import { DataTableBulkActions } from './data-table-bulk-actions'
@@ -143,7 +143,7 @@ function ApiKeysMobileList({
             <div className='flex items-start justify-between gap-3'>
               <div className='min-w-0'>
                 <div className='truncate text-sm font-semibold'>
-                  {apiKey.name}
+                  <ApiKeyName apiKey={apiKey} />
                 </div>
                 <div className='text-muted-foreground text-[11px]'>
                   {t('API Key')}

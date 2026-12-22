@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { type Table } from '@tanstack/react-table'
+import type { Table } from '@tanstack/react-table'
 import { Copy, Trash2, Loader2 } from 'lucide-react'
 import { useState, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -31,17 +31,15 @@ import {
 } from '@/components/ui/tooltip'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
 
-import { type ApiKey } from '../types'
+import { type ApiKey, isAgentKey } from '../types'
 import { ApiKeysMultiDeleteDialog } from './api-keys-multi-delete-dialog'
 import { useApiKeys } from './api-keys-provider'
 
-type DataTableBulkActionsProps<TData> = {
-  table: Table<TData>
+type DataTableBulkActionsProps = {
+  table: Table<ApiKey>
 }
 
-export function DataTableBulkActions<TData>({
-  table,
-}: DataTableBulkActionsProps<TData>) {
+export function DataTableBulkActions({ table }: DataTableBulkActionsProps) {
   const { t } = useTranslation()
   const { resolveRealKeysBatch } = useApiKeys()
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
@@ -53,12 +51,12 @@ export function DataTableBulkActions<TData>({
 
     setIsCopying(true)
     try {
-      const ids = selectedRows.map((row) => (row.original as ApiKey).id)
+      const ids = selectedRows.map((row) => row.original.id)
       const keysMap = await resolveRealKeysBatch(ids)
 
       const lines: string[] = []
       for (const row of selectedRows) {
-        const apiKey = row.original as ApiKey
+        const apiKey = row.original
         const realKey = keysMap[apiKey.id]
         if (realKey) {
           lines.push(`${apiKey.name}\t${realKey}`)
@@ -80,6 +78,15 @@ export function DataTableBulkActions<TData>({
     }
   }, [selectedRows, resolveRealKeysBatch, t])
 
+  if (selectedRows.some((row) => isAgentKey(row.original))) {
+    return (
+      <BulkActionsToolbar table={table} entityName='API key'>
+        <span role='status' className='max-w-48 text-xs whitespace-normal'>
+          {t('Deselect Agent keys to copy or delete keys.')}
+        </span>
+      </BulkActionsToolbar>
+    )
+  }
   return (
     <>
       <BulkActionsToolbar table={table} entityName='API key'>
