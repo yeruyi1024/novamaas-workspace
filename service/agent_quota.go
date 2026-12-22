@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/shopspring/decimal"
 )
 
 type AgentCreditItem struct {
@@ -25,61 +26,78 @@ type AgentQuotaView struct {
 	CreditsRemaining   float64           `json:"creditsRemaining"`
 }
 
-// AgentQuota supplies the mandatory exchange fields. Zero limit denotes an
-// uncapped wallet. Keep lifetime wallet usage separate from plan periods.
+// AgentQuotaAmount converts a settled total (including F1's trace total) once.
+// It never formats a currency string or rounds individual transactions.
+func AgentQuotaAmount(quota int64) float64 {
+	return agentDisplayAmount(decimal.NewFromInt(quota))
+}
+
+func agentDisplayAmount(quota decimal.Decimal) float64 {
+	// Section 11: keep native points in TOKENS mode pending product confirmation.
+	if !operation_setting.IsCurrencyDisplay() {
+		return quota.InexactFloat64()
+	}
+	rate := operation_setting.GetUsdToCurrencyRate(operation_setting.USDExchangeRate)
+	return quota.Mul(decimal.NewFromFloat(rate)).Div(decimal.NewFromFloat(common.QuotaPerUnit)).InexactFloat64()
+}
+
+// AgentQuota reads wallet and subscription balances only. Section 11's provisional
+// display policy never changes the funding source or the settlement order.
 func AgentQuota(user *model.User) (AgentQuotaView, error) {
-	rate := 1.0
-	switch operation_setting.GetQuotaDisplayType() {
-	case operation_setting.QuotaDisplayTypeCNY:
-		rate = operation_setting.USDExchangeRate
-	case operation_setting.QuotaDisplayTypeCustom:
-		if custom := operation_setting.GetGeneralSetting().CustomCurrencyExchangeRate; custom > 0 {
-			rate = custom
-		}
-	}
-	amount := func(units int64) float64 { return float64(units) / common.QuotaPerUnit * rate }
-	result := AgentQuotaView{CreditItems: []AgentCreditItem{}, PlanName: "NovaMaaS", SubscriptionStatus: "free"}
-	pref := common.NormalizeBillingPreference(user.GetSetting().BillingPreference)
-	subs, err := model.GetAllActiveUserSubscriptions(user.Id)
+	active, err := model.GetAllActiveUserSubscriptions(user.Id)
 	if err != nil {
-		return result, err
+		return AgentQuotaView{}, err
 	}
-	if pref != "subscription_only" {
-		result.CreditsRemaining = amount(int64(user.Quota))
-	}
-	if len(subs) == 0 {
-		if pref != "subscription_only" {
-			result.CreditsUsed = amount(int64(user.UsedQuota))
-		}
-		return result, nil
-	}
-	result.SubscriptionStatus = "active"
-	if pref == "wallet_only" {
-		result.CreditsUsed = amount(int64(user.UsedQuota))
-	}
-	plans := make(map[int]string)
-	for i, summary := range subs {
-		sub := summary.Subscription
-		title, ok := plans[sub.PlanId]
+	quota := AgentQuotaView{SubscriptionStatus: "free", CreditItems: []AgentCreditItem{}}
+	pref := common.NormalizeBillingPreference(user.GetSetting().BillingPreference)
+	includeWallet := pref != "subscription_only"
+	remaining := decimal.Zero
+	titles := make(map[int]string)
+	for i, entry := range active {
+		sub := entry.Subscription
+		title, ok := titles[sub.PlanId]
 		if !ok {
 			plan, err := model.GetSubscriptionPlanById(sub.PlanId)
 			if err != nil {
-				return result, errors.New("subscription plan unavailable")
+				return AgentQuotaView{}, errors.New("subscription plan unavailable")
 			}
 			title = plan.Title
-			plans[sub.PlanId] = title
+			titles[sub.PlanId] = title
 		}
 		if i == 0 {
-			result.PlanName = title
+			quota.SubscriptionStatus = "active"
+			quota.PlanName = title
 		}
 		if pref == "wallet_only" {
 			break
 		}
-		remaining := amount(max(0, sub.AmountTotal-sub.AmountUsed))
-		result.CreditItems = append(result.CreditItems, AgentCreditItem{Type: "subscription", Label: title, CreditsRemaining: remaining, ExpiresAt: time.Unix(sub.EndTime, 0).UTC().Format(time.RFC3339)})
-		result.CreditsLimit += amount(sub.AmountTotal)
-		result.CreditsUsed += amount(sub.AmountUsed)
-		result.CreditsRemaining += remaining
+		// Match the billing session: every active subscription must permit fallback.
+		if pref == "subscription_first" && !sub.AllowWalletOverflow {
+			includeWallet = false
+		}
+		if sub.AmountTotal < 0 || sub.AmountUsed < 0 {
+			return AgentQuotaView{}, errors.New("invalid subscription amount")
+		}
+		if sub.AmountTotal == 0 {
+			// An unlimited plan has no finite balance representable in creditItems.
+			continue
+		}
+		// A wallet has no billing period. Do not mix multiple plan periods
+		// or substitute the user's lifetime UsedQuota for current-period usage.
+		if len(active) == 1 {
+			quota.CreditsLimit = AgentQuotaAmount(sub.AmountTotal)
+			quota.CreditsUsed = AgentQuotaAmount(sub.AmountUsed)
+		}
+		left := max(int64(0), sub.AmountTotal-sub.AmountUsed)
+		remaining = remaining.Add(decimal.NewFromInt(left))
+		quota.CreditItems = append(quota.CreditItems, AgentCreditItem{
+			Type: "subscription", Label: title, CreditsRemaining: AgentQuotaAmount(left),
+			ExpiresAt: time.Unix(sub.EndTime, 0).UTC().Format(time.RFC3339),
+		})
 	}
-	return result, nil
+	if includeWallet {
+		remaining = remaining.Add(decimal.NewFromInt(int64(user.Quota)))
+	}
+	quota.CreditsRemaining = agentDisplayAmount(remaining)
+	return quota, nil
 }

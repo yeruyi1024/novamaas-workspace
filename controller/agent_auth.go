@@ -117,7 +117,7 @@ func AgentExchange(c *gin.Context) {
 		agentAuthError(c, service.ErrLoginSessionRevoked)
 		return
 	}
-	quota, err := service.AgentQuota(user)
+	snapshot, err := service.BuildAgentAccountSnapshot(user)
 	if err != nil {
 		agentAuthError(c, err)
 		return
@@ -133,8 +133,8 @@ func AgentExchange(c *gin.Context) {
 	}
 	c.JSON(200, gin.H{"code": 0, "data": gin.H{
 		"accessToken": bundle.AccessToken, "refreshToken": bundle.RefreshToken,
-		"user":  agentProfile(user),
-		"quota": quota,
+		"user":  snapshot.User,
+		"quota": snapshot.Quota,
 	}})
 }
 

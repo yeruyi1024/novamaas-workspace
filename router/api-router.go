@@ -77,9 +77,9 @@ func SetApiRouter(router *gin.Engine) {
 		agentUser.GET("/quota", controller.AgentUserQuota)
 		agentUser.GET("/profile-summary", controller.AgentProfileSummary)
 
-		// Until the catalog is available the desktop client treats 404 as unsupported.
-		apiRouter.GET("/models/available", middleware.AgentAuth(), controller.AgentCatalogUnavailable)
-		apiRouter.GET("/models/pricing-catalog", controller.AgentCatalogUnavailable)
+		apiRouter.GET("/models/available", middleware.AgentAuth(), middleware.DisableCache(), controller.AgentAvailableModels)
+		apiRouter.GET("/models/pricing-catalog", controller.AgentPricingCatalog)
+		apiRouter.POST("/models/:modelId/resolve", middleware.AgentAuth(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.AgentResolvePreset)
 
 		miniAuthRoute := apiRouter.Group("/mini/auth")
 		miniAuthRoute.Use(middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit)

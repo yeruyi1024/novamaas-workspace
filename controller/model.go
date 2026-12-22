@@ -227,7 +227,7 @@ func getModelListGroups(c *gin.Context) (modelListGroups, error) {
 	}, nil
 }
 
-func availableOpenAIModels(c *gin.Context) ([]dto.OpenAIModels, error) {
+func availableModelNames(c *gin.Context) ([]string, []string, error) {
 	acceptUnsetRatioModel := operation_setting.SelfUseModeEnabled
 	if !acceptUnsetRatioModel {
 		userId := c.GetInt("id")
@@ -242,7 +242,7 @@ func availableOpenAIModels(c *gin.Context) ([]dto.OpenAIModels, error) {
 	userModelNames := make([]string, 0)
 	groups, err := getModelListGroups(c)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ownerGroups := groups.ownerGroups
 	modelLimitEnable := common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled)
@@ -270,6 +270,14 @@ func availableOpenAIModels(c *gin.Context) ([]dto.OpenAIModels, error) {
 		userModelNames = append(userModelNames, modelName)
 	}
 
+	return userModelNames, ownerGroups, nil
+}
+
+func availableOpenAIModels(c *gin.Context) ([]dto.OpenAIModels, error) {
+	userModelNames, ownerGroups, err := availableModelNames(c)
+	if err != nil {
+		return nil, err
+	}
 	ownerByModel := map[string]string{}
 	if len(ownerGroups) > 0 {
 		ownerByModel = getPreferredModelOwners(userModelNames, ownerGroups)

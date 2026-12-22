@@ -101,6 +101,12 @@ func parseHeaderNavBool(value any, fallback bool) bool {
 	}
 }
 
+// IsPricingPublic checks visibility without resolving any dashboard identity.
+func IsPricingPublic() bool {
+	access := getHeaderNavAccess("pricing")
+	return access.Enabled && !access.RequireAuth
+}
+
 func HeaderNavModuleAuth(module string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		access := getHeaderNavAccess(module)

@@ -153,20 +153,26 @@ func normalizeLookupValues(values []string) []string {
 }
 
 func GetPreferredModelOwnerChannelTypes(modelNames []string, groups []string) (map[string]int, error) {
-	result := make(map[string]int)
+	owners, err := preferredModelOwners(modelNames, groups)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]int, len(owners))
+	for name, owner := range owners {
+		result[name] = owner.ChannelType
+	}
+	return result, nil
+}
+
+func preferredModelOwners(modelNames, groups []string) (map[string]AbilityWithChannel, error) {
+	result := make(map[string]AbilityWithChannel)
 	modelNames = normalizeLookupValues(modelNames)
 	if len(modelNames) == 0 {
 		return result, nil
 	}
-
-	type row struct {
-		Model       string
-		ChannelType int
-	}
-	var rows []row
-
+	var rows []AbilityWithChannel
 	query := DB.Table("abilities").
-		Select("abilities.model as model, channels.type as channel_type").
+		Select("abilities.model as model, abilities.channel_id, channels.type as channel_type").
 		Joins("JOIN channels ON abilities.channel_id = channels.id").
 		Where("abilities.model IN ? AND abilities.enabled = ? AND channels.status = ?", modelNames, true, common.ChannelStatusEnabled).
 		Order("COALESCE(abilities.priority, 0) DESC").
@@ -186,7 +192,7 @@ func GetPreferredModelOwnerChannelTypes(modelNames []string, groups []string) (m
 		if _, ok := result[r.Model]; ok {
 			continue
 		}
-		result[r.Model] = r.ChannelType
+		result[r.Model] = r
 	}
 	return result, nil
 }
