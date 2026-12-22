@@ -101,6 +101,15 @@ func SetRelayRouter(router *gin.Engine) {
 		playgroundRouter.POST("/audio/transcriptions", controller.ValidatePlaygroundAudio, middleware.Distribute(), controller.PlaygroundAudio)
 		playgroundRouter.POST("/audio/speech", controller.ValidatePlaygroundAudio, middleware.Distribute(), controller.PlaygroundAudio)
 	}
+	agent := router.Group("/api/proxy/v1", middleware.RouteTag("relay"), middleware.SystemPerformanceCheck(),
+		middleware.AgentAuth(), controller.PrepareAgentRelay, middleware.ModelRequestRateLimit(), middleware.Distribute())
+	agent.POST("/chat/completions", func(c *gin.Context) {
+		controller.Relay(c, types.RelayFormatOpenAI)
+	})
+	agent.POST("/messages", func(c *gin.Context) {
+		controller.Relay(c, types.RelayFormatClaude)
+	})
+
 	relayV1Router := router.Group("/v1")
 	relayV1Router.Use(middleware.RouteTag("relay"))
 	relayV1Router.Use(middleware.SystemPerformanceCheck())

@@ -50,6 +50,10 @@ func AgentQuota(user *model.User) (AgentQuotaView, error) {
 	}
 	quota := AgentQuotaView{SubscriptionStatus: "free", CreditItems: []AgentCreditItem{}}
 	pref := common.NormalizeBillingPreference(user.GetSetting().BillingPreference)
+	if len(active) == 0 {
+		// A wallet has no billing period. Match the console's account-wide usage.
+		quota.CreditsUsed = AgentQuotaAmount(int64(user.UsedQuota))
+	}
 	includeWallet := pref != "subscription_only"
 	remaining := decimal.Zero
 	titles := make(map[int]string)

@@ -146,6 +146,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		// Map "request body too large" to 413 so clients can handle it correctly
 		if common.IsRequestBodyTooLargeError(err) || errors.Is(err, common.ErrRequestBodyTooLarge) {
 			newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusRequestEntityTooLarge, types.ErrOptionWithSkipRetry())
+		} else if c.GetString("agent_session_id") != "" {
+			newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		} else {
 			newAPIError = types.NewError(err, types.ErrorCodeInvalidRequest)
 		}
@@ -268,6 +270,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		if newAPIError == nil {
 			relayInfo.LastError = nil
+			if c.GetString("agent_session_id") != "" {
+				// A client can disconnect after the terminal SSE event while billing
+				// finishes. For streams, use the scanner outcome, not a late cancellation.
+				success := c.Request.Context().Err() == nil
+				if stream := relayInfo.StreamStatus; stream != nil {
+					success = stream.IsNormalEnd() && !stream.HasErrors()
+				}
+				c.Set("agent_relay_success", success)
+			}
 			return
 		}
 
