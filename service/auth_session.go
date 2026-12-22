@@ -11,7 +11,10 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
+
+const AgentLoginMethod = "agent_desktop"
 
 const RefreshCookieName = "new_api_refresh"
 
@@ -199,6 +202,14 @@ func advanceCurrentSessionToVersion(identity AuthIdentity, nextUserAuthVersion i
 }
 
 func RefreshLoginSession(rawRefreshToken, expectedSID, ip, userAgent string) (*AuthBundle, *model.User, error) {
+	return refreshLoginSession(rawRefreshToken, expectedSID, ip, userAgent, false)
+}
+
+func RefreshAgentSession(rawRefreshToken, ip, userAgent string) (*AuthBundle, *model.User, error) {
+	return refreshLoginSession(rawRefreshToken, "", ip, userAgent, true)
+}
+
+func refreshLoginSession(rawRefreshToken, expectedSID, ip, userAgent string, agent bool) (*AuthBundle, *model.User, error) {
 	sid, secret, ok := splitRefreshToken(rawRefreshToken)
 	if !ok {
 		return nil, nil, ErrRefreshTokenInvalid
@@ -211,6 +222,12 @@ func RefreshLoginSession(rawRefreshToken, expectedSID, ip, userAgent string) (*A
 		if errors.Is(err, model.ErrUserSessionInactive) {
 			return nil, nil, ErrLoginSessionRevoked
 		}
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil, ErrRefreshTokenInvalid
+		}
+		return nil, nil, err
+	}
+	if (session.LoginMethod == AgentLoginMethod) != agent {
 		return nil, nil, ErrRefreshTokenInvalid
 	}
 	if session.Status != model.UserSessionStatusActive || session.RevokedAt != 0 || session.ExpiresAt <= time.Now().Unix() {
@@ -332,7 +349,11 @@ func issueAuthBundle(session *model.UserSession, rawRefreshToken string, current
 		UserAuthVersion: session.UserAuthVersion,
 		SessionVersion:  session.Version,
 	}
-	accessToken, accessExpiresAt, err := IssueAccessToken(identity)
+	audience := authTokenAudience
+	if session.LoginMethod == AgentLoginMethod {
+		audience = agentTokenAudience
+	}
+	accessToken, accessExpiresAt, err := issueAccessToken(identity, audience)
 	if err != nil {
 		return nil, err
 	}

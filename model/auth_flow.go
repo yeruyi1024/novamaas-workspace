@@ -15,6 +15,7 @@ import (
 )
 
 const (
+	AuthFlowPurposeAgentLogin        = "agent_login"
 	AuthFlowPurposeOAuth             = "oauth"
 	AuthFlowPurposeTwoFALogin        = "2fa_login"
 	AuthFlowPurposePasskeyLogin      = "passkey_login"

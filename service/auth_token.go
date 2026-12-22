@@ -23,6 +23,7 @@ const (
 	securityProofTokenUse = "security_proof"
 	authTokenIssuer       = "new-api"
 	authTokenAudience     = "new-api-dashboard"
+	agentTokenAudience    = "new-api-agent"
 )
 
 var (
@@ -58,6 +59,10 @@ func authSigningKey(purpose string) []byte {
 }
 
 func IssueAccessToken(identity AuthIdentity) (string, int64, error) {
+	return issueAccessToken(identity, authTokenAudience)
+}
+
+func issueAccessToken(identity AuthIdentity, audience string) (string, int64, error) {
 	if identity.UserID <= 0 || identity.SessionID == "" || identity.UserAuthVersion <= 0 || identity.SessionVersion <= 0 {
 		return "", 0, ErrAuthTokenInvalid
 	}
@@ -71,7 +76,7 @@ func IssueAccessToken(identity AuthIdentity) (string, int64, error) {
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    authTokenIssuer,
 			Subject:   strconv.Itoa(identity.UserID),
-			Audience:  jwt.ClaimStrings{authTokenAudience},
+			Audience:  jwt.ClaimStrings{audience},
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
 			NotBefore: jwt.NewNumericDate(now.Add(-5 * time.Second)),
 			IssuedAt:  jwt.NewNumericDate(now),
@@ -83,7 +88,15 @@ func IssueAccessToken(identity AuthIdentity) (string, int64, error) {
 }
 
 func ParseAccessToken(raw string) (AuthIdentity, error) {
-	claims, err := parseAuthClaims(raw, accessTokenUse, authSigningKey(accessTokenUse))
+	return parseAccessToken(raw, authTokenAudience)
+}
+
+func ParseAgentAccessToken(raw string) (AuthIdentity, error) {
+	return parseAccessToken(raw, agentTokenAudience)
+}
+
+func parseAccessToken(raw, audience string) (AuthIdentity, error) {
+	claims, err := parseAuthClaims(raw, accessTokenUse, audience, authSigningKey(accessTokenUse))
 	if err != nil {
 		return AuthIdentity{}, err
 	}
@@ -116,7 +129,7 @@ func ParseDashboardAccessToken(raw string) (identity AuthIdentity, internal bool
 	}
 	audienceMatches := false
 	for _, audience := range claims.Audience {
-		if audience == authTokenAudience {
+		if audience == authTokenAudience || audience == agentTokenAudience {
 			audienceMatches = true
 			break
 		}
@@ -158,7 +171,7 @@ func IssueSecurityProof(identity AuthIdentity, method string, scopes []string) (
 }
 
 func VerifySecurityProof(raw string, identity AuthIdentity, requiredScope string, allowedMethods []string) (string, error) {
-	claims, err := parseAuthClaims(raw, securityProofTokenUse, authSigningKey(securityProofTokenUse))
+	claims, err := parseAuthClaims(raw, securityProofTokenUse, authTokenAudience, authSigningKey(securityProofTokenUse))
 	if err != nil {
 		return "", err
 	}
@@ -191,7 +204,7 @@ func VerifySecurityProof(raw string, identity AuthIdentity, requiredScope string
 	return claims.Method, nil
 }
 
-func parseAuthClaims(raw, expectedUse string, key []byte) (*authClaims, error) {
+func parseAuthClaims(raw, expectedUse, audience string, key []byte) (*authClaims, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil, ErrAuthTokenInvalid
@@ -202,7 +215,7 @@ func parseAuthClaims(raw, expectedUse string, key []byte) (*authClaims, error) {
 			return nil, fmt.Errorf("%w: unexpected signing method", ErrAuthTokenInvalid)
 		}
 		return key, nil
-	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithIssuer(authTokenIssuer), jwt.WithAudience(authTokenAudience), jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithLeeway(5*time.Second))
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithIssuer(authTokenIssuer), jwt.WithAudience(audience), jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithLeeway(5*time.Second))
 	if err != nil {
 		if errors.Is(err, jwt.ErrTokenExpired) {
 			return nil, ErrAuthTokenExpired
