@@ -22,7 +22,7 @@ import { z } from 'zod'
 import { parseQuotaFromDollars, quotaUnitsToDollars } from '@/lib/format'
 
 import { DEFAULT_GROUP } from '../constants'
-import type { ApiKey, ApiKeyFormData } from '../types'
+import type { AgentSettings, ApiKeyFormData } from '../types'
 
 // ============================================================================
 // Form Schema
@@ -175,7 +175,7 @@ export function transformFormDataToPayload(
  * Transform API key data to form defaults
  */
 export function transformApiKeyToFormDefaults(
-  apiKey: ApiKey,
+  apiKey: AgentSettings,
   availableAutoGroups: string[] = [],
   maxAutoGroups = 5
 ): ApiKeyFormValues {

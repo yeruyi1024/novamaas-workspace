@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Agent Settings": "Agent 設定",
+    "Agent access": "Agent のアクセス",
+    "Use account group": "アカウントのグループを使用",
+    "Failed to load Agent settings": "Agent 設定を読み込めませんでした",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

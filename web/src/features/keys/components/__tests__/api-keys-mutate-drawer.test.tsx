@@ -53,6 +53,7 @@ type ApiMethod = (url: string, data?: unknown) => Promise<{ data: unknown }>
 type MockableApi = {
   get: ApiMethod
   post: ApiMethod
+  put: ApiMethod
 }
 type RenderedDrawer = {
   queryClient: InstanceType<typeof QueryClient>
@@ -60,6 +61,7 @@ type RenderedDrawer = {
 
 const apiClient = api as unknown as MockableApi
 const originalGet = apiClient.get
+const originalPut = apiClient.put
 const originalPost = apiClient.post
 let renderedDrawer: RenderedDrawer | null = null
 
@@ -220,6 +222,7 @@ function selectComboboxOption(
 afterEach(() => {
   vi.restoreAllMocks()
   apiClient.get = originalGet
+  apiClient.put = originalPut
   apiClient.post = originalPost
   localStorage.clear()
   if (renderedDrawer) {
@@ -331,4 +334,129 @@ test('keeps the Agent name read-only when saving settings', async () => {
     )
   )
   expect(put.mock.calls[0][1]).not.toHaveProperty('system_type')
+})
+
+async function renderAgentPage() {
+  const { AgentSettingsPage } = await import('../../agent-settings')
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  renderedDrawer = { queryClient }
+  render(
+    <QueryClientProvider client={queryClient}>
+      <I18nextProvider i18n={i18n}>
+        <AgentSettingsPage />
+      </I18nextProvider>
+    </QueryClientProvider>
+  )
+}
+
+test('Agent settings saves a disabled key without resending the live balance or identity', async () => {
+  installApiFixtures([])
+  const saved: unknown[] = []
+  apiClient.post = async (url) => {
+    expect(url).toBe('/api/agent/settings/ensure')
+    return {
+      data: {
+        success: true,
+        data: {
+          ...agent,
+          group: '',
+          unlimited_quota: false,
+          remain_quota: 500000,
+        },
+      },
+    }
+  }
+  apiClient.put = async (url, data) => {
+    expect(url).toBe('/api/agent/settings')
+    saved.push(data)
+    return { data: { success: true, data: { ...agent, status: 2 } } }
+  }
+  await renderAgentPage()
+  const button = await screen.findByRole('button', { name: 'Save changes' })
+  await waitFor(() => expect(button).toBeEnabled())
+  expect(
+    screen.getByRole('heading', { name: /Basic Information.*novapath/ })
+  ).toBeVisible()
+  expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
+  fireEvent.click(screen.getByRole('switch', { name: 'Agent access' }))
+  fireEvent.click(button)
+  await waitFor(() => expect(saved).toHaveLength(1))
+  expect(saved[0]).toEqual({
+    status: 2,
+    group: '',
+    expired_time: -1,
+    unlimited_quota: false,
+    auto_groups: [],
+    cross_group_retry: false,
+    allow_ips: '',
+    model_limits: '',
+  })
+})
+
+test('Agent settings offers retry after a failed first load and preserves a disabled key', async () => {
+  installApiFixtures([])
+  apiClient.post = async () => ({ data: { success: false } })
+  await renderAgentPage()
+  const retry = await screen.findByRole('button', { name: 'Retry' })
+  expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull()
+  apiClient.post = async () => ({
+    data: { success: true, data: { ...agent, status: 2 } },
+  })
+  fireEvent.click(retry)
+  expect(
+    await screen.findByRole('switch', { name: 'Agent access' })
+  ).not.toBeChecked()
+})
+
+test('editing a finite Agent quota sends the new balance in internal units', async () => {
+  installApiFixtures([])
+  const saved: unknown[] = []
+  apiClient.post = async () => ({
+    data: {
+      success: true,
+      data: { ...agent, unlimited_quota: false, remain_quota: 500000 },
+    },
+  })
+  apiClient.put = async (_url, data) => {
+    saved.push(data)
+    return {
+      data: {
+        success: true,
+        data: { ...agent, unlimited_quota: false, remain_quota: 1000000 },
+      },
+    }
+  }
+  await renderAgentPage()
+  const quota = await screen.findByRole('spinbutton', { name: /Quota/ })
+  fireEvent.change(quota, { target: { value: '2' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() =>
+    expect(saved).toEqual([expect.objectContaining({ remain_quota: 1000000 })])
+  )
+})
+
+test('Agent settings shows model and IP restrictions without opening a drawer or accordion', async () => {
+  installApiFixtures([])
+  apiClient.post = async () => ({ data: { success: true, data: agent } })
+  await renderAgentPage()
+  expect(
+    await screen.findByRole('heading', { name: 'Access control' })
+  ).toBeVisible()
+  expect(screen.getByText('Model Limits')).toBeVisible()
+  expect(screen.getByRole('textbox', { name: /IP Whitelist/ })).toBeVisible()
+  expect(screen.queryByRole('button', { name: /Advanced Settings/ })).toBeNull()
+})
+
+test('ordinary key drawer keeps access restrictions collapsed until expanded', async () => {
+  installApiFixtures([])
+  await renderDrawer()
+  const toggle = screen.getByRole('button', { name: /Advanced Settings/ })
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  fireEvent.click(toggle)
+  expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  expect(
+    await screen.findByRole('textbox', { name: /IP Whitelist/ })
+  ).toBeVisible()
 })
