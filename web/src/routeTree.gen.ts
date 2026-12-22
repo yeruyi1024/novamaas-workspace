@@ -26,6 +26,7 @@ import { Route as errors403RouteImport } from './routes/(errors)/403'
 import { Route as errors404RouteImport } from './routes/(errors)/404'
 import { Route as errors500RouteImport } from './routes/(errors)/500'
 import { Route as errors503RouteImport } from './routes/(errors)/503'
+import { Route as AuthenticatedAgentSettingsRouteImport } from './routes/_authenticated/agent-settings'
 import { Route as AuthenticatedChat2linkRouteImport } from './routes/_authenticated/chat2link'
 import { Route as AuthenticatedRequestSnapshotsRouteImport } from './routes/_authenticated/request-snapshots'
 import { Route as AuthenticatedSystemSettingsRouteRouteImport } from './routes/_authenticated/system-settings/route'
@@ -158,6 +159,12 @@ const errors503Route = errors503RouteImport.update({
   path: '/503',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuthenticatedAgentSettingsRoute =
+  AuthenticatedAgentSettingsRouteImport.update({
+    id: '/agent-settings',
+    path: '/agent-settings',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedChat2linkRoute = AuthenticatedChat2linkRouteImport.update({
   id: '/chat2link',
   path: '/chat2link',
@@ -452,6 +459,7 @@ export interface FileRoutesByFullPath {
   '/404': typeof errors404Route
   '/500': typeof errors500Route
   '/503': typeof errors503Route
+  '/agent-settings': typeof AuthenticatedAgentSettingsRoute
   '/chat2link': typeof AuthenticatedChat2linkRoute
   '/request-snapshots': typeof AuthenticatedRequestSnapshotsRoute
   '/oauth/$provider': typeof OauthProviderRoute
@@ -516,6 +524,7 @@ export interface FileRoutesByTo {
   '/404': typeof errors404Route
   '/500': typeof errors500Route
   '/503': typeof errors503Route
+  '/agent-settings': typeof AuthenticatedAgentSettingsRoute
   '/chat2link': typeof AuthenticatedChat2linkRoute
   '/request-snapshots': typeof AuthenticatedRequestSnapshotsRoute
   '/oauth/$provider': typeof OauthProviderRoute
@@ -584,6 +593,7 @@ export interface FileRoutesById {
   '/(errors)/404': typeof errors404Route
   '/(errors)/500': typeof errors500Route
   '/(errors)/503': typeof errors503Route
+  '/_authenticated/agent-settings': typeof AuthenticatedAgentSettingsRoute
   '/_authenticated/chat2link': typeof AuthenticatedChat2linkRoute
   '/_authenticated/request-snapshots': typeof AuthenticatedRequestSnapshotsRoute
   '/oauth/$provider': typeof OauthProviderRoute
@@ -651,6 +661,7 @@ export interface FileRouteTypes {
     | '/404'
     | '/500'
     | '/503'
+    | '/agent-settings'
     | '/chat2link'
     | '/request-snapshots'
     | '/oauth/$provider'
@@ -715,6 +726,7 @@ export interface FileRouteTypes {
     | '/404'
     | '/500'
     | '/503'
+    | '/agent-settings'
     | '/chat2link'
     | '/request-snapshots'
     | '/oauth/$provider'
@@ -782,6 +794,7 @@ export interface FileRouteTypes {
     | '/(errors)/404'
     | '/(errors)/500'
     | '/(errors)/503'
+    | '/_authenticated/agent-settings'
     | '/_authenticated/chat2link'
     | '/_authenticated/request-snapshots'
     | '/oauth/$provider'
@@ -971,6 +984,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/503'
       preLoaderRoute: typeof errors503RouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/_authenticated/agent-settings': {
+      id: '/_authenticated/agent-settings'
+      path: '/agent-settings'
+      fullPath: '/agent-settings'
+      preLoaderRoute: typeof AuthenticatedAgentSettingsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/chat2link': {
       id: '/_authenticated/chat2link'
@@ -1402,6 +1422,7 @@ const AuthenticatedSystemSettingsRouteRouteWithChildren =
 
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedSystemSettingsRouteRoute: typeof AuthenticatedSystemSettingsRouteRouteWithChildren
+  AuthenticatedAgentSettingsRoute: typeof AuthenticatedAgentSettingsRoute
   AuthenticatedChat2linkRoute: typeof AuthenticatedChat2linkRoute
   AuthenticatedRequestSnapshotsRoute: typeof AuthenticatedRequestSnapshotsRoute
   AuthenticatedChatChatIdRoute: typeof AuthenticatedChatChatIdRoute
@@ -1429,6 +1450,7 @@ interface AuthenticatedRouteRouteChildren {
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedSystemSettingsRouteRoute:
     AuthenticatedSystemSettingsRouteRouteWithChildren,
+  AuthenticatedAgentSettingsRoute: AuthenticatedAgentSettingsRoute,
   AuthenticatedChat2linkRoute: AuthenticatedChat2linkRoute,
   AuthenticatedRequestSnapshotsRoute: AuthenticatedRequestSnapshotsRoute,
   AuthenticatedChatChatIdRoute: AuthenticatedChatChatIdRoute,

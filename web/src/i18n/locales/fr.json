@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Agent Settings": "Paramètres de l’agent",
+    "Agent access": "Accès de l’agent",
+    "Use account group": "Utiliser le groupe du compte",
+    "Failed to load Agent settings": "Échec du chargement des paramètres de l’agent",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
