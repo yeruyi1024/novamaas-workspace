@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useNavigate } from '@tanstack/react-router'
 import i18n from 'i18next'
 
+import { takeDesktopLoginPath } from '@/features/auth/lib/agent-login'
 import {
   getSavedLanguage,
   sanitizeAuthRedirect,
@@ -48,7 +49,9 @@ export function useAuthRedirect() {
     }
 
     const targetPath =
-      sanitizeAuthRedirect(redirectTo, window.location.origin) ?? '/dashboard'
+      takeDesktopLoginPath() ??
+      sanitizeAuthRedirect(redirectTo, window.location.origin) ??
+      '/dashboard'
     navigate({ href: targetPath, replace: true })
   }
 

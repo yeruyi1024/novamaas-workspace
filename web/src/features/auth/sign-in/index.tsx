@@ -16,10 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Link, useSearch } from '@tanstack/react-router'
+import { useMutation } from '@tanstack/react-query'
+import { Link, useSearch, useRouteContext } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
+import { Button } from '@/components/ui/button'
 import { useStatus } from '@/hooks/use-status'
+import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { AuthLayout } from '../auth-layout'
 import { TermsFooter } from '../components/terms-footer'
@@ -30,6 +34,53 @@ export function SignIn() {
   const { t } = useTranslation()
   const { redirect } = useSearch({ from: '/(auth)/sign-in' })
   const { status } = useStatus()
+  const { desktop } = useRouteContext({ from: '/(auth)/sign-in' })
+  const user = useAuthStore((state) => state.auth.user)
+  const authorization = useMutation({
+    mutationFn: async () => {
+      const response = await api.post<{
+        success: boolean
+        data?: { callback: string }
+      }>('/api/agent/authorize', desktop)
+      if (!response.data.success || !response.data.data?.callback) {
+        throw new Error('Desktop authorization failed')
+      }
+      return response.data.data.callback
+    },
+    onSuccess: (callback) => window.location.replace(callback),
+  })
+  if (desktop && user) {
+    return (
+      <AuthLayout showcase={<SignInShowcase />}>
+        <div className='flex flex-col gap-4'>
+          <h1 className='text-2xl font-semibold'>{t('Sign in to novapath')}</h1>
+          <p>
+            {t('Allow novapath to use the models and balance of {{account}}?', {
+              account: user.display_name || user.username,
+            })}
+          </p>
+          {authorization.isError && (
+            <p role='alert' className='text-destructive'>
+              {t('Something went wrong!')}
+            </p>
+          )}
+          <Button
+            disabled={authorization.isPending}
+            onClick={() => authorization.mutate()}
+          >
+            {t('Authorize novapath')}
+          </Button>
+          <Link
+            to='/dashboard'
+            replace
+            className='text-center text-sm underline'
+          >
+            {t('Cancel')}
+          </Link>
+        </div>
+      </AuthLayout>
+    )
+  }
   const hasLegalFooter = Boolean(
     status?.user_agreement_enabled || status?.privacy_policy_enabled
   )
@@ -39,7 +90,7 @@ export function SignIn() {
       <div className='flex flex-col'>
         <header className='flex flex-col gap-2.5'>
           <h1 className='text-2xl leading-tight font-semibold tracking-[-0.025em] sm:text-3xl'>
-            {t('Welcome back!')}
+            {desktop ? t('Sign in to novapath') : t('Welcome back!')}
           </h1>
           {!status?.self_use_mode_enabled &&
           status?.register_enabled !== false ? (

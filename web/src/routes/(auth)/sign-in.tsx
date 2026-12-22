@@ -19,26 +19,37 @@ For commercial licensing, please contact support@quantumnous.com
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import { z } from 'zod'
 
+import {
+  desktopLoginParams,
+  rememberDesktopLogin,
+} from '@/features/auth/lib/agent-login'
 import { sanitizeAuthRedirect } from '@/features/auth/lib/auth-redirect'
 import { SignIn } from '@/features/auth/sign-in'
 import { useAuthStore } from '@/stores/auth-store'
 
 const searchSchema = z.object({
   redirect: z.string().optional(),
+  source: z.string().optional().catch(undefined),
+  redirect_uri: z.string().optional().catch(undefined),
+  state: z.coerce.string().optional(),
 })
 
 export const Route = createFileRoute('/(auth)/sign-in')({
   component: SignIn,
   validateSearch: searchSchema,
-  beforeLoad: async ({ search }) => {
+  beforeLoad: async ({ search, location, preload }) => {
     const { auth } = useAuthStore.getState()
 
-    // 如果已经有用户信息，说明已登录
+    const desktop = desktopLoginParams(location.href)
+    if (!preload) rememberDesktopLogin(auth.user ? null : desktop)
+    if (desktop) return { desktop: Object.fromEntries(desktop) }
+
     if (auth.user) {
       const target =
         sanitizeAuthRedirect(search?.redirect, window.location.origin) ??
         '/dashboard'
       throw redirect({ href: target, replace: true })
     }
+    return { desktop: null }
   },
 })
