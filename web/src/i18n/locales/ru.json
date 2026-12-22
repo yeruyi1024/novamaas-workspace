@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Agent Settings": "Настройки агента",
+    "Agent access": "Доступ агента",
+    "Use account group": "Использовать группу аккаунта",
+    "Failed to load Agent settings": "Не удалось загрузить настройки агента",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

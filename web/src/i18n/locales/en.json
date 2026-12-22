@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Agent Settings": "Agent Settings",
+    "Agent access": "Agent access",
+    "Use account group": "Use account group",
+    "Failed to load Agent settings": "Failed to load Agent settings",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

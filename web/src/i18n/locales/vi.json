@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Agent Settings": "Cài đặt Agent",
+    "Agent access": "Quyền truy cập Agent",
+    "Use account group": "Dùng nhóm tài khoản",
+    "Failed to load Agent settings": "Không thể tải cài đặt Agent",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Agent Settings": "Agent 设置",
+    "Agent access": "允许 Agent 访问",
+    "Use account group": "跟随账号分组",
+    "Failed to load Agent settings": "加载 Agent 设置失败",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
