@@ -66,6 +66,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { useStatus } from '@/hooks/use-status'
 import { getUserModels, getUserGroups } from '@/lib/api'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
+import { getEditableQuotaStep, quotaUnitsToEditableAmount } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import {
@@ -246,7 +247,8 @@ export function KeyEditor(props: KeyEditorProps) {
         transformApiKeyToFormDefaults(
           settings,
           availableAutoGroupNames,
-          maxAutoGroups
+          maxAutoGroups,
+          quotaUnitsToEditableAmount
         )
       )
       setInitializedTarget(target)
@@ -330,10 +332,11 @@ export function KeyEditor(props: KeyEditorProps) {
           transformApiKeyToFormDefaults(
             saved,
             availableAutoGroupNames,
-            maxAutoGroups
+            maxAutoGroups,
+            quotaUnitsToEditableAmount
           )
         )
-        toast.success(t(SUCCESS_MESSAGES.API_KEY_UPDATED))
+        toast.success(t(SUCCESS_MESSAGES.AGENT_SETTINGS_SAVED))
         return
       }
       if (isUpdate && currentRow) {
@@ -412,6 +415,8 @@ export function KeyEditor(props: KeyEditorProps) {
   const { meta: currencyMeta } = getCurrencyDisplay()
   const currencyLabel = getCurrencyLabel()
   const tokensOnly = currencyMeta.kind === 'tokens'
+  const regularQuotaStep = tokensOnly ? 1 : 0.01
+  const quotaStep = settings ? getEditableQuotaStep() : regularQuotaStep
   const quotaLabel = t('Quota ({{currency}})', { currency: currencyLabel })
   const quotaPlaceholder = tokensOnly
     ? t('Enter quota in tokens')
@@ -710,7 +715,7 @@ export function KeyEditor(props: KeyEditorProps) {
                 <Input
                   {...field}
                   type='number'
-                  step={tokensOnly ? 1 : 0.01}
+                  step={quotaStep}
                   placeholder={quotaPlaceholder}
                   onChange={(e) =>
                     field.onChange(Number.parseFloat(e.target.value) || 0)
