@@ -129,6 +129,7 @@ func TestAgentSystemTokenRestrictions(t *testing.T) {
 	r.Use(func(c *gin.Context) { c.Set("id", 7) })
 	r.POST("/create", AddToken)
 	r.POST("/update", UpdateToken)
+	r.POST("/settings", UpdateAgentSettings)
 	r.POST("/key/:id", GetTokenKey)
 	r.POST("/keys", GetTokenKeysBatch)
 	r.POST("/delete/:id", DeleteToken)
@@ -152,6 +153,11 @@ func TestAgentSystemTokenRestrictions(t *testing.T) {
 	_, err = model.GetTokenByIds(ordinary.Id, 7)
 	require.NoError(t, err)
 	w := agentTestRequest(t, r, "/update?status_only=true", "", gin.H{"id": token.Id, "status": common.TokenStatusDisabled})
+	require.Contains(t, w.Body.String(), `"success":false`)
+	w = agentTestRequest(t, r, "/settings", "", gin.H{
+		"status": common.TokenStatusDisabled, "expired_time": -1, "unlimited_quota": true,
+		"group": "", "auto_groups": []string{}, "cross_group_retry": false, "model_limits": "", "allow_ips": "",
+	})
 	require.Contains(t, w.Body.String(), `"success":true`)
 	require.NoError(t, db.Model(token).Updates(map[string]any{"unlimited_quota": false, "remain_quota": 3, "used_quota": 17}).Error)
 	require.NoError(t, db.Delete(token).Error)
