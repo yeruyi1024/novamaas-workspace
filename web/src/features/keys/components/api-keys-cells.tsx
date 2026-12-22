@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 
 import { BadgeCell } from '@/components/data-table'
 import { StatusBadge } from '@/components/status-badge'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Popover,
@@ -36,8 +37,26 @@ import {
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
 import { formatQuota } from '@/lib/format'
 
-import type { ApiKey } from '../types'
+import { type ApiKey, isAgentKey } from '../types'
 import { useApiKeys } from './api-keys-provider'
+
+export function AgentBadge() {
+  const { t } = useTranslation()
+  return (
+    <Badge variant='secondary' className='shrink-0'>
+      {t('Agent')}
+    </Badge>
+  )
+}
+
+export function ApiKeyName({ apiKey }: { apiKey: ApiKey }) {
+  return (
+    <span className='flex min-w-0 items-center gap-2'>
+      <span className='truncate'>{apiKey.name}</span>
+      {isAgentKey(apiKey) && <AgentBadge />}
+    </span>
+  )
+}
 
 export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
   const { t } = useTranslation()
@@ -72,6 +91,14 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
     const ok = await copyToClipboard(realKey)
     if (ok) markKeyCopied(apiKey.id)
   }, [resolvedFullKey, resolveRealKey, apiKey.id, markKeyCopied])
+
+  if (isAgentKey(apiKey)) {
+    return (
+      <span className='text-muted-foreground text-xs'>
+        {t('Only available in novapath')}
+      </span>
+    )
+  }
 
   let copyIcon = <Copy className='size-3.5' />
   let copyTooltip = t('Copy API key')

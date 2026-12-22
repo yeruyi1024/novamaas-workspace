@@ -25,6 +25,7 @@ import { z } from 'zod'
 export const apiKeySchema = z.object({
   id: z.number(),
   name: z.string(),
+  system_type: z.string().nullish(),
   key: z.string(),
   status: z.number(), // 1: enabled, 2: disabled, 3: expired, 4: exhausted
   remain_quota: z.number(),
@@ -49,6 +50,11 @@ export const apiKeySchema = z.object({
 })
 
 export type ApiKey = z.infer<typeof apiKeySchema>
+
+// The API uses the literal "agnet". Older user keys can have the same name.
+export function isAgentKey(key?: Pick<ApiKey, 'system_type'> | null) {
+  return key?.system_type === 'agnet'
+}
 
 // ============================================================================
 // API Request/Response Types

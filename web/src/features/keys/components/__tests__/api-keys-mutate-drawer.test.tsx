@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 
 const { createInstance } = await import('i18next')
 const { I18nextProvider, initReactI18next } = await import('react-i18next')
@@ -27,6 +27,22 @@ const { api } = await import('@/lib/api')
 const { ApiKeysProvider } = await import('../api-keys-provider')
 const { ApiKeysMutateDrawer } = await import('../api-keys-mutate-drawer')
 
+const { apiKeySchema } = await import('../../types')
+const agent = {
+  id: 42,
+  name: 'novapath',
+  key: '',
+  status: 1,
+  remain_quota: 0,
+  used_quota: 0,
+  unlimited_quota: true,
+  expired_time: -1,
+  created_time: 1,
+  accessed_time: 1,
+  group: 'default',
+  model_limits_enabled: false,
+  system_type: 'agnet',
+}
 const i18n = createInstance()
 await i18n.use(initReactI18next).init({
   lng: 'en',
@@ -50,6 +66,8 @@ let renderedDrawer: RenderedDrawer | null = null
 function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
   apiClient.get = async (url) => {
     switch (url) {
+      case '/api/token/42':
+        return { data: { success: true, data: agent } }
       case '/api/status':
         return { data: { data: { default_use_auto_group: true } } }
       case '/api/user/models':
@@ -84,7 +102,9 @@ function installApiFixtures(createdPayloads: Array<Record<string, unknown>>) {
   }
 }
 
-async function renderCreateDrawer(): Promise<void> {
+async function renderDrawer(
+  currentRow?: ReturnType<typeof apiKeySchema.parse>
+): Promise<void> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -125,7 +145,11 @@ async function renderCreateDrawer(): Promise<void> {
     <QueryClientProvider client={queryClient}>
       <I18nextProvider i18n={i18n}>
         <ApiKeysProvider>
-          <ApiKeysMutateDrawer open onOpenChange={() => undefined} />
+          <ApiKeysMutateDrawer
+            currentRow={currentRow}
+            open
+            onOpenChange={() => undefined}
+          />
         </ApiKeysProvider>
       </I18nextProvider>
     </QueryClientProvider>
@@ -194,6 +218,7 @@ function selectComboboxOption(
 }
 
 afterEach(() => {
+  vi.restoreAllMocks()
   apiClient.get = originalGet
   apiClient.post = originalPost
   localStorage.clear()
@@ -207,7 +232,7 @@ describe('API keys mutate drawer Auto group integration', () => {
   test('inherits the root Auto order and sends an empty override for every batch-created key', async () => {
     const createdPayloads: Array<Record<string, unknown>> = []
     installApiFixtures(createdPayloads)
-    await renderCreateDrawer()
+    await renderDrawer()
 
     const groupTrigger = getControlByLabel('Group')
     expect(groupTrigger.textContent?.includes('auto')).toBe(true)
@@ -240,7 +265,7 @@ describe('API keys mutate drawer Auto group integration', () => {
   test('preserves an unsaved custom order and mode after Auto to ordinary to Auto changes', async () => {
     const createdPayloads: Array<Record<string, unknown>> = []
     installApiFixtures(createdPayloads)
-    await renderCreateDrawer()
+    await renderDrawer()
 
     const autoOrderControl = getControlByLabel('Auto group order')
     const addGroupTrigger = autoOrderControl.querySelector<HTMLButtonElement>(
@@ -277,4 +302,33 @@ describe('API keys mutate drawer Auto group integration', () => {
     await waitFor(() => expect(createdPayloads).toHaveLength(1))
     expect(createdPayloads[0]?.auto_groups).toEqual(['vip'])
   })
+})
+
+test('reserves the Agent name regardless of case and surrounding spaces', async () => {
+  const created: Record<string, unknown>[] = []
+  installApiFixtures(created)
+  await renderDrawer()
+  changeInput(getControlByLabel('Name'), ' NovaPath ')
+  fireEvent.click(findButton('Save changes', true))
+  expect(
+    await screen.findByText('This name is reserved for novapath.')
+  ).toBeVisible()
+  expect(created).toHaveLength(0)
+})
+test('keeps the Agent name read-only when saving settings', async () => {
+  installApiFixtures([])
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  await renderDrawer(apiKeySchema.parse(agent))
+  expect(getControlByLabel('Name')).toHaveAttribute('readonly')
+  expect(screen.getByText('Agent')).toBeVisible()
+  fireEvent.click(findButton('Save changes', true))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/token/',
+      expect.objectContaining({ id: 42, name: 'novapath' })
+    )
+  )
+  expect(put.mock.calls[0][1]).not.toHaveProperty('system_type')
 })
