@@ -17,7 +17,7 @@ func TestAgentQuotaAmount(t *testing.T) {
 		mode string
 		want float64
 	}{
-		{"USD", 0.000002}, {"CNY", 0.000014}, {"CUSTOM", 0.000007}, {"TOKENS", 0.000002},
+		{"USD", 0.000002}, {"CNY", 0.000014}, {"CUSTOM", 0.000007}, {"TOKENS", 1},
 	} {
 		settings.QuotaDisplayType = tc.mode
 		assert.InDelta(t, tc.want, AgentQuotaAmount(1), 1e-15, tc.mode)

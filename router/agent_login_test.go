@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -78,6 +79,7 @@ func TestAgentRefreshLimitAllowsLogoutAndReauthorization(t *testing.T) {
 	type grant struct {
 		Data struct {
 			AccessToken, RefreshToken string
+			User                      service.AgentUser
 			Quota                     service.AgentQuotaView
 		}
 	}
@@ -95,11 +97,21 @@ func TestAgentRefreshLimitAllowsLogoutAndReauthorization(t *testing.T) {
 		return session
 	}
 	session := login()
+	assert.Equal(t, strconv.Itoa(user.Id), session.Data.User.YID)
+	assert.Equal(t, session.Data.User.YID, session.Data.User.UserID)
+	assert.Equal(t, user.Username, session.Data.User.Nickname)
+	assert.Equal(t, "personal", session.Data.User.AccountMode)
+	assert.Equal(t, "free", session.Data.Quota.SubscriptionStatus)
 	for _, path := range []string{"/api/user/profile", "/api/user/profile-summary", "/api/user/quota"} {
-		res := request(path, session.Data.AccessToken, nil, 200)
-		assert.Contains(t, res.Body.String(), `"code":0`)
 		request(path, "", nil, 401)
 	}
+	var profile struct{ Data service.AgentProfile }
+	require.NoError(t, common.Unmarshal(request("/api/user/profile", session.Data.AccessToken, nil, 200).Body.Bytes(), &profile))
+	assert.Equal(t, session.Data.User.YID, profile.Data.YID)
+	assert.Equal(t, session.Data.User.Nickname, profile.Data.Nickname)
+	var summary struct{ Data service.AgentSummary }
+	require.NoError(t, common.Unmarshal(request("/api/user/profile-summary", session.Data.AccessToken, nil, 200).Body.Bytes(), &summary))
+	assert.Equal(t, session.Data.Quota.CreditsRemaining, summary.Data.TotalCreditsRemaining)
 	var refreshed struct{ Data service.AgentQuotaView }
 	require.NoError(t, common.Unmarshal(request("/api/user/quota", session.Data.AccessToken, nil, 200).Body.Bytes(), &refreshed))
 	assert.Equal(t, session.Data.Quota, refreshed.Data)

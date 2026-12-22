@@ -3,6 +3,7 @@ package router
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -58,29 +59,54 @@ func TestAgentAccountAndPresets(t *testing.T) {
 	profile := get("profile")
 	assert.Equal(t, "小林", profile["nickname"])
 	assert.Equal(t, float64(user.Id), profile["id"])
-	assert.IsType(t, "", profile["yid"])
+	assert.Equal(t, strconv.Itoa(user.Id), profile["yid"])
+	assert.Equal(t, "personal", profile["accountMode"])
+	assert.Equal(t, float64(user.Status), profile["status"])
+	assert.NotContains(t, profile, "userId")
+	assert.Nil(t, profile["avatarUrl"])
 	assert.Contains(t, profile, "avatarUrl")
 	assert.NotContains(t, profile, "permissions")
 	assert.NotContains(t, profile, "email")
+	key, err := model.GetOrCreateAgentToken(user.Id)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(key).Updates(map[string]any{"unlimited_quota": false, "remain_quota": int(common.QuotaPerUnit * 10)}).Error)
 	wallet := get("quota")
 	assert.Equal(t, "free", wallet["subscriptionStatus"])
-	assert.Equal(t, "NovaMaaS", wallet["planName"])
+	assert.Empty(t, wallet["planName"])
 	assert.Equal(t, 0.0, wallet["creditsLimit"])
-	assert.Equal(t, 7.0, wallet["creditsUsed"])
+	assert.Equal(t, 0.0, wallet["creditsUsed"])
 	assert.Equal(t, 50.0, wallet["creditsRemaining"])
 	assert.Equal(t, []any{}, get("profile-summary")["creditItems"])
+	// Read the ledger states in the design example: two charges, then a refund.
+	// Agent account queries themselves must never debit the wallet or token.
+	first, second := int64(common.QuotaPerUnit*0.02), int64(common.QuotaPerUnit*0.03)
+	assert.Equal(t, 0.05, service.AgentQuotaAmount(first+second))
+	for _, tc := range []struct {
+		spent int64
+		want  float64
+	}{{first, 49.98}, {first + second, 49.95}, {first, 49.98}, {0, 50}} {
+		require.NoError(t, db.Model(&user).Update("quota", int64(common.QuotaPerUnit*50)-tc.spent).Error)
+		require.NoError(t, db.Model(key).Update("remain_quota", int64(common.QuotaPerUnit*10)-tc.spent).Error)
+		assert.Equal(t, tc.want, get("quota")["creditsRemaining"])
+		summary := get("profile-summary")
+		assert.Equal(t, tc.want, summary["totalCreditsRemaining"])
+		assert.Equal(t, float64(user.Id), summary["id"])
+	}
 	require.NoError(t, db.Create(&model.SubscriptionPlan{Id: 77501, Title: "Pro"}).Error)
 	require.NoError(t, db.Create(&model.UserSubscription{UserId: user.Id, PlanId: 77501, Status: "active", EndTime: time.Now().Add(time.Hour).Unix(), AmountTotal: int64(common.QuotaPerUnit * 3), AmountUsed: int64(common.QuotaPerUnit)}).Error)
 	for _, tc := range []struct {
 		pref                   string
+		overflow               bool
 		remaining, limit, used float64
 		items                  int
 	}{
-		{"subscription_first", 52, 3, 1, 1},
-		{"wallet_first", 52, 3, 1, 1},
-		{"subscription_only", 2, 3, 1, 1},
-		{"wallet_only", 50, 0, 7, 0},
+		{"subscription_first", false, 2, 3, 1, 1},
+		{"subscription_first", true, 52, 3, 1, 1},
+		{"wallet_first", false, 52, 3, 1, 1},
+		{"subscription_only", true, 2, 3, 1, 1},
+		{"wallet_only", false, 50, 0, 0, 0},
 	} {
+		require.NoError(t, db.Model(&model.UserSubscription{}).Where("user_id = ?", user.Id).Update("allow_wallet_overflow", tc.overflow).Error)
 		user.SetSetting(dto.UserSetting{BillingPreference: tc.pref})
 		require.NoError(t, db.Model(&user).Update("setting", user.Setting).Error)
 		quota := get("quota")
@@ -91,8 +117,18 @@ func TestAgentAccountAndPresets(t *testing.T) {
 		assert.Equal(t, tc.limit, quota["creditsLimit"], tc.pref)
 		assert.Equal(t, tc.used, quota["creditsUsed"], tc.pref)
 		assert.Equal(t, quota["creditsRemaining"], summary["totalCreditsRemaining"])
-		assert.Len(t, summary["creditItems"], tc.items)
+		require.Len(t, summary["creditItems"], tc.items)
+		if tc.items > 0 {
+			item := summary["creditItems"].([]any)[0].(map[string]any)
+			assert.Equal(t, "subscription", item["type"])
+			assert.Equal(t, "Pro", item["label"])
+			assert.Equal(t, 2.0, item["creditsRemaining"])
+			assert.NotEmpty(t, item["expiresAt"])
+		}
 	}
+	require.NoError(t, db.Model(&model.UserSubscription{}).Where("user_id = ?", user.Id).Update("end_time", time.Now().Add(-time.Hour).Unix()).Error)
+	assert.Equal(t, "free", get("quota")["subscriptionStatus"])
+	assert.Empty(t, get("profile-summary")["creditItems"])
 	for _, id := range []string{"yd-fast", "yd-ultra"} {
 		r := httptest.NewRecorder()
 		req := httptest.NewRequest("POST", "/api/models/"+id+"/resolve", strings.NewReader(`{"sessionId":"s1","requiresImage":false}`))
