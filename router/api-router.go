@@ -21,6 +21,8 @@ func SetApiRouter(router *gin.Engine) {
 	})))
 	apiRouter.Use(middleware.BodyStorageCleanup()) // 清理请求体存储
 	apiRouter.Use(middleware.GlobalAPIRateLimit())
+	// B supplies the desktop JWT middleware here when the session module lands.
+	setAgentDesktopRoutes(apiRouter, nil)
 	anonymousRequestBodyLimit := middleware.AnonymousRequestBodyLimit()
 	{
 		apiRouter.GET("/setup", controller.GetSetup)
