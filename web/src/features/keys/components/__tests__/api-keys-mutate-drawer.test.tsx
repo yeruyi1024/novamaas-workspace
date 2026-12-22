@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
+const { toast } = await import('sonner')
+const { useSystemConfigStore } = await import('@/stores/system-config-store')
 const { createInstance } = await import('i18next')
 const { I18nextProvider, initReactI18next } = await import('react-i18next')
 const { QueryClient, QueryClientProvider } =
@@ -353,6 +355,7 @@ async function renderAgentPage() {
 
 test('Agent settings saves a disabled key without resending the live balance or identity', async () => {
   installApiFixtures([])
+  const success = vi.spyOn(toast, 'success')
   const saved: unknown[] = []
   apiClient.post = async (url) => {
     expect(url).toBe('/api/agent/settings/ensure')
@@ -383,6 +386,9 @@ test('Agent settings saves a disabled key without resending the live balance or 
   fireEvent.click(screen.getByRole('switch', { name: 'Agent access' }))
   fireEvent.click(button)
   await waitFor(() => expect(saved).toHaveLength(1))
+  await waitFor(() =>
+    expect(success).toHaveBeenCalledWith('Agent settings saved')
+  )
   expect(saved[0]).toEqual({
     status: 2,
     group: '',
@@ -459,4 +465,42 @@ test('ordinary key drawer keeps access restrictions collapsed until expanded', a
   expect(
     await screen.findByRole('textbox', { name: /IP Whitelist/ })
   ).toBeVisible()
+})
+
+test('Agent settings rounds CNY on load and after saving without overwriting unedited quota', async (context) => {
+  const original = useSystemConfigStore.getState().config
+  context.onTestFinished(() =>
+    useSystemConfigStore.getState().setConfig(original)
+  )
+  installApiFixtures([])
+  const get = apiClient.get
+  apiClient.get = async (url) =>
+    url === '/api/status'
+      ? {
+          data: {
+            data: {
+              quota_display_type: 'CNY',
+              quota_per_unit: 500000,
+              usd_exchange_rate: 7,
+            },
+          },
+        }
+      : get(url)
+  const settings = { ...agent, unlimited_quota: false, remain_quota: 71429 }
+  apiClient.post = async () => ({ data: { success: true, data: settings } })
+  const updates: unknown[] = []
+  apiClient.put = async (_url, data) => {
+    updates.push(data)
+    return {
+      data: { success: true, data: { ...settings, remain_quota: 35714 } },
+    }
+  }
+  await renderAgentPage()
+  const input = await screen.findByRole('spinbutton', { name: 'Quota (CNY)' })
+  await waitFor(() => expect(input).toHaveValue(1))
+  fireEvent.click(screen.getByRole('switch', { name: 'Agent access' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(input).toHaveValue(0.5))
+  expect(updates).toHaveLength(1)
+  expect(updates[0]).not.toHaveProperty('remain_quota')
 })
