@@ -37,7 +37,7 @@ func DashScopeVideo() gin.HandlerFunc {
 		}
 		w := &dashScopeWriter{ResponseWriter: c.Writer}
 		c.Writer = w
-		if c.Request.Method == http.MethodPost && (c.ContentType() != "application/json" || !strings.EqualFold(strings.TrimSpace(c.GetHeader("X-DashScope-Async")), "enable")) {
+		if c.Request.Method == http.MethodPost && c.FullPath() == constant.DashScopeVideoPath && (c.ContentType() != "application/json" || !strings.EqualFold(strings.TrimSpace(c.GetHeader("X-DashScope-Async")), "enable")) {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"message": "Use application/json and X-DashScope-Async: enable."})
 		} else {
 			c.Next()
