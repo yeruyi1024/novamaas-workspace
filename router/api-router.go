@@ -64,6 +64,23 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/oauth/:provider", middleware.CriticalRateLimit(), middleware.DisableCache(), middleware.TryUserAuth(), controller.HandleOAuth)
 		apiRouter.GET("/ratio_config", middleware.CriticalRateLimit(), controller.GetRatioConfig)
 
+		apiRouter.POST("/agent/authorize", middleware.UserAuth(), middleware.UserCriticalRateLimit("agent-authorize"), middleware.DisableCache(), anonymousRequestBodyLimit, controller.AgentAuthorize)
+		agentAuth := apiRouter.Group("/auth", middleware.DisableCache(), anonymousRequestBodyLimit)
+		agentAuth.POST("/exchange", middleware.ScopedCriticalRateLimit("agent-exchange"), controller.AgentExchange)
+		agentAuth.POST("/refresh", middleware.ScopedCriticalRateLimit("agent-refresh"), controller.AgentRefresh)
+		agentAuth.POST("/logout", middleware.AgentAuth(), middleware.UserCriticalRateLimit("agent-logout"), controller.AgentLogout)
+
+		// Register desktop endpoints explicitly. Otherwise /user/:id and /models/:id
+		// require admin credentials and a valid desktop session enters a refresh loop.
+		agentUser := apiRouter.Group("/user", middleware.AgentAuth(), middleware.DisableCache())
+		agentUser.GET("/profile", controller.AgentProfile)
+		agentUser.GET("/quota", controller.AgentUserQuota)
+		agentUser.GET("/profile-summary", controller.AgentProfileSummary)
+
+		// Until the catalog is available the desktop client treats 404 as unsupported.
+		apiRouter.GET("/models/available", middleware.AgentAuth(), controller.AgentCatalogUnavailable)
+		apiRouter.GET("/models/pricing-catalog", controller.AgentCatalogUnavailable)
+
 		miniAuthRoute := apiRouter.Group("/mini/auth")
 		miniAuthRoute.Use(middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit)
 		{
@@ -141,8 +158,8 @@ func SetApiRouter(router *gin.Engine) {
 		}
 		userRoute := apiRouter.Group("/user")
 		{
-			userRoute.POST("/auth/refresh", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimit(), middleware.DisableCache(), controller.RefreshAuth)
-			userRoute.POST("/auth/logout", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimit(), middleware.DisableCache(), controller.AuthLogout)
+			userRoute.POST("/auth/refresh", middleware.SessionCookieOriginGuard(), middleware.ScopedCriticalRateLimit("web-refresh"), middleware.DisableCache(), controller.RefreshAuth)
+			userRoute.POST("/auth/logout", middleware.SessionCookieOriginGuard(), middleware.ScopedCriticalRateLimit("web-logout"), middleware.DisableCache(), controller.AuthLogout)
 			userRoute.POST("/register", middleware.CriticalRateLimit(), anonymousRequestBodyLimit, middleware.TurnstileCheck(), controller.Register)
 			userRoute.POST("/login", middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, middleware.TurnstileCheck(), controller.Login)
 			userRoute.POST("/login/2fa", middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.Verify2FALogin)
