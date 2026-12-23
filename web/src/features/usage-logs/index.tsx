@@ -62,6 +62,7 @@ function UsageLogsContent() {
   const [webhookDialogOpen, setWebhookDialogOpen] = useState(false)
   const navigate = useNavigate()
   const params = route.useParams()
+  const routeSearch = route.useSearch()
   const activeCategory: UsageLogsSectionId =
     params.section && isUsageLogsSectionId(params.section)
       ? params.section
@@ -130,6 +131,11 @@ function UsageLogsContent() {
       <SectionPageLayout fixedContent>
         <SectionPageLayout.Title>
           {t(pageMeta.titleKey)}
+          {routeSearch.source === 'agent' && activeCategory === 'common' && (
+            <a className='text-primary ms-3 text-sm' href='/usage-logs/common'>
+              Agent ×
+            </a>
+          )}
         </SectionPageLayout.Title>
         {(canManageScope || activeCategory === 'task') && (
           <SectionPageLayout.Actions>
@@ -204,7 +210,7 @@ function UsageLogsContent() {
 
 export function UsageLogs() {
   return (
-    <UsageLogsProvider>
+    <UsageLogsProvider agent={route.useSearch().source === 'agent'}>
       <UsageLogsContent />
     </UsageLogsProvider>
   )

@@ -192,11 +192,12 @@ export function CommonLogsFilterBar<TData>(
       params: { section: 'common' },
       search: {
         ...filterParams,
+        source: searchParams.source,
         type: [logType],
         page: 1,
       },
     })
-  }, [filters, logType, navigate])
+  }, [filters, logType, navigate, searchParams.source])
 
   const handleReset = useCallback(() => {
     const { start, end } = getDefaultTimeRange()
@@ -218,9 +219,10 @@ export function CommonLogsFilterBar<TData>(
       search: {
         page: 1,
         ...resetSearch,
+        source: searchParams.source,
       },
     })
-  }, [navigate])
+  }, [navigate, searchParams.source])
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -416,7 +418,7 @@ export function CommonLogsFilterBar<TData>(
       actionStart={
         <>
           {sensitiveToggle}
-          <ExportLogsButton />
+          {searchParams.source !== 'agent' && <ExportLogsButton />}
         </>
       }
       primaryFilters={

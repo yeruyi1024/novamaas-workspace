@@ -270,6 +270,7 @@ export interface LogOtherData {
  * Log statistics data
  */
 export interface LogStatistics {
+  requests?: number
   quota: number
   rpm: number
   tpm: number
