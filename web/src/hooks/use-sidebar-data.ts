@@ -89,7 +89,7 @@ export function useSidebarData(): SidebarData {
             icon: Key,
           },
           {
-            title: t('Agent Settings'),
+            title: t('My Agent'),
             url: '/agent-settings',
             icon: Bot,
           },

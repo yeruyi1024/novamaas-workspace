@@ -24,21 +24,29 @@ type agentSettingsInput struct {
 	AllowIPs        *string  `json:"allow_ips" binding:"required"`
 }
 
-func sendAgentSettings(c *gin.Context, token *model.Token) {
+func agentSettingsView(token *model.Token) (gin.H, error) {
 	groups, err := token.GetAutoGroups()
 	if err != nil {
-		common.ApiError(c, err)
-		return
+		return nil, err
 	}
 	if groups == nil {
 		groups = []string{}
 	}
-	common.ApiSuccess(c, gin.H{
+	return gin.H{
 		"name": token.Name, "status": token.Status, "expired_time": token.ExpiredTime,
 		"remain_quota": token.RemainQuota, "unlimited_quota": token.UnlimitedQuota,
 		"group": token.Group, "auto_groups": groups, "cross_group_retry": token.CrossGroupRetry,
 		"model_limits": token.ModelLimits, "model_limits_enabled": token.ModelLimitsEnabled, "allow_ips": token.AllowIps,
-	})
+	}, nil
+}
+
+func sendAgentSettings(c *gin.Context, token *model.Token) {
+	view, err := agentSettingsView(token)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, view)
 }
 
 func EnsureAgentSettings(c *gin.Context) {
