@@ -17,6 +17,12 @@ import (
 )
 
 type AgentModel struct {
+	OutputType          string   `json:"outputType,omitempty"`
+	APIFormats          []string `json:"apiFormats,omitempty"`
+	BillingUnit         string   `json:"billingUnit,omitempty"`
+	UnitPriceYuan       *float64 `json:"unitPriceYuan,omitempty"`
+	channels            map[string][]int
+	transport           int
 	ModelID             string `json:"modelId"`
 	ModelName           string `json:"modelName"`
 	Provider            string `json:"provider"`
@@ -41,6 +47,14 @@ func agentFailure(c *gin.Context, status, code int, message string) {
 }
 
 func AgentAvailableModels(c *gin.Context) {
+	if c.FullPath() == "/api/agent/v1/models" {
+		kind := c.DefaultQuery("type", "text")
+		if kind != "all" && !model.ValidModelOutputType(kind) {
+			agentFailure(c, 400, 40000, "invalid output type")
+			return
+		}
+		c.Set(model.RequestedOutputType, kind)
+	}
 	token, err := model.GetAgentToken(c.GetInt("id"))
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		agentSuccess(c, []AgentModel{})
@@ -68,7 +82,13 @@ func AgentModelAllowed(c *gin.Context, token *model.Token, modelID, apiFormat st
 	if err != nil || len(models) == 0 {
 		return false, err
 	}
-	return models[0].APIFormat == apiFormat, nil
+	ids := models[0].channels[apiFormat]
+	if len(ids) == 0 {
+		return false, nil
+	}
+	c.Set(model.AgentChannelIDs, ids)
+	c.Set("agent_transport", models[0].transport)
+	return true, nil
 }
 
 func agentModels(c *gin.Context, token *model.Token, requested string) ([]AgentModel, error) {
@@ -134,22 +154,66 @@ func agentModels(c *gin.Context, token *model.Token, requested string) ([]AgentM
 	}
 	pricing := model.GetPricing()
 	vendors := agentVendors()
+	wanted := c.GetString(model.RequestedOutputType)
+	if wanted == "" {
+		wanted = "text"
+	}
 	for _, p := range pricing {
-		route, allowed := routes[p.ModelName]
-		if !allowed || agentModelKind(p) != "text" {
-			continue
+		byKind := map[string]*AgentModel{}
+		for _, route := range routes[p.ModelName] {
+			kind := route.OutputType
+			if kind == "" || kind == "auto" {
+				kind = agentModelKind(p)
+			}
+			if !model.ValidModelOutputType(kind) || (wanted != "all" && kind != wanted) {
+				continue
+			}
+			provider := vendors[p.VendorID]
+			if provider == "" {
+				provider = channelOwnerName(route.ChannelType)
+			}
+			candidate := AgentModel{ModelID: p.ModelName, ModelName: p.ModelName, Provider: provider, Description: p.Description, APIFormat: "openai"}
+			if kind == "text" {
+				local := p
+				local.SupportedEndpointTypes = route.Endpoints
+				var ok bool
+				candidate, ok = agentChatModel(c, local, provider)
+				if !ok {
+					continue
+				}
+			}
+			m := byKind[kind]
+			if m == nil {
+				m = &candidate
+				m.OutputType = kind
+				m.transport = route.ChannelType
+				m.channels = make(map[string][]int)
+				if kind == "image" || kind == "video" {
+					price := agentMediaPrice(p)
+					m.BillingUnit = price.BillingUnit
+					m.UnitPriceYuan = price.UnitPriceYuan
+				}
+				byKind[kind] = m
+			}
+			if kind == "video" && route.ChannelType != m.transport {
+				continue
+			}
+			format := candidate.APIFormat
+			if !slices.Contains(m.APIFormats, format) {
+				m.APIFormats = append(m.APIFormats, format)
+			}
+			m.channels[format] = append(m.channels[format], route.ChannelId)
 		}
-		provider := vendors[p.VendorID]
-		if provider == "" {
-			provider = channelOwnerName(route.ChannelType)
-		}
-		p.SupportedEndpointTypes = route.Endpoints
-		m, ok := agentChatModel(c, p, provider)
-		if ok {
-			out = append(out, m)
+		for _, m := range byKind {
+			out = append(out, *m)
 		}
 	}
-	slices.SortFunc(out, func(a, b AgentModel) int { return strings.Compare(a.ModelID, b.ModelID) })
+	slices.SortFunc(out, func(a, b AgentModel) int {
+		if a.ModelID == b.ModelID {
+			return strings.Compare(a.OutputType, b.OutputType)
+		}
+		return strings.Compare(a.ModelID, b.ModelID)
+	})
 	return out, nil
 }
 

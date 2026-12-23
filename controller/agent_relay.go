@@ -18,6 +18,9 @@ import (
 var agentTraceParent = regexp.MustCompile(`^00-([a-f0-9]{32})-([a-f0-9]{16})-[a-f0-9]{2}$`)
 
 func PrepareAgentRelay(c *gin.Context) {
+	if c.GetString(model.RequestedOutputType) == "" {
+		c.Set(model.RequestedOutputType, "text")
+	}
 	var req middleware.ModelRequest
 	if err := common.UnmarshalBodyReusable(c, &req); err != nil || req.Model == "" {
 		if common.IsRequestBodyTooLargeError(err) || errors.Is(err, common.ErrRequestBodyTooLarge) {
@@ -33,7 +36,7 @@ func PrepareAgentRelay(c *gin.Context) {
 		return
 	}
 	format := "openai"
-	if c.FullPath() == "/api/proxy/v1/messages" {
+	if strings.HasSuffix(c.FullPath(), "/messages") {
 		format = "anthropic"
 	}
 	allowed, err := AgentModelAllowed(c, token, req.Model, format)
@@ -68,23 +71,36 @@ func PrepareAgentRelay(c *gin.Context) {
 		logger.LogError(c, "Agent request tracking failed "+record.RequestID+": "+err.Error())
 	} else {
 		defer func() {
+			if c.GetBool("agent_queued") {
+				return
+			}
 			if err := record.Finish(c.GetBool("agent_relay_success") && c.Writer.Status() < 400); err != nil {
 				logger.LogError(c, "Agent request completion failed "+record.RequestID+": "+err.Error())
 			}
 		}()
 	}
 
+	agentNativePath(c)
+}
+
+func agentNativePath(c *gin.Context) {
 	// Adapters see the native path. Outer access logging retains the desktop route.
 	original := c.Request.URL
 	native := *original
-	native.Path = strings.TrimPrefix(original.Path, "/api/proxy")
+	native.Path = strings.TrimPrefix(strings.TrimPrefix(original.Path, "/api/proxy"), "/api/agent")
+	if c.GetString(model.RequestedOutputType) == "video" && c.GetInt("agent_transport") == constant.ChannelTypeVolcNative {
+		native.Path = "/api/v3/contents/generations/tasks"
+	}
 	native.RawPath = ""
 	query := native.Query()
+	query.Del("sync")
 	query.Del("key")
 	query.Del("api_key")
 	native.RawQuery = query.Encode()
 	c.Request.URL = &native
-	defer func() { c.Request.URL = original }()
+	uri := c.Request.RequestURI
+	c.Request.RequestURI = native.RequestURI()
+	defer func() { c.Request.URL = original; c.Request.RequestURI = uri }()
 	for _, name := range []string{"Authorization", "Cookie", "X-Api-Key", "X-Goog-Api-Key", "X-Lobster-User-Message", "X-Lobster-Session-Id", "X-Lobster-Turn-Id", "X-Lobster-Model-Preset", "New-Api-User"} {
 		c.Request.Header.Del(name)
 	}

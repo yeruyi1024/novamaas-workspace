@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"github.com/QuantumNous/new-api/model"
 	"hash/fnv"
 	"regexp"
 	"strconv"
@@ -592,6 +593,9 @@ func GetPreferredChannelByAffinity(c *gin.Context, modelName string, usingGroup 
 			ttlSeconds = setting.DefaultTTLSeconds
 		}
 		cacheKeySuffix := buildChannelAffinityCacheKeySuffix(rule, modelName, usingGroup, affinityValue)
+		if kind := c.GetString(model.RequestedOutputType); kind != "" {
+			cacheKeySuffix = "agent:" + kind + ":" + c.Request.URL.Path + ":" + cacheKeySuffix
+		}
 		cacheKeyFull := channelAffinityCacheNamespace + ":" + cacheKeySuffix
 		setChannelAffinityContext(c, channelAffinityMeta{
 			CacheKey:       cacheKeyFull,
