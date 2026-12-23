@@ -17,13 +17,7 @@ import {
 } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 
-import {
-  money,
-  type Period,
-  type Overview,
-  type Usage,
-  logLink,
-} from '../agent-console'
+import { money, type Period, type Overview, type Usage } from '../agent-console'
 import { panel, link } from './agent-usage'
 
 function SummaryStat({
@@ -156,8 +150,8 @@ export function AgentSummary({
               </button>
             ))}
           </div>
-          {canLogs && usage && (
-            <a className={cn(link, 'text-xs')} href={logLink(usage)}>
+          {canLogs && (
+            <a className={cn(link, 'text-xs')} href='/usage-logs/common'>
               {t('Usage details')}
               <ArrowUpRight className='size-3.5' />
             </a>

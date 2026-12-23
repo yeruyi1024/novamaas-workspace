@@ -26,7 +26,6 @@ import type { ChannelAffinityInfo } from '../types'
 export type LogsViewScope = 'all' | 'self'
 
 interface UsageLogsContextValue {
-  agent: boolean
   selectedUserId: number | null
   setSelectedUserId: (userId: number | null) => void
   userInfoDialogOpen: boolean
@@ -45,13 +44,7 @@ const UsageLogsContext = createContext<UsageLogsContextValue | undefined>(
   undefined
 )
 
-export function UsageLogsProvider({
-  children,
-  agent = false,
-}: {
-  children: ReactNode
-  agent?: boolean
-}) {
+export function UsageLogsProvider({ children }: { children: ReactNode }) {
   const [selectedUserId, setSelectedUserId] = useState<number | null>(null)
   const [userInfoDialogOpen, setUserInfoDialogOpen] = useState(false)
   const [affinityTarget, setAffinityTarget] =
@@ -63,7 +56,6 @@ export function UsageLogsProvider({
   return (
     <UsageLogsContext.Provider
       value={{
-        agent,
         selectedUserId,
         setSelectedUserId,
         userInfoDialogOpen,
@@ -100,9 +92,8 @@ export function useUsageLogsContext() {
  * mine" is treated exactly like a regular user for that view.
  */
 export function useLogsViewScope() {
-  const admin = useIsAdmin()
-  const { viewScope, setViewScope, agent } = useUsageLogsContext()
-  const canManageScope = admin && !agent
+  const canManageScope = useIsAdmin()
+  const { viewScope, setViewScope } = useUsageLogsContext()
 
   return {
     canManageScope,

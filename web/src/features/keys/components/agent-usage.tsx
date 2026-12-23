@@ -5,13 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { quotaUnitsToDollars } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-import {
-  logLink,
-  money,
-  rankModels,
-  type Usage,
-  type Totals,
-} from '../agent-console'
+import { money, rankModels, type Usage, type Totals } from '../agent-console'
 
 export const panel =
   'bg-card text-card-foreground min-w-0 rounded-xl border border-border/80 shadow-xs'
@@ -249,13 +243,7 @@ export function DailyChart({ usage }: { usage: Usage }) {
   )
 }
 
-export function ModelRanking({
-  usage,
-  canLogs = true,
-}: {
-  usage: Usage
-  canLogs?: boolean
-}) {
+export function ModelRanking({ usage }: { usage: Usage }) {
   const { t } = useTranslation()
   const [metric, setMetric] = useState<Metric>('quota')
   const { entries, sum, percent } = rankModels(usage.models, metric)
@@ -276,22 +264,14 @@ export function ModelRanking({
         key={name}
         className='grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 text-[13px]'
       >
-        {canLogs && name && !summary ? (
-          <a
-            title={name}
-            className='truncate font-medium hover:text-sky-700 hover:underline dark:hover:text-sky-300'
-            href={logLink(usage, name)}
-          >
-            {name}
-          </a>
-        ) : (
-          <span className='flex min-w-0 items-center gap-1'>
-            <span className='truncate'>{text}</span>
-            {summary && (
-              <ChevronDown className='size-3.5 transition-transform group-open:rotate-180' />
-            )}
+        <span className='flex min-w-0 items-center gap-1 font-medium'>
+          <span title={text} className='truncate'>
+            {text}
           </span>
-        )}
+          {summary && (
+            <ChevronDown className='size-3.5 transition-transform group-open:rotate-180' />
+          )}
+        </span>
         <span className='text-end font-medium tabular-nums'>
           {n > 0 && !percent ? '+' : ''}
           {value(metric, n)}

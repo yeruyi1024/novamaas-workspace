@@ -53,8 +53,7 @@ func BuildAgentPeriod(ctx context.Context, userID int, period string, now time.T
 	for date := start; !date.After(now); date = date.AddDate(0, 0, 1) {
 		result.Days = append(result.Days, AgentDay{Date: date.Format(time.DateOnly), Available: common.LogConsumeEnabled})
 	}
-	filter := model.CostAccountingFilter{UserID: userID, StartTimestamp: result.Start, EndTimestamp: result.End}
-	err = model.WalkAgentCharges(ctx, filter, func(log *model.Log, call bool) error {
+	err = model.WalkAgentCharges(ctx, userID, result.Start, result.End, func(log *model.Log, call bool) error {
 		day := &result.Days[(log.CreatedAt-result.Start)/86400]
 		if result.Models[log.ModelName] == nil {
 			result.Models[log.ModelName] = &AgentUsageTotals{}

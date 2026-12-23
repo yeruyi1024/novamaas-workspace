@@ -77,12 +77,8 @@ export function CommonLogsStats() {
     ADMIN_PERMISSION_ACTIONS.VIEW
   )
 
-  const {
-    data: stats,
-    isLoading,
-    isError,
-  } = useQuery({
-    queryKey: ['usage-logs-stats', isAdmin, searchParams, user?.id],
+  const { data: stats, isLoading } = useQuery({
+    queryKey: ['usage-logs-stats', isAdmin, searchParams],
     queryFn: async () => {
       const params = buildApiParams({
         page: 1,
@@ -96,18 +92,11 @@ export function CommonLogsStats() {
         ? await getLogStats(params)
         : await getUserLogStats(params)
 
-      if (
-        searchParams.source === 'agent' &&
-        (!result.success || !result.data)
-      ) {
-        throw new Error(result.message)
-      }
       return result.success
         ? result.data || DEFAULT_LOG_STATS
         : DEFAULT_LOG_STATS
     },
-    placeholderData: (previousData) =>
-      searchParams.source === 'agent' ? undefined : previousData,
+    placeholderData: (previousData) => previousData,
   })
 
   if (isLoading) {
@@ -120,23 +109,6 @@ export function CommonLogsStats() {
     )
   }
 
-  if (searchParams.source === 'agent') {
-    if (isError) return <span role='alert'>{t('Data unavailable')}</span>
-    return (
-      <div className='flex flex-wrap gap-2'>
-        <StatBadge
-          label={t('Agent cost')}
-          value={sensitiveVisible ? formatLogQuota(stats?.quota || 0) : '••••'}
-          accent='bg-sky-500/70'
-        />
-        <StatBadge
-          label={t('Requests')}
-          value={stats?.requests ?? 0}
-          accent='bg-slate-400/70'
-        />
-      </div>
-    )
-  }
   const profitDisplay = sensitiveVisible
     ? formatLogQuota(stats?.profit_quota || 0)
     : '••••'

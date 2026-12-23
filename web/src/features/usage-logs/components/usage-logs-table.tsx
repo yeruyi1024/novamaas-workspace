@@ -30,7 +30,6 @@ import {
 import { useMediaQuery } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { cn } from '@/lib/utils'
-import { useAuthStore } from '@/stores/auth-store'
 
 import {
   DEFAULT_LOGS_DATA,
@@ -83,7 +82,6 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   const { isAdminView: isAdmin } = useLogsViewScope()
   const isMobile = useMediaQuery('(max-width: 640px)')
   const searchParams = route.useSearch()
-  const accountId = useAuthStore((s) => s.auth.user?.id)
 
   const {
     columnFilters,
@@ -132,7 +130,6 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       pagination.pageSize,
       columnFilters,
       searchParams,
-      accountId,
     ],
     queryFn: async () => {
       const result = await fetchLogsByCategory({
@@ -152,11 +149,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       return result.data || DEFAULT_LOGS_DATA
     },
     placeholderData: (previousData, previousQuery) => {
-      if (
-        searchParams.source !== 'agent' &&
-        previousQuery?.queryKey[1] === logCategory &&
-        previousQuery.queryKey.at(-1) === accountId
-      ) {
+      if (previousQuery?.queryKey[1] === logCategory) {
         return previousData
       }
       return undefined

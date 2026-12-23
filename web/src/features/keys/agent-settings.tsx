@@ -345,7 +345,7 @@ function Console({ userId }: { userId: number | undefined }) {
           </div>
           {usage.data && (
             <section className={cn(panel, 'p-4 sm:p-5')}>
-              <ModelRanking usage={usage.data} canLogs={canLogs} />
+              <ModelRanking usage={usage.data} />
             </section>
           )}
           <div className='min-w-0 lg:order-2 lg:col-span-2'>

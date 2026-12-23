@@ -82,25 +82,3 @@ func AgentUsage(c *gin.Context) {
 	}
 	common.ApiSuccess(c, view)
 }
-
-func agentLogView(c *gin.Context, statsOnly bool) {
-	filter := costAccountingFilterFromQuery(c)
-	filter.UserID = c.GetInt("id")
-	page := common.GetPageQuery(c)
-	limit := page.GetPageSize()
-	if statsOnly {
-		limit = 0
-	}
-	items, stats, err := model.AgentChargePage(c.Request.Context(), filter, page.GetStartIdx(), limit)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	if statsOnly {
-		common.ApiSuccess(c, gin.H{"quota": stats.Quota, "records": stats.Records, "requests": stats.Requests})
-		return
-	}
-	page.SetTotal(int(stats.Records))
-	page.SetItems(items)
-	common.ApiSuccess(c, page)
-}

@@ -61,7 +61,7 @@ test('keyboard focus shows data gaps and the daily and ranking selectors work in
   expect(screen.getByText(/2026-01-01.*Data unavailable/)).toBeVisible()
   expect(screen.getByText('Today')).toHaveClass('whitespace-nowrap')
 })
-test('a refund hides percentages and model links retain the account scope, model and period', () => {
+test('a refund hides percentages and model names do not open filtered logs', () => {
   const full = { ...usage, days: usage.days.slice(1) }
   render(
     <I18nextProvider i18n={i18n}>
@@ -69,15 +69,8 @@ test('a refund hides percentages and model links retain the account scope, model
     </I18nextProvider>
   )
   expect(screen.queryByText(/%/)).toBeNull()
-  const url = new URL(
-    (screen.getByRole('link', { name: 'model & a' }) as HTMLAnchorElement).href
-  )
-  expect(Object.fromEntries(url.searchParams)).toEqual({
-    source: 'agent',
-    model: 'model & a',
-    startTime: '1000',
-    endTime: '5000',
-  })
+  expect(screen.getByText('model & a')).toBeVisible()
+  expect(screen.queryByRole('link')).toBeNull()
   expect(
     rankModels({ zero: { quota: 0, calls: 1, tokens: 2 } }, 'quota').percent
   ).toBe(false)
@@ -103,5 +96,5 @@ test('the longest bar shows its share of all spend and the Other disclosure pres
   )
   expect(screen.getByText('model-6')).not.toBeVisible()
   await user.click(screen.getByText('Other'))
-  expect(screen.getByRole('link', { name: 'model-6' })).toBeVisible()
+  expect(screen.getByText('model-6')).toBeVisible()
 })

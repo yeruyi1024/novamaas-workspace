@@ -45,16 +45,6 @@ export function money(units: number) {
   })
 }
 
-export function logLink(usage: Usage, model?: string) {
-  const params = new URLSearchParams({
-    source: 'agent',
-    startTime: String(usage.start * 1000),
-    endTime: String(usage.end * 1000),
-  })
-  if (model) params.set('model', model)
-  return `/usage-logs/common?${params.toString()}`
-}
-
 export function rankModels(models: Usage['models'], metric: keyof Totals) {
   const entries = Object.entries(models)
     .map(([name, data]) => ({ name, value: data[metric] }))

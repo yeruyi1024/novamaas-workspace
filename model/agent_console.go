@@ -19,9 +19,9 @@ func HasAgentUsage(ctx context.Context, userID, tokenID int) (bool, error) {
 	return err == nil, err
 }
 
-// WalkAgentCharges uses the same settled records for the overview, the log
-// page and its counters. The owner is set by the controller, never the URL.
-func WalkAgentCharges(ctx context.Context, filter CostAccountingFilter, visit func(*Log, bool) error) error {
+// WalkAgentCharges reads settled charges for the signed-in user's Agent overview.
+func WalkAgentCharges(ctx context.Context, userID int, start, end int64, visit func(*Log, bool) error) error {
+	filter := CostAccountingFilter{UserID: userID, StartTimestamp: start, EndTimestamp: end}
 	if filter.UserID <= 0 || filter.StartTimestamp <= 0 || filter.EndTimestamp < filter.StartTimestamp || filter.EndTimestamp-filter.StartTimestamp > int64(32*24*time.Hour/time.Second) {
 		return errors.New("invalid Agent usage window")
 	}
@@ -32,9 +32,6 @@ func WalkAgentCharges(ctx context.Context, filter CostAccountingFilter, visit fu
 	if err != nil {
 		return err
 	}
-	filter.IncludeBillingCorrections = false
-	filter.Username = ""
-	filter.ChannelID = 0
 	changes, err := billingEffectiveLogs(ctx, filter)
 	if err != nil {
 		return err
@@ -53,8 +50,6 @@ func WalkAgentCharges(ctx context.Context, filter CostAccountingFilter, visit fu
 			unsettled[id] = true
 		}
 	}
-	group := filter.Group
-	filter.Group = ""
 	query, err := applyLogStatisticsFilter(LOG_DB.WithContext(ctx).Model(&Log{}), filter)
 	if err != nil {
 		return err
@@ -79,9 +74,6 @@ func WalkAgentCharges(ctx context.Context, filter CostAccountingFilter, visit fu
 			if err = projectBillingEffectiveLogs([]*Log{&row}, []billingEffectiveLog{change}); err != nil {
 				return err
 			}
-		}
-		if group != "" && row.Group != group {
-			continue
 		}
 		var meta struct {
 			Task   string `json:"task_id"`
@@ -109,30 +101,4 @@ func WalkAgentCharges(ctx context.Context, filter CostAccountingFilter, visit fu
 		}
 	}
 	return rows.Err()
-}
-
-func AgentChargePage(ctx context.Context, f CostAccountingFilter, offset, limit int) ([]*Log, LogStatistics, error) {
-	items := []*Log{}
-	stat := LogStatistics{}
-	err := WalkAgentCharges(ctx, f, func(l *Log, call bool) error {
-		if stat.Records >= int64(offset) && len(items) < limit {
-			items = append(items, l)
-		}
-		stat.Records++
-		if call {
-			stat.Requests++
-		}
-		delta := int64(l.Quota)
-		if l.Type == LogTypeRefund {
-			delta = -delta
-		}
-		var err error
-		stat.Quota, err = billingProjectionQuotaTotal(stat.Quota, delta)
-		return err
-	})
-	if err != nil {
-		return nil, stat, err
-	}
-	formatUserLogs(items, offset)
-	return items, stat, nil
 }

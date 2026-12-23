@@ -66,7 +66,7 @@ test('period selection highlights one range, with the four figures on two rows o
   expect(screen.getByText((7023).toLocaleString())).toBeVisible()
   expect(screen.getByRole('link', { name: 'Usage details' })).toHaveAttribute(
     'href',
-    expect.stringContaining('source=agent')
+    '/usage-logs/common'
   )
   await user.click(screen.getByRole('button', { name: 'Last 30 days' }))
   expect(screen.getByRole('button', { pressed: true })).toHaveTextContent(
