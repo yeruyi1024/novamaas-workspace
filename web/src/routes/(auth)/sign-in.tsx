@@ -30,6 +30,7 @@ import { useAuthStore } from '@/stores/auth-store'
 const searchSchema = z.object({
   redirect: z.string().optional(),
   source: z.string().optional().catch(undefined),
+  electronLogin: z.string().optional().catch(undefined),
   redirect_uri: z.string().optional().catch(undefined),
   state: z.coerce.string().optional(),
 })
@@ -40,6 +41,17 @@ export const Route = createFileRoute('/(auth)/sign-in')({
   beforeLoad: async ({ search, location, preload }) => {
     const { auth } = useAuthStore.getState()
 
+    // NovaPath returns here after its loopback callback has accepted the code.
+    // This marker controls presentation only. It never establishes a session.
+    if (
+      search.source === 'electron' &&
+      search.electronLogin === 'success' &&
+      search.redirect_uri === undefined &&
+      search.state === undefined
+    ) {
+      if (!preload) rememberDesktopLogin(null)
+      return { desktop: null, returnedToAgent: true }
+    }
     const desktop = desktopLoginParams(location.href)
     if (!preload) rememberDesktopLogin(auth.user ? null : desktop)
     if (desktop) return { desktop: Object.fromEntries(desktop) }
