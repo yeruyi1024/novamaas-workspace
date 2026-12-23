@@ -427,4 +427,3 @@ M-01 提供变更前基线，Q-31 以同一数据快照、可重复的上游响�
 | JWT 与推理 | [Agent 上下文](../../controller/agent_relay.go)、[推理路由](../../router/relay-router.go)、[业务路由](../../router/api-router.go)、[选渠中间件](../../middleware/distributor.go) |
 | 媒体 | [视频路由](../../router/video-router.go)、[视频内容代理](../../controller/video_proxy.go)、[现有视频契约](../platform-api/04-videos.md)、[视频适配示例](../HAPPYWAN_VIDEO_API.zh_CN.md) |
 | 任务通知 | [媒体 Webhook](../MEDIA_TASK_WEBHOOKS.zh_CN.md)，既有订阅和事件格式保持原样，本期不向其新增 Agent 图片事件 |
-
