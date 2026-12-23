@@ -88,8 +88,13 @@ func applyChannelStatusFilter(query *gorm.DB, statusFilter int) *gorm.DB {
 	return query
 }
 
-func buildChannelListQuery(group string, statusFilter int, typeFilter int) *gorm.DB {
+func buildChannelListQuery(output, group string, statusFilter int, typeFilter int) *gorm.DB {
 	query := model.DB.Model(&model.Channel{})
+	if output == "auto" {
+		query = query.Where("(output_type IS NULL OR output_type IN ?)", []string{"", "auto"})
+	} else if output != "" {
+		query = query.Where("output_type = ?", output)
+	}
 	query = model.ApplyChannelGroupFilter(query, group)
 	query = applyChannelStatusFilter(query, statusFilter)
 	if typeFilter >= 0 {
@@ -126,13 +131,13 @@ func GetAllChannels(c *gin.Context) {
 	var total int64
 
 	if enableTagMode {
-		tags, err := model.GetPaginatedChannelTags(buildChannelListQuery(groupFilter, statusFilter, typeFilter), pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+		tags, err := model.GetPaginatedChannelTags(buildChannelListQuery(c.Query("output_type"), groupFilter, statusFilter, typeFilter), pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 		if err != nil {
 			common.SysError("failed to get paginated tags: " + err.Error())
 			c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取标签失败，请稍后重试"})
 			return
 		}
-		total, err = model.CountChannelTags(buildChannelListQuery(groupFilter, statusFilter, typeFilter))
+		total, err = model.CountChannelTags(buildChannelListQuery(c.Query("output_type"), groupFilter, statusFilter, typeFilter))
 		if err != nil {
 			common.SysError("failed to count tags: " + err.Error())
 			c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取标签数量失败，请稍后重试"})
@@ -143,7 +148,7 @@ func GetAllChannels(c *gin.Context) {
 				continue
 			}
 			var tagChannels []*model.Channel
-			err := sortOptions.Apply(buildChannelListQuery(groupFilter, statusFilter, typeFilter).Where("tag = ?", *tag)).
+			err := sortOptions.Apply(buildChannelListQuery(c.Query("output_type"), groupFilter, statusFilter, typeFilter).Where("tag = ?", *tag)).
 				Omit("key").
 				Find(&tagChannels).Error
 			if err != nil {
@@ -154,13 +159,13 @@ func GetAllChannels(c *gin.Context) {
 			channelData = append(channelData, tagChannels...)
 		}
 	} else {
-		if err := buildChannelListQuery(groupFilter, statusFilter, typeFilter).Count(&total).Error; err != nil {
+		if err := buildChannelListQuery(c.Query("output_type"), groupFilter, statusFilter, typeFilter).Count(&total).Error; err != nil {
 			common.SysError("failed to count channels: " + err.Error())
 			c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取渠道数量失败，请稍后重试"})
 			return
 		}
 
-		err := sortOptions.Apply(buildChannelListQuery(groupFilter, statusFilter, typeFilter)).
+		err := sortOptions.Apply(buildChannelListQuery(c.Query("output_type"), groupFilter, statusFilter, typeFilter)).
 			Limit(pageInfo.GetPageSize()).
 			Offset(pageInfo.GetStartIdx()).
 			Omit("key").
@@ -178,7 +183,7 @@ func GetAllChannels(c *gin.Context) {
 		clearChannelFinancialInfo(datum, canViewAccounting)
 	}
 
-	countQuery := buildChannelListQuery(groupFilter, statusFilter, -1)
+	countQuery := buildChannelListQuery(c.Query("output_type"), groupFilter, statusFilter, -1)
 	var results []struct {
 		Type  int64
 		Count int64
@@ -303,7 +308,7 @@ func SearchChannels(c *gin.Context) {
 		for _, tag := range tags {
 			if tag != nil && *tag != "" {
 				var tagChannels []*model.Channel
-				err := sortOptions.Apply(buildChannelListQuery(group, -1, -1).Where("tag = ?", *tag)).
+				err := sortOptions.Apply(buildChannelListQuery(c.Query("output_type"), group, -1, -1).Where("tag = ?", *tag)).
 					Omit("key").
 					Find(&tagChannels).Error
 				if err != nil {
@@ -325,7 +330,11 @@ func SearchChannels(c *gin.Context) {
 			})
 			return
 		}
-		channelData = channels
+		for _, ch := range channels {
+			if v := c.Query("output_type"); v == "" || v == ch.OutputType || (v == "auto" && ch.OutputType == "") {
+				channelData = append(channelData, ch)
+			}
+		}
 	}
 
 	if statusFilter == common.ChannelStatusEnabled || statusFilter == 0 {
@@ -488,6 +497,9 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		return fmt.Errorf("channel cannot be empty")
 	}
 
+	if v := channel.OutputType; v != "" && v != "auto" && !model.ValidModelOutputType(v) {
+		return fmt.Errorf("invalid output_type")
+	}
 	// 校验 channel settings
 	if err := channel.ValidateSettings(); err != nil {
 		return fmt.Errorf("渠道额外设置[channel setting] 格式错误：%s", err.Error())
@@ -997,6 +1009,9 @@ func UpdateChannel(c *gin.Context) {
 			"message": err.Error(),
 		})
 		return
+	}
+	if _, provided := requestData["output_type"]; !provided {
+		channel.OutputType = originChannel.OutputType
 	}
 	originProxy := originChannel.GetSetting().Proxy
 	originCostDiscount, _ := model.NormalizeCostDiscount(originChannel.CostDiscount)
@@ -2255,4 +2270,41 @@ func OllamaVersion(c *gin.Context) {
 			"version": version,
 		},
 	})
+}
+
+func BatchChannelOutput(c *gin.Context) {
+	var input struct {
+		IDs    []int  `json:"ids"`
+		Output string `json:"output_type"`
+	}
+	if c.ShouldBindJSON(&input) != nil || len(input.IDs) == 0 || (!model.ValidModelOutputType(input.Output) && input.Output != "auto") {
+		c.JSON(400, gin.H{"success": false, "message": "invalid channel IDs or output_type"})
+		return
+	}
+	ids := map[int]bool{}
+	for _, id := range input.IDs {
+		if id <= 0 {
+			c.JSON(400, gin.H{"success": false, "message": "invalid id"})
+			return
+		}
+		ids[id] = true
+	}
+	var before []model.Channel
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Select("id", "output_type").Where("id IN ?", input.IDs).Find(&before).Error; err != nil {
+			return err
+		}
+		if len(before) != len(ids) {
+			return fmt.Errorf("channel not found")
+		}
+		return tx.Model(&model.Channel{}).Where("id IN ?", input.IDs).Update("output_type", input.Output).Error
+	})
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	for _, ch := range before {
+		common.SysLog(fmt.Sprintf("operator=%d channel=%d output_type=%s -> %s", c.GetInt("id"), ch.Id, ch.OutputType, input.Output))
+	}
+	c.JSON(200, gin.H{"success": true, "data": gin.H{"updated": len(ids)}})
 }
