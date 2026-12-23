@@ -122,6 +122,38 @@ func GetChannel(group string, model string, retry int, requestPath string) (*Cha
 		return nil, err
 	}
 	abilities = filterAbilitiesByRequestPathAndModel(abilities, requestPath, model)
+	return chooseAbility(abilities)
+}
+
+func GetAgentChannel(ids []int, group, name string, retry int, path string) (*Channel, error) {
+	var rows []Ability
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	err := DB.Where(commonGroupCol+" = ? AND model = ? AND enabled = ? AND channel_id IN ?", group, name, true, ids).Order("priority DESC, weight DESC").Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	rows = filterAbilitiesByRequestPathAndModel(rows, path, name)
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	start := 0
+	for i := 1; i <= len(rows); i++ {
+		if i < len(rows) && rows[i].Priority != nil && rows[start].Priority != nil && *rows[i].Priority == *rows[start].Priority {
+			continue
+		}
+		if retry <= 0 || i == len(rows) {
+			return chooseAbility(rows[start:i])
+		}
+		retry--
+		start = i
+	}
+	return nil, nil
+}
+
+func chooseAbility(abilities []Ability) (*Channel, error) {
+	var err error
 	channel := Channel{}
 	if len(abilities) > 0 {
 		// Randomly choose one

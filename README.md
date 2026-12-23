@@ -78,6 +78,7 @@ CI/CD、镜像发布、构建环境、首页展示、文档整理、测试补充
 <!-- novamaas-pr-ledger:start -->
 | 关键差异 PR | 日期 | 类型 | 领域 | 关键变化 | 与上游关系 |
 | --- | --- | --- | --- | --- | --- |
+| [#4](https://github.com/saraka/novamaas-workspace/pull/4) | 2026-12-23 | `feat` | Agent 推理与多模态任务 | 桌面双协议推理按渠道输出类型选路，支持轮次用量和异步媒体任务，可用金额受专属 Key 限制。 | NovaMaaS 下游专属，接续 #108。同步时保留目录与推理的权限一致性，以及 Agent 和普通 API 的任务隔离。 |
 | [#108](https://github.com/yeruyi1024/novamaas-workspace/pull/108) | 2026-12-22 | `feat` | NovaPath 账号与模型目录 | 换票、额度和摘要共用账号快照。可用模型按桌面专属 Key、分组和渠道协议筛选，匿名价格目录只展示公开信息。 | NovaMaaS 下游专属，接续 #107。同步时保留账户余额与 Key 限额的区分，以及模型列表与推理共用的权限判断。 |
 | [#106](https://github.com/yeruyi1024/novamaas-workspace/pull/106) | 2026-12-18 | `feat` | HappyWan Prime 4K | 三种视频接口支持 4K 动态范围。SDR 和 HDR 共用模型别名，分别配置参考视频与成片单价。 | NovaMaaS 下游专属，扩展 #105。同步时保留 HDR 缺价拦截和按动态范围结算的逻辑。 |
 | [#105](https://github.com/yeruyi1024/novamaas-workspace/pull/105) | 2026-12-15 | `feat` | 百炼视频 / HappyWan | 提供百炼原生提交与查询。BGWHCM 新 HappyWan 任务走百炼兼容协议，旧任务沿用原接口。支持水印、尾帧及帧率和画幅补齐，按秒结算优先取百炼用量。 | NovaMaaS 下游专属。上游 [#8578](https://github.com/QuantumNous/new-api/pull/8578) 使用阿里任务插件。同步时保留新旧任务分流、公开任务 ID 隔离和后台结算。 |

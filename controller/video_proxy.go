@@ -126,7 +126,7 @@ func GetVideoContentInfo(c *gin.Context) {
 	if channel.Type == constant.ChannelTypeBGWHCM {
 		videoURL = strings.TrimSpace(task.PrivateData.ResultURL)
 	}
-	if !shouldRedirectVideoContent(task, channel, videoURL) {
+	if c.GetBool("agent_media_read") || !shouldRedirectVideoContent(task, channel, videoURL) {
 		common.ApiSuccess(c, response)
 		return
 	}
@@ -191,7 +191,8 @@ func VideoProxy(c *gin.Context) {
 		return
 	}
 
-	forceServerProxy := false
+	agentRead := c.GetBool("agent_media_read")
+	forceServerProxy := agentRead
 	switch channel.Type {
 	case constant.ChannelTypeGemini:
 		apiKey := task.PrivateData.Key
@@ -275,7 +276,7 @@ func VideoProxy(c *gin.Context) {
 		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to create proxy request")
 		return
 	}
-	if isBGWHCM {
+	if isBGWHCM || agentRead {
 		if rangeHeader := strings.TrimSpace(c.GetHeader("Range")); rangeHeader != "" {
 			req.Header.Set("Range", rangeHeader)
 		}
@@ -289,12 +290,12 @@ func VideoProxy(c *gin.Context) {
 	}
 	defer resp.Body.Close()
 
-	if isBGWHCM && (resp.StatusCode == http.StatusGone || resp.StatusCode == http.StatusNotFound) {
+	if (isBGWHCM || agentRead) && (resp.StatusCode == http.StatusGone || resp.StatusCode == http.StatusNotFound) {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Video content expired or unavailable (%d) for task %s", resp.StatusCode, taskID))
 		videoProxyError(c, http.StatusGone, "invalid_request_error", "Video content has expired or is no longer available")
 		return
 	}
-	if resp.StatusCode != http.StatusOK && !(isBGWHCM && resp.StatusCode == http.StatusPartialContent) {
+	if resp.StatusCode != http.StatusOK && !((isBGWHCM || agentRead) && resp.StatusCode == http.StatusPartialContent) {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Upstream returned status %d for %s", resp.StatusCode, videoURL))
 		videoProxyError(c, http.StatusBadGateway, "server_error",
 			fmt.Sprintf("Upstream service returned status %d", resp.StatusCode))
@@ -302,12 +303,19 @@ func VideoProxy(c *gin.Context) {
 	}
 
 	for key, values := range resp.Header {
+		if agentRead {
+			switch http.CanonicalHeaderKey(key) {
+			case "Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Last-Modified", "Etag":
+			default:
+				continue
+			}
+		}
 		for _, value := range values {
 			c.Writer.Header().Add(key, value)
 		}
 	}
 
-	if isBGWHCM {
+	if isBGWHCM || agentRead {
 		c.Writer.Header().Set("Cache-Control", "private, no-store")
 	} else {
 		c.Writer.Header().Set("Cache-Control", "public, max-age=86400")

@@ -55,6 +55,10 @@ func appendRequestPath(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, other
 		return
 	}
 	if ctx != nil && ctx.Request != nil && ctx.Request.URL != nil {
+		if strings.HasPrefix(ctx.FullPath(), "/api/proxy/") {
+			other["request_path"] = ctx.FullPath()
+			return
+		}
 		if path := ctx.Request.URL.Path; path != "" {
 			other["request_path"] = path
 			return

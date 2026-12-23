@@ -98,7 +98,7 @@ func Distribute() func(c *gin.Context) {
 				if preferredChannelID, found := service.GetPreferredChannelByAffinity(c, modelRequest.Model, usingGroup); found {
 					affinityUsable := false
 					preferred, err := model.CacheGetChannel(preferredChannelID)
-					if err == nil && preferred != nil && preferred.Status == common.ChannelStatusEnabled &&
+					if err == nil && preferred != nil && service.AgentChannelAllowed(c, preferred.Id) && preferred.Status == common.ChannelStatusEnabled &&
 						channelSupportsRequestPath(preferred, c.Request.URL.Path, modelRequest.Model) {
 						if usingGroup == "auto" {
 							userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
@@ -153,6 +153,10 @@ func Distribute() func(c *gin.Context) {
 					}
 				}
 			}
+		}
+		if channel != nil && !service.AgentChannelAllowed(c, channel.Id) {
+			abortWithOpenAiMessage(c, 403, "channel not available for this output type")
+			return
 		}
 		if channel != nil && !channelSupportsRequestPath(channel, playgroundRelayRequestPath(c.Request.URL.Path), modelRequest.Model) {
 			abortWithOpenAiMessage(c, http.StatusBadRequest, "the selected channel does not support this request path")

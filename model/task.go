@@ -364,7 +364,11 @@ func TaskGetAllTasks(startIdx int, num int, queryParams SyncTaskQueryParams) ([]
 	return tasks, err
 }
 
+func excludeAgentImages(q *gorm.DB) *gorm.DB {
+	return q.Where("(platform IS NULL OR platform <> ?)", AgentImagePlatform)
+}
 func filterTaskList(query *gorm.DB, queryParams SyncTaskQueryParams) *gorm.DB {
+	query = excludeAgentImages(query)
 	if queryParams.ChannelID != "" {
 		query = query.Where("channel_id = ?", queryParams.ChannelID)
 	}
@@ -435,7 +439,7 @@ func taskListSelectColumns(includeChannel bool) []string {
 
 func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
 	var tasks []*Task
-	err := DB.Where("progress != ?", "100%").
+	err := excludeAgentImages(DB).Where("progress != ?", "100%").
 		Where("status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess}).
 		Where("submit_time < ?", cutoffUnix).
 		Order("submit_time").
@@ -451,7 +455,7 @@ func GetAllUnFinishSyncTasks(limit int) []*Task {
 	var tasks []*Task
 	var err error
 	// get all tasks progress is not 100%
-	err = DB.Where("progress != ?", "100%").Where("status != ?", TaskStatusFailure).Where("status != ?", TaskStatusSuccess).Limit(limit).Order("id").Find(&tasks).Error
+	err = excludeAgentImages(DB).Where("progress != ?", "100%").Where("status != ?", TaskStatusFailure).Where("status != ?", TaskStatusSuccess).Limit(limit).Order("id").Find(&tasks).Error
 	if err != nil {
 		return nil
 	}
@@ -464,7 +468,7 @@ func GetAllUnFinishSyncTasks(limit int) []*Task {
 // the scheduler skips creating a row entirely.
 func HasUnfinishedSyncTasks() bool {
 	var id int64
-	err := DB.Model(&Task{}).
+	err := excludeAgentImages(DB.Model(&Task{})).
 		Where("progress != ?", "100%").
 		Where("status != ?", TaskStatusFailure).
 		Where("status != ?", TaskStatusSuccess).
@@ -479,7 +483,7 @@ func GetByTaskId(userId int, taskId string) (*Task, bool, error) {
 	}
 	var task *Task
 	var err error
-	err = DB.Where("user_id = ? and task_id = ?", userId, taskId).
+	err = excludeAgentImages(DB).Where("user_id = ? and task_id = ?", userId, taskId).
 		First(&task).Error
 	exist, err := RecordExist(err)
 	if err != nil {
@@ -493,7 +497,7 @@ func GetByTaskIdForAdmin(taskId string) (*Task, bool, error) {
 		return nil, false, nil
 	}
 	var task *Task
-	err := DB.Where("task_id = ?", taskId).First(&task).Error
+	err := excludeAgentImages(DB).Where("task_id = ?", taskId).First(&task).Error
 	exist, err := RecordExist(err)
 	if err != nil {
 		return nil, false, err
@@ -507,7 +511,7 @@ func GetByTaskIds(userId int, taskIds []any) ([]*Task, error) {
 	}
 	var task []*Task
 	var err error
-	err = DB.Where("user_id = ? and task_id in (?)", userId, taskIds).
+	err = excludeAgentImages(DB).Where("user_id = ? and task_id in (?)", userId, taskIds).
 		Find(&task).Error
 	if err != nil {
 		return nil, err

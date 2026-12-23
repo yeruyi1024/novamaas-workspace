@@ -146,6 +146,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		// Map "request body too large" to 413 so clients can handle it correctly
 		if common.IsRequestBodyTooLargeError(err) || errors.Is(err, common.ErrRequestBodyTooLarge) {
 			newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusRequestEntityTooLarge, types.ErrOptionWithSkipRetry())
+		} else if c.GetString("agent_session_id") != "" {
+			newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		} else {
 			newAPIError = types.NewError(err, types.ErrorCodeInvalidRequest)
 		}
@@ -199,6 +201,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	// common.SetContextKey(c, constant.ContextKeyTokenCountMeta, meta)
 
+	if c.GetString(model.RequestedOutputType) == "image" && c.GetString("agent_session_id") == "background" {
+		relayInfo.ForcePreConsume = true
+	}
 	if priceData.FreeModel {
 		logger.LogInfo(c, fmt.Sprintf("模型 %s 免费，跳过预扣费", relayInfo.OriginModelName))
 	} else {
@@ -268,6 +273,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		if newAPIError == nil {
 			relayInfo.LastError = nil
+			if c.GetString("agent_session_id") != "" {
+				// A client can disconnect after the terminal SSE event while billing
+				// finishes. For streams, use the scanner outcome, not a late cancellation.
+				success := c.Request.Context().Err() == nil
+				if stream := relayInfo.StreamStatus; stream != nil {
+					success = stream.IsNormalEnd() && !stream.HasErrors()
+				}
+				c.Set("agent_relay_success", success)
+			}
 			return
 		}
 
@@ -783,8 +797,16 @@ func RelayTask(c *gin.Context) {
 					Error:      persistErr,
 				}
 			}
-		} else if taskErr == nil && result.WriteResponse != nil {
-			result.WriteResponse()
+		} else {
+			if key := c.GetString("agent_video_receipt"); key != "" {
+				if e := model.DB.Model(&model.AgentSubmission{}).Where("key_hash = ?", key).Update("task_id", task.TaskID).Error; e != nil {
+					common.SysError("agent video receipt: " + e.Error())
+				}
+				c.Set("agent_relay_success", taskErr == nil)
+			}
+			if taskErr == nil && result.WriteResponse != nil {
+				result.WriteResponse()
+			}
 		}
 	}
 

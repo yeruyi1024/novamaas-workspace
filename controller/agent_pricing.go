@@ -57,21 +57,9 @@ func buildAgentPrices(public []model.Pricing, vendors map[int]string) agentPrice
 			result.Text = append(result.Text, row)
 		case "image", "video":
 			row.MediaType = kind
-			// Only advertise a single unit price when one rate describes the call.
-			var usd *float64
-			if v := p.VideoPricing; v != nil {
-				if len(v.Resolutions) == 0 && v.OutputPricePerSecond != nil && v.InputVideoPricePerSecond != nil && *v.InputVideoPricePerSecond == 0 {
-					usd = v.OutputPricePerSecond
-					row.BillingUnit = "second"
-				}
-			} else if p.QuotaType == 1 && p.BillingMode == "" {
-				usd = &p.ModelPrice
-				row.BillingUnit = "call"
-			}
-			if usd != nil && operation_setting.USDExchangeRate > 0 {
-				yuan := *usd * operation_setting.USDExchangeRate
-				row.UnitPriceYuan = &yuan
-			}
+			price := agentMediaPrice(p)
+			row.BillingUnit = price.BillingUnit
+			row.UnitPriceYuan = price.UnitPriceYuan
 			if kind == "image" {
 				result.Image = append(result.Image, row)
 			} else {
@@ -80,4 +68,24 @@ func buildAgentPrices(public []model.Pricing, vendors map[int]string) agentPrice
 		}
 	}
 	return result
+}
+
+func agentMediaPrice(p model.Pricing) agentPrice {
+	var row agentPrice
+	// Only advertise a single unit price when one rate describes the call.
+	var usd *float64
+	if v := p.VideoPricing; v != nil {
+		if len(v.Resolutions) == 0 && v.OutputPricePerSecond != nil && v.InputVideoPricePerSecond != nil && *v.InputVideoPricePerSecond == 0 {
+			usd = v.OutputPricePerSecond
+			row.BillingUnit = "second"
+		}
+	} else if p.QuotaType == 1 && p.BillingMode == "" {
+		usd = &p.ModelPrice
+		row.BillingUnit = "call"
+	}
+	if usd != nil && operation_setting.USDExchangeRate > 0 {
+		yuan := *usd * operation_setting.USDExchangeRate
+		row.UnitPriceYuan = &yuan
+	}
+	return row
 }
