@@ -113,6 +113,7 @@ type KeyEditorProps =
   | (ApiKeyMutateDrawerProps & { triggerRefresh: () => void; settings?: never })
   | {
       settings: AgentSettings
+      onDirty?: (dirty: boolean) => void
       onSaved: (data: AgentSettings) => void
     }
 
@@ -223,6 +224,13 @@ export function KeyEditor(props: KeyEditorProps) {
     defaultValues: getApiKeyFormDefaultValues(defaultUseAutoGroup),
   })
 
+  const onDirty = settings ? props.onDirty : undefined
+  const dirty =
+    form.formState.isDirty || (!!settings && agentStatus !== settings.status)
+  useEffect(() => {
+    onDirty?.(dirty)
+  }, [dirty, onDirty])
+
   // Load existing data when updating
   useEffect(() => {
     if (!open) {
@@ -313,6 +321,17 @@ export function KeyEditor(props: KeyEditorProps) {
   }, [groups, form, selectedGroup, settings])
 
   const onSubmit = async (data: ApiKeyFormValues) => {
+    if (
+      settings?.status === API_KEY_STATUS.ENABLED &&
+      agentStatus === API_KEY_STATUS.DISABLED &&
+      !window.confirm(
+        t(
+          'Pause model calls on all NovaPath devices? They will stay signed in.'
+        )
+      )
+    ) {
+      return
+    }
     setIsSubmitting(true)
     try {
       const basePayload = transformFormDataToPayload(data)
@@ -747,7 +766,11 @@ export function KeyEditor(props: KeyEditorProps) {
             <div className='flex flex-col gap-0.5'>
               <FormLabel className='text-sm'>{t('Unlimited Quota')}</FormLabel>
               <FormDescription className='text-xs'>
-                {t('Enable unlimited quota for this API key')}
+                {settings
+                  ? t(
+                      'No separate Agent limit. Wallet and subscription limits still apply.'
+                    )
+                  : t('Enable unlimited quota for this API key')}
               </FormDescription>
             </div>
             <FormControl>
@@ -889,9 +912,9 @@ export function KeyEditor(props: KeyEditorProps) {
       )
     }
     return (
-      <div className='bg-card/85 @container overflow-hidden rounded-xl border shadow-sm'>
+      <div className='bg-card @container'>
         {editor}
-        <div className='bg-muted/25 flex justify-end border-t px-4 py-3 sm:px-6'>
+        <div className='bg-card sticky bottom-0 z-10 flex justify-end border-t px-4 py-3 sm:px-6'>
           <Button
             className='w-full sm:w-auto'
             type='submit'

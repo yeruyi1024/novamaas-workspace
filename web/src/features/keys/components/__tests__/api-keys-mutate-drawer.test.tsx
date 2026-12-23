@@ -339,6 +339,48 @@ test('keeps the Agent name read-only when saving settings', async () => {
 })
 
 async function renderAgentPage() {
+  const get = apiClient.get
+  apiClient.get = async (url) => {
+    if (url === '/api/agent/overview') {
+      return {
+        data: {
+          success: true,
+          data: {
+            wallet: 500000,
+            plans: [],
+            initialized: false,
+            models: [],
+            settings: null,
+          },
+        },
+      }
+    }
+    if (url === '/api/user/sessions') {
+      return { data: { success: true, data: [] } }
+    }
+    if (url.startsWith('/api/agent/usage')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            days: [
+              {
+                date: '2026-12-20',
+                available: true,
+                quota: 0,
+                calls: 0,
+                tokens: 0,
+              },
+            ],
+            total: { quota: 0, tokens: 0, calls: 0 },
+            models: {},
+          },
+        },
+      }
+    }
+    return get(url)
+  }
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
   const { AgentSettingsPage } = await import('../../agent-settings')
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -351,6 +393,12 @@ async function renderAgentPage() {
       </I18nextProvider>
     </QueryClientProvider>
   )
+  expect(
+    await screen.findByText('Get started with NovaPath Agent')
+  ).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull()
+  expect(document.title).toBe('My Agent · NovaPath')
+  fireEvent.click(screen.getByRole('button', { name: 'Usage settings' }))
 }
 
 test('Agent settings saves a disabled key without resending the live balance or identity', async () => {
@@ -443,7 +491,7 @@ test('editing a finite Agent quota sends the new balance in internal units', asy
   )
 })
 
-test('Agent settings shows model and IP restrictions without opening a drawer or accordion', async () => {
+test('Agent settings shows model and IP restrictions in the settings sheet', async () => {
   installApiFixtures([])
   apiClient.post = async () => ({ data: { success: true, data: agent } })
   await renderAgentPage()
@@ -500,7 +548,16 @@ test('Agent settings rounds CNY on load and after saving without overwriting une
   await waitFor(() => expect(input).toHaveValue(1))
   fireEvent.click(screen.getByRole('switch', { name: 'Agent access' }))
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
-  await waitFor(() => expect(input).toHaveValue(0.5))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  apiClient.post = async () => ({
+    data: { success: true, data: { ...settings, remain_quota: 35714 } },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Usage settings' }))
+  await waitFor(() =>
+    expect(screen.getByRole('spinbutton', { name: 'Quota (CNY)' })).toHaveValue(
+      0.5
+    )
+  )
   expect(updates).toHaveLength(1)
   expect(updates[0]).not.toHaveProperty('remain_quota')
 })
