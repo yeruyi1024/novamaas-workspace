@@ -41,9 +41,8 @@ func agentDisplayAmount(quota decimal.Decimal) float64 {
 	return quota.Mul(decimal.NewFromFloat(rate)).Div(decimal.NewFromFloat(common.QuotaPerUnit)).InexactFloat64()
 }
 
-// AgentQuota reads wallet and subscription balances only. Section 11's provisional
-// display policy never changes the funding source or the settlement order.
-func AgentQuota(user *model.User) (AgentQuotaView, error) {
+// AgentQuota caps the desktop balance without changing plan details or settlement.
+func AgentQuota(user *model.User, token *model.Token) (AgentQuotaView, error) {
 	active, err := model.GetAllActiveUserSubscriptions(user.Id)
 	if err != nil {
 		return AgentQuotaView{}, err
@@ -102,6 +101,9 @@ func AgentQuota(user *model.User) (AgentQuotaView, error) {
 	if includeWallet {
 		remaining = remaining.Add(decimal.NewFromInt(int64(user.Quota)))
 	}
-	quota.CreditsRemaining = agentDisplayAmount(remaining)
+	if !token.UnlimitedQuota {
+		remaining = decimal.Min(remaining, decimal.NewFromInt(int64(token.RemainQuota)))
+	}
+	quota.CreditsRemaining = agentDisplayAmount(decimal.Max(decimal.Zero, remaining))
 	return quota, nil
 }

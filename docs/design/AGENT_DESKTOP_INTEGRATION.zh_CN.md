@@ -24,7 +24,7 @@ wo# NovaMaaS Agent 桌面端接入设计与开发分工
 | 用户动作 | 客户端与服务端的交互 | 用户可观察的结果 |
 | --- | --- | --- |
 | 在桌面端点登录 | 浏览器完成登录和授权，桌面端用一次性授权码换取登录凭证。服务端获取或创建专属 Key | 用户进入原账号。可在控制台「Agent 设置」中调整权限 |
-| 打开个人资料 | 服务端读取账号、钱包和订阅，把结果转换为桌面端已有的字段 | 余额数值为 50。10 是桌面端的额外消费上限 |
+| 打开个人资料 | 服务端读取账号、钱包和订阅，把结果转换为桌面端已有的字段 | 桌面端显示可用余额 10 元，控制台钱包仍为 50 元 |
 | 打开模型选择器 | 服务端读取专属 Key 的分组和模型限制，返回允许使用的对话模型 | 即使用户的其他 Key 可以使用模型 B，这里也只列出 A |
 | 发送一条消息 | 桌面端可能先调用模型分析问题，再调用模型整理工具结果。服务端对每次调用执行现有权限和计费流程 | 用户看到连续输出，控制台消费记录归属同一个专属 Key |
 | 查看本轮用量 | 假设两次请求分别结算 0.02 元和 0.03 元。服务端按本轮追踪标识汇总 | 本轮费用 0.05 元。无其他收支时，钱包剩余 49.95 元，Key 额度剩余 9.95 元 |
@@ -271,7 +271,7 @@ C1、C2、C3 均从登录凭证取得当前用户。参考 [GetSelf 和 buildSel
 | `user.yid`、`profile.yid`、`summary.id` | 使用同一用户主键。前两个为字符串，例如 `"42"`，后者为数字 `42` |
 | `nickname`、`avatarUrl`、`accountMode` | 显示名为空时使用用户名，无头像返回 JSON null，个人账号模式为 `personal` |
 | `planName`、`subscriptionStatus` | 读取当前生效的订阅及其套餐名称。无有效订阅为 `free`，有有效订阅为 `active`。有钱包余额不代表订阅有效 |
-| `creditsRemaining`、`totalCreditsRemaining` | 分别用于额度接口和摘要接口。同一时点应显示相同的账号可用金额。仅有钱包时取用户 `Quota` 换算，不能读取 Key 的 `RemainQuota` 作为钱包余额 |
+| `creditsRemaining`、`totalCreditsRemaining` | 换票、额度接口和摘要接口统一显示桌面端可用金额。先按计费偏好汇总钱包和订阅余额。专属 Key 不限额时显示账户可用余额，有限额时取账户可用余额和 Key 剩余额度的较小值，最低为零。套餐明细仍反映套餐自身的余额 |
 | `creditsLimit`、`creditsUsed` | 两者都是必填数字。无有效订阅时，`creditsUsed` 按账号累计消费 `UsedQuota` 换算，`creditsLimit=0` 表示无周期上限。有明确周期的单一限额套餐按同一周期的总额、已用额返回。用户 `UsedQuota` 是账号累计消费，不能直接作为套餐本期已用额 |
 | `creditItems[]` | 每项包含 `type, label, creditsRemaining, expiresAt`。有效套餐使用 `subscription`。协议没有普通钱包类型，不把钱包归入赠送或活动。无可表达的明细时仍返回数组 |
 | F1 的 `creditsUsed` | 仅代表本轮实际消费。由 F 汇总有效结算后调用 C 的金额转换逻辑，与 C2 的统计范围不同 |
@@ -288,8 +288,8 @@ C1、C2、C3 均从登录凭证取得当前用户。参考 [GetSelf 和 buildSel
 
 | 核对位置 | 消费前 | 本轮结算后 |
 | --- | ---: | ---: |
-| C2 的 `data.creditsRemaining` | 50 | 49.95 |
-| C3 的 `data.totalCreditsRemaining` | 50 | 49.95 |
+| C2 的 `data.creditsRemaining` | 10 | 9.95 |
+| C3 的 `data.totalCreditsRemaining` | 10 | 9.95 |
 | 控制台专属 Key 的剩余额度 | 10 | 9.95 |
 | F1 的 `data.creditsUsed` | 尚未发起请求 | 0.05 |
 

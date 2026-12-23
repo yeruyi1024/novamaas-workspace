@@ -75,7 +75,7 @@ func TestAgentAccountAndPresets(t *testing.T) {
 	assert.Empty(t, wallet["planName"])
 	assert.Equal(t, 0.0, wallet["creditsLimit"])
 	assert.Equal(t, 7.0, wallet["creditsUsed"])
-	assert.Equal(t, 50.0, wallet["creditsRemaining"])
+	assert.Equal(t, 10.0, wallet["creditsRemaining"])
 	assert.Equal(t, []any{}, get("profile-summary")["creditItems"])
 	// Read the ledger states in the design example: two charges, then a refund.
 	// Agent account queries themselves must never debit the wallet or token.
@@ -84,7 +84,7 @@ func TestAgentAccountAndPresets(t *testing.T) {
 	for _, tc := range []struct {
 		spent int64
 		want  float64
-	}{{first, 49.98}, {first + second, 49.95}, {first, 49.98}, {0, 50}} {
+	}{{first, 9.98}, {first + second, 9.95}, {first, 9.98}, {0, 10}} {
 		require.NoError(t, db.Model(&user).Updates(map[string]any{"quota": int64(common.QuotaPerUnit*50) - tc.spent, "used_quota": int64(common.QuotaPerUnit*7) + tc.spent}).Error)
 		require.NoError(t, db.Model(key).Update("remain_quota", int64(common.QuotaPerUnit*10)-tc.spent).Error)
 		balance := get("quota")
@@ -93,6 +93,20 @@ func TestAgentAccountAndPresets(t *testing.T) {
 		summary := get("profile-summary")
 		assert.Equal(t, tc.want, summary["totalCreditsRemaining"])
 		assert.Equal(t, float64(user.Id), summary["id"])
+	}
+	for _, tc := range []struct {
+		unlimited bool
+		units     int
+		want      float64
+	}{
+		{false, int(common.QuotaPerUnit * 0.01), 0.01},
+		{false, int(common.QuotaPerUnit * 60), 50},
+		{false, 0, 0},
+		{true, 0, 50},
+	} {
+		require.NoError(t, db.Model(key).Updates(map[string]any{"unlimited_quota": tc.unlimited, "remain_quota": tc.units}).Error)
+		assert.Equal(t, tc.want, get("quota")["creditsRemaining"])
+		assert.Equal(t, tc.want, get("profile-summary")["totalCreditsRemaining"])
 	}
 	require.NoError(t, db.Create(&model.SubscriptionPlan{Id: 77501, Title: "Pro"}).Error)
 	require.NoError(t, db.Create(&model.UserSubscription{UserId: user.Id, PlanId: 77501, Status: "active", EndTime: time.Now().Add(time.Hour).Unix(), AmountTotal: int64(common.QuotaPerUnit * 3), AmountUsed: int64(common.QuotaPerUnit)}).Error)

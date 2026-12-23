@@ -142,7 +142,9 @@ func TestAgentRefreshLimitAllowsLogoutAndReauthorization(t *testing.T) {
 	request("/api/user/profile", session.Data.AccessToken, nil, 401)
 	request("/api/models/available", session.Data.AccessToken, nil, 401)
 	request("/api/user/auth/refresh", "", gin.H{}, 200)
+	require.NoError(t, db.Model(key).Updates(map[string]any{"unlimited_quota": false, "remain_quota": 5000}).Error)
 	next := login()
+	assert.Equal(t, service.AgentQuotaAmount(5000), next.Data.Quota.CreditsRemaining)
 	request("/api/user/profile", next.Data.AccessToken, nil, 200)
 	request("/api/auth/logout", next.Data.AccessToken, gin.H{}, 200)
 }
