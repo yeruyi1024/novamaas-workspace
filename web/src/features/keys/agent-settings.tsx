@@ -1,5 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, Settings2, SlidersHorizontal, Pencil } from 'lucide-react'
+import {
+  ChevronDown,
+  Settings2,
+  SlidersHorizontal,
+  Pencil,
+  Monitor,
+} from 'lucide-react'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -47,7 +53,6 @@ import {
   money,
 } from './agent-console'
 import { ensureAgentSettings } from './api'
-import { AgentDevices } from './components/agent-devices'
 import { AgentSummary } from './components/agent-summary'
 import {
   DailyChart,
@@ -348,9 +353,21 @@ function Console({ userId }: { userId: number | undefined }) {
               <ModelRanking usage={usage.data} />
             </section>
           )}
-          <div className='min-w-0 lg:order-2 lg:col-span-2'>
-            <AgentDevices userId={userId} />
-          </div>
+          <section
+            aria-labelledby='agent-devices-heading'
+            className={cn(
+              panel,
+              'flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-4 sm:px-5 lg:order-2 lg:col-span-2'
+            )}
+          >
+            <h3 id='agent-devices-heading' className={heading}>
+              <Monitor className='size-4 text-sky-600 dark:text-sky-400' />
+              {t('Login devices')}
+            </h3>
+            <p className='text-muted-foreground text-sm sm:border-s sm:ps-5'>
+              {t('Device management is not available yet.')}
+            </p>
+          </section>
         </div>
         <Sheet
           open={editing}

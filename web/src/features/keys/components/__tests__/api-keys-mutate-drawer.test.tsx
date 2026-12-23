@@ -338,9 +338,11 @@ test('keeps the Agent name read-only when saving settings', async () => {
   expect(put.mock.calls[0][1]).not.toHaveProperty('system_type')
 })
 
-async function renderAgentPage() {
+async function renderAgentPage(openEditor = true) {
+  const requests: string[] = []
   const get = apiClient.get
   apiClient.get = async (url) => {
+    requests.push(url)
     if (url === '/api/agent/overview') {
       return {
         data: {
@@ -354,9 +356,6 @@ async function renderAgentPage() {
           },
         },
       }
-    }
-    if (url === '/api/user/sessions') {
-      return { data: { success: true, data: [] } }
     }
     if (url.startsWith('/api/agent/usage')) {
       return {
@@ -398,8 +397,20 @@ async function renderAgentPage() {
   ).toBeVisible()
   expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull()
   expect(document.title).toBe('My Agent · NovaPath')
-  fireEvent.click(screen.getByRole('button', { name: 'Usage settings' }))
+  if (openEditor) {
+    fireEvent.click(screen.getByRole('button', { name: 'Usage settings' }))
+  }
+  return requests
 }
+
+test('the device placeholder neither loads sessions nor offers sign-out actions', async () => {
+  installApiFixtures([])
+  const requests = await renderAgentPage(false)
+  const devices = screen.getByRole('region', { name: 'Login devices' })
+  expect(devices).toHaveTextContent('Device management is not available yet.')
+  expect(devices.querySelector('button, a')).toBeNull()
+  expect(requests).not.toContain('/api/user/sessions')
+})
 
 test('Agent settings saves a disabled key without resending the live balance or identity', async () => {
   installApiFixtures([])
