@@ -34,6 +34,10 @@ func GetAllLogs(c *gin.Context) {
 }
 
 func GetUserLogs(c *gin.Context) {
+	if c.Query("source") == "agent" {
+		agentLogView(c, false)
+		return
+	}
 	pageInfo := common.GetPageQuery(c)
 	userId := c.GetInt("id")
 	logType, _ := strconv.Atoi(c.Query("type"))
@@ -129,6 +133,10 @@ func GetLogsStat(c *gin.Context) {
 }
 
 func GetLogsSelfStat(c *gin.Context) {
+	if c.Query("source") == "agent" {
+		agentLogView(c, true)
+		return
+	}
 	filter := costAccountingFilterFromQuery(c)
 	filter.IncludeBillingCorrections = false
 	filter.UserID = c.GetInt("id")

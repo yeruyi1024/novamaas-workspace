@@ -65,6 +65,9 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/ratio_config", middleware.CriticalRateLimit(), controller.GetRatioConfig)
 
 		apiRouter.POST("/agent/authorize", middleware.UserAuth(), middleware.UserCriticalRateLimit("agent-authorize"), middleware.DisableCache(), anonymousRequestBodyLimit, controller.AgentAuthorize)
+		agentConsole := apiRouter.Group("/agent", middleware.UserAuth(), middleware.DisableCache())
+		agentConsole.GET("/overview", controller.AgentOverview)
+		agentConsole.GET("/usage", controller.AgentUsage)
 		agentSettings := apiRouter.Group("/agent/settings", middleware.UserAuth(), middleware.DisableCache(), anonymousRequestBodyLimit)
 		agentSettings.POST("/ensure", controller.EnsureAgentSettings)
 		agentSettings.PUT("", controller.UpdateAgentSettings)
