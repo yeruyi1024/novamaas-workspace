@@ -1,12 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import {
-  ArrowUpRight,
-  Settings2,
-  SlidersHorizontal,
-  Wallet,
-  Activity,
-  Pencil,
-} from 'lucide-react'
+import { ChevronDown, Settings2, SlidersHorizontal, Pencil } from 'lucide-react'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -25,11 +18,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useRef, useState } from 'react'
+import { type ReactNode, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTitle,
+  PopoverTrigger,
+} from '@/components/ui/popover'
 import {
   Sheet,
   SheetContent,
@@ -37,6 +36,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
+import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -44,15 +44,14 @@ import {
   type Overview,
   type Period,
   readAgent,
-  logLink,
   money,
 } from './agent-console'
 import { ensureAgentSettings } from './api'
 import { AgentDevices } from './components/agent-devices'
+import { AgentSummary } from './components/agent-summary'
 import {
   DailyChart,
   ModelRanking,
-  picker,
   panel,
   heading,
   link,
@@ -73,6 +72,29 @@ function Retry({ retry }: { retry: () => void }) {
   )
 }
 
+function Reveal({
+  title,
+  caption,
+  children,
+}: {
+  title: string
+  caption: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <Popover>
+      <PopoverTrigger aria-label={title} className={cn(link, 'text-start')}>
+        {caption}
+        <ChevronDown className='size-3.5' />
+      </PopoverTrigger>
+      <PopoverContent className='max-h-64 overflow-y-auto p-4 break-words'>
+        <PopoverTitle>{title}</PopoverTitle>
+        {children}
+      </PopoverContent>
+    </Popover>
+  )
+}
+
 function Configuration({
   summary,
   edit,
@@ -82,47 +104,49 @@ function Configuration({
 }) {
   const { t } = useTranslation()
   const s = summary.settings
-  const ips =
-    s?.allow_ips
-      ?.split(/[\n,]+/)
-      .map((v) => v.trim())
-      .filter(Boolean) ?? []
+  const ips = [
+    ...new Set(
+      s?.allow_ips
+        ?.split(/[\n,]+/)
+        .map((v) => v.trim())
+        .filter(Boolean) ?? []
+    ),
+  ]
   return (
-    <>
-      <header className='flex items-center justify-between gap-2'>
-        <h3 className={heading}>
-          <SlidersHorizontal className='text-primary size-4' />
-          {t('Agent configuration')}
-        </h3>
-        <Button variant='ghost' size='sm' onClick={edit}>
-          <Pencil />
-          {t('Edit')}
-        </Button>
-      </header>
+    <section
+      className={cn(
+        panel,
+        'flex flex-wrap items-center gap-x-5 gap-y-3 px-4 py-4 sm:px-5'
+      )}
+    >
+      <h3 className={cn(heading, 'text-sm')}>
+        <SlidersHorizontal className='size-4 text-sky-600 dark:text-sky-400' />
+        {t('Agent configuration')}
+      </h3>
       {!s ? (
-        <div className='mt-6 space-y-2'>
-          <h4 className='font-semibold'>
+        <div className='order-last w-full lg:order-none lg:w-auto lg:flex-1'>
+          <h4 className='text-sm font-medium'>
             {t('Get started with NovaPath Agent')}
           </h4>
-          <p className='text-muted-foreground text-sm'>
+          <p className='text-muted-foreground mt-1 text-xs'>
             {t(
               'Agent and API keys share your wallet. Open settings to set a separate spending limit.'
             )}
           </p>
         </div>
       ) : (
-        <dl className='[&_dt]:text-muted-foreground mt-3 divide-y text-sm [&_dd]:min-w-0 [&_dd]:text-end [&_dd]:break-words [&>div]:flex [&>div]:items-baseline [&>div]:justify-between [&>div]:gap-3 [&>div]:py-2.5'>
+        <dl className='[&_dt]:text-muted-foreground order-last grid w-full min-w-0 grid-cols-2 gap-x-3 gap-y-3 text-sm sm:grid-cols-5 lg:order-none lg:w-auto lg:flex-1 lg:border-s lg:ps-5 [&_dd]:mt-1 [&_dd]:font-medium [&_dd]:break-words [&_dt]:text-xs'>
           <div>
             <dt>{t('Group')}</dt>
             <dd>
               {s.group === 'auto' ? (
-                <details>
-                  <summary className='cursor-pointer'>{t('Automatic')}</summary>
-                  {s.auto_groups?.join(' → ') || t('Default')}
-                  <br />
-                  {t('Cross-group retry')} ·{' '}
-                  {t(s.cross_group_retry ? 'Enabled' : 'Disabled')}
-                </details>
+                <Reveal title={t('Group')} caption={t('Automatic')}>
+                  <p>{s.auto_groups?.join(' → ') || t('Default')}</p>
+                  <p>
+                    {t('Cross-group retry')} ·{' '}
+                    {t(s.cross_group_retry ? 'Enabled' : 'Disabled')}
+                  </p>
+                </Reveal>
               ) : (
                 s.group || t('Follow account')
               )}
@@ -130,7 +154,7 @@ function Configuration({
           </div>
           <div>
             <dt>{t('Agent limit remaining')}</dt>
-            <dd className='font-medium tabular-nums'>
+            <dd className='tabular-nums'>
               {s.unlimited_quota ? t('Unlimited') : money(s.remain_quota)}
             </dd>
           </div>
@@ -138,11 +162,11 @@ function Configuration({
             <dt>{t('Available models')}</dt>
             <dd>
               {summary.models.length ? (
-                <details>
-                  <summary className={`cursor-pointer ${link}`}>
-                    {summary.models.length} · {t('View')}
-                  </summary>
-                  <ul className='max-h-52 overflow-auto pt-1'>
+                <Reveal
+                  title={t('Available models')}
+                  caption={summary.models.length}
+                >
+                  <ul className='space-y-1'>
                     {summary.models.map((name) => (
                       <li key={name}>{name}</li>
                     ))}
@@ -150,7 +174,7 @@ function Configuration({
                   <p className='text-muted-foreground text-xs'>
                     {t('Availability also depends on the client version.')}
                   </p>
-                </details>
+                </Reveal>
               ) : (
                 '0'
               )}
@@ -168,14 +192,11 @@ function Configuration({
             <dt>{t('IP Whitelist')}</dt>
             <dd>
               {ips.length ? (
-                <details>
-                  <summary className='cursor-pointer'>
-                    {ips.length} · {t('View')}
-                  </summary>
-                  {[...new Set(ips)].map((v) => (
-                    <p key={v}>{v}</p>
+                <Reveal title={t('IP Whitelist')} caption={ips.length}>
+                  {ips.map((ip) => (
+                    <p key={ip}>{ip}</p>
                   ))}
-                </details>
+                </Reveal>
               ) : (
                 t('Unlimited')
               )}
@@ -183,7 +204,11 @@ function Configuration({
           </div>
         </dl>
       )}
-    </>
+      <Button variant='outline' className='ms-auto' size='sm' onClick={edit}>
+        <Pencil />
+        {t('Edit')}
+      </Button>
+    </section>
   )
 }
 
@@ -241,8 +266,6 @@ function Console({ userId }: { userId: number | undefined }) {
   }
   const current = overview.data?.settings
   const state = current ? status(current) : null
-  const total = usage.data?.total
-  const missing = usage.data?.days.some((d) => !d.available)
   const loading = (
     <p role='status' className='text-muted-foreground p-5 text-sm'>
       {t('Loading...')}
@@ -264,7 +287,6 @@ function Console({ userId }: { userId: number | undefined }) {
     <Retry retry={() => void settings.refetch()} />
   )
   const wallet = overview.data
-  const subscriptionOnly = wallet?.preference === 'subscription_only'
   return (
     <SectionPageLayout>
       <SectionPageLayout.Title>
@@ -289,138 +311,46 @@ function Console({ userId }: { userId: number | undefined }) {
         </Button>
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
-        <div className='space-y-4 pb-4'>
-          <section className={panel}>
-            <header className='flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3'>
-              <h3 className={heading}>
-                <Activity className='text-primary size-4' />
-                {t('Account and usage')}
-              </h3>
-              <div className='flex items-center gap-3'>
-                <select
-                  className={picker}
-                  value={period}
-                  aria-label={t('Date range')}
-                  onChange={(e) => {
-                    const next = e.target.value as Period
-                    const url = new URL(window.location.href)
-                    url.searchParams.set('range', next)
-                    window.history.replaceState(window.history.state, '', url)
-                    setPeriod(next)
-                  }}
-                >
-                  <option value='7d'>{t('Last 7 days')}</option>
-                  <option value='30d'>{t('Last 30 days')}</option>
-                  <option value='month'>{t('Current calendar month')}</option>
-                </select>
-                {canLogs && usage.data && (
-                  <a href={logLink(usage.data)} className={link}>
-                    {t('Usage details')}
-                    <ArrowUpRight className='size-4' />
-                  </a>
-                )}
-              </div>
-            </header>
-            <div className='grid min-w-0 grid-cols-1 lg:grid-cols-[1fr_1.15fr]'>
-              <div className='from-primary/5 grid grid-cols-2 gap-4 rounded-bl-2xl bg-gradient-to-br to-transparent p-5 sm:p-6'>
-                <div className='min-w-0 space-y-3'>
-                  <h4 className='text-muted-foreground flex items-center gap-1.5 text-sm'>
-                    <Wallet className='size-4' />
-                    {t('Wallet balance')}
-                  </h4>
-                  {wallet ? (
-                    <>
-                      <div
-                        className={`font-semibold tracking-tight break-words tabular-nums ${
-                          subscriptionOnly ? 'text-lg' : 'text-xl xl:text-3xl'
-                        }`}
-                      >
-                        {money(wallet.wallet)}
-                      </div>
-                      {canWallet && (
-                        <a href='/wallet' className={link}>
-                          {t('Go to wallet')}
-                          <ArrowUpRight className='size-4' />
-                        </a>
-                      )}
-                      {wallet.plans.length > 0 && (
-                        <details open={subscriptionOnly} className='text-sm'>
-                          <summary className='cursor-pointer font-medium'>
-                            {t('Subscriptions')} ({wallet.plans.length})
-                          </summary>
-                          {wallet.plans.map((plan) => (
-                            <p className='mt-2 break-words' key={plan.id}>
-                              {plan.title} ·{' '}
-                              {plan.unlimited
-                                ? t('Unlimited')
-                                : money(plan.remaining)}
-                              <br />
-                              {new Date(
-                                plan.expires * 1000
-                              ).toLocaleDateString()}
-                            </p>
-                          ))}
-                        </details>
-                      )}
-                      {subscriptionOnly && !wallet.plans.length && (
-                        <p className='text-muted-foreground text-sm'>
-                          {t('No active subscription')}
-                        </p>
-                      )}
-                    </>
-                  ) : (
-                    (overview.isPending && loading) || '—'
-                  )}
-                </div>
-                <div className='min-w-0 space-y-3 border-s ps-4'>
-                  <h4 className='text-muted-foreground text-sm'>
-                    {t('Agent cost')}
-                  </h4>
-                  {total && !missing ? (
-                    <>
-                      <div className='text-xl font-semibold tracking-tight break-words tabular-nums xl:text-3xl'>
-                        {money(total.quota)}
-                      </div>
-                      {total.quota < 0 && (
-                        <p className='text-xs text-emerald-600'>
-                          {t('Net refund')}
-                        </p>
-                      )}
-                      <p className='text-muted-foreground text-sm break-words tabular-nums'>
-                        {t('Requests')} · {total.calls.toLocaleString()}
-                        <br />
-                        {total.tokens.toLocaleString()} Tokens
-                      </p>
-                    </>
-                  ) : (
-                    (usage.isPending && loading) || '—'
-                  )}
-                </div>
-              </div>
-              {usage.data ? (
-                <DailyChart key={period} usage={usage.data} />
-              ) : (
-                usageFallback
-              )}
-            </div>
-          </section>
-          <div className='grid min-w-0 gap-4 lg:grid-cols-2'>
-            <section className={`${panel} p-5`}>
-              {wallet ? (
-                <Configuration summary={wallet} edit={edit} />
-              ) : (
-                overviewFallback
-              )}
-            </section>
-            <section className={`${panel} p-5`}>
-              {usage.data ? (
-                <ModelRanking usage={usage.data} canLogs={canLogs} />
-              ) : (
-                usageFallback
-              )}
-            </section>
+        <div className='grid min-w-0 gap-3 pb-4 sm:gap-4 lg:grid-cols-[minmax(0,1.52fr)_minmax(21rem,1fr)]'>
+          <div className='min-w-0 lg:col-span-2'>
+            <AgentSummary
+              wallet={wallet}
+              usage={usage.data}
+              canWallet={canWallet}
+              canLogs={canLogs}
+              period={period}
+              onChange={(next) => {
+                const url = new URL(window.location.href)
+                url.searchParams.set('range', next)
+                window.history.replaceState(window.history.state, '', url)
+                setPeriod(next)
+              }}
+            />
           </div>
-          <AgentDevices userId={userId} />
+          {usage.data ? (
+            <section className={cn(panel, 'p-4 sm:p-5')}>
+              <DailyChart key={period} usage={usage.data} />
+            </section>
+          ) : (
+            <section className={cn(panel, 'lg:col-span-2')}>
+              {usageFallback}
+            </section>
+          )}
+          <div className='min-w-0 lg:order-1 lg:col-span-2'>
+            {wallet ? (
+              <Configuration summary={wallet} edit={edit} />
+            ) : (
+              overviewFallback
+            )}
+          </div>
+          {usage.data && (
+            <section className={cn(panel, 'p-4 sm:p-5')}>
+              <ModelRanking usage={usage.data} canLogs={canLogs} />
+            </section>
+          )}
+          <div className='min-w-0 lg:order-2 lg:col-span-2'>
+            <AgentDevices userId={userId} />
+          </div>
         </div>
         <Sheet
           open={editing}
@@ -434,7 +364,7 @@ function Console({ userId }: { userId: number | undefined }) {
           }}
         >
           <SheetContent
-            className='w-full gap-0 sm:max-w-2xl'
+            className='w-full gap-0 sm:max-w-[34rem]'
             finalFocus={trigger}
           >
             <SheetHeader className='border-b'>

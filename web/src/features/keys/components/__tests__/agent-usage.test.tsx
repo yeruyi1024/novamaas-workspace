@@ -82,3 +82,26 @@ test('a refund hides percentages and model links retain the account scope, model
     rankModels({ zero: { quota: 0, calls: 1, tokens: 2 } }, 'quota').percent
   ).toBe(false)
 })
+
+test('the longest bar shows its share of all spend and the Other disclosure preserves every model', async () => {
+  const user = userEvent.setup()
+  const models = Object.fromEntries(
+    [4, 2, 2, 1, 1, 1, 1].map((quota, i) => [
+      `model-${i}`,
+      { ...sample, quota },
+    ])
+  )
+  render(
+    <I18nextProvider i18n={i18n}>
+      <ModelRanking usage={{ ...usage, days: usage.days.slice(1), models }} />
+    </I18nextProvider>
+  )
+  expect(screen.getByText('33.3%')).toBeVisible()
+  expect(screen.getByRole('meter', { name: 'model-0' })).toHaveAttribute(
+    'aria-valuenow',
+    '33.3'
+  )
+  expect(screen.getByText('model-6')).not.toBeVisible()
+  await user.click(screen.getByText('Other'))
+  expect(screen.getByRole('link', { name: 'model-6' })).toBeVisible()
+})

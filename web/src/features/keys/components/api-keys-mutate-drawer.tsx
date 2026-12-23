@@ -445,7 +445,7 @@ export function KeyEditor(props: KeyEditorProps) {
 
   const basic = (
     <SideDrawerSection
-      className={settings ? 'min-w-0 gap-5 border-0 pb-0' : undefined}
+      className={settings ? 'min-w-0 gap-3 border-0 pb-0' : undefined}
     >
       <SideDrawerSectionHeader
         title={
@@ -469,7 +469,7 @@ export function KeyEditor(props: KeyEditorProps) {
         iconTone='info'
       />
       {settings && (
-        <div className='flex min-h-12 items-center justify-between gap-3 text-sm font-medium'>
+        <div className='flex min-h-9 items-center justify-between gap-3 text-sm font-medium'>
           <span>
             {t('Agent access')}
             <span
@@ -842,13 +842,13 @@ export function KeyEditor(props: KeyEditorProps) {
         inert={!isFormInitialized || isSubmitting ? true : undefined}
         className={
           settings
-            ? 'grid min-w-0 grid-cols-1 gap-6 p-4 sm:p-6 @3xl:grid-cols-2 @3xl:gap-7'
+            ? 'grid min-w-0 grid-cols-1 gap-4 p-4 sm:p-5'
             : sideDrawerFormClassName('gap-5')
         }
       >
         {basic}
         {settings ? (
-          <div className='min-w-0 space-y-6 border-t pt-6 @3xl:border-s @3xl:border-t-0 @3xl:ps-7 @3xl:pt-0'>
+          <div className='min-w-0 space-y-4 border-t pt-4'>
             {quota}
             <SideDrawerSection>
               <SideDrawerSectionHeader

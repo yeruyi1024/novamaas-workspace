@@ -47,9 +47,11 @@ export function AgentDevices({ userId }: { userId: number | undefined }) {
     },
   })
   return (
-    <section className={`${panel} p-5`}>
-      <h3 className={heading}>
-        <Monitor className='text-primary size-4' />
+    <section
+      className={`${panel} flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-4 sm:px-5`}
+    >
+      <h3 className={`${heading} text-sm`}>
+        <Monitor className='size-4 text-sky-600 dark:text-sky-400' />
         {t('Login devices')}
       </h3>
       {sessions.isPending && <p role='status'>{t('Loading...')}</p>}
@@ -59,7 +61,7 @@ export function AgentDevices({ userId }: { userId: number | undefined }) {
         </Button>
       )}
       {sessions.isSuccess && sessions.data.length === 0 && (
-        <p className='text-muted-foreground mt-4 text-sm'>
+        <p className='text-muted-foreground text-sm sm:border-s sm:ps-5'>
           {t('No active desktop sessions')}
         </p>
       )}
@@ -69,7 +71,7 @@ export function AgentDevices({ userId }: { userId: number | undefined }) {
           return (
             <div
               key={s.sid}
-              className='mt-4 flex flex-wrap items-center justify-between gap-3 border-t pt-4 text-sm'
+              className='flex w-full flex-wrap items-center justify-between gap-3 border-t pt-4 text-sm'
             >
               <div className='flex min-w-0 gap-3'>
                 <Laptop className='text-muted-foreground mt-1 size-5 shrink-0' />
