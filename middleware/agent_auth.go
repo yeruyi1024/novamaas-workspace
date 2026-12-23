@@ -14,7 +14,7 @@ import (
 // AgentAuth accepts only desktop access tokens, never dashboard cookies or API keys.
 func AgentAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if strings.HasPrefix(c.FullPath(), "/api/proxy/") {
+		if strings.HasPrefix(c.FullPath(), "/api/proxy/") || strings.HasPrefix(c.FullPath(), "/api/agent/v1/") && !strings.HasSuffix(c.FullPath(), "/models") {
 			c.Header("X-Lobster-Trace-Id", c.GetString(common.RequestIdKey))
 		}
 		scheme, raw, ok := strings.Cut(c.GetHeader("Authorization"), " ")
@@ -44,7 +44,7 @@ func AgentAuth() gin.HandlerFunc {
 }
 
 func abortAgentAuth(c *gin.Context, status, code int, message string) {
-	if strings.HasPrefix(c.FullPath(), "/api/proxy/") {
+	if strings.HasPrefix(c.FullPath(), "/api/proxy/") || strings.HasPrefix(c.FullPath(), "/api/agent/v1/") && !strings.HasSuffix(c.FullPath(), "/models") {
 		AbortAgentRelay(c, status, message)
 		return
 	}

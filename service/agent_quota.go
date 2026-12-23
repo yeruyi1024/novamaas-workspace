@@ -18,12 +18,13 @@ type AgentCreditItem struct {
 }
 
 type AgentQuotaView struct {
-	CreditItems        []AgentCreditItem `json:"-"`
-	PlanName           string            `json:"planName"`
-	SubscriptionStatus string            `json:"subscriptionStatus"`
-	CreditsLimit       float64           `json:"creditsLimit"`
-	CreditsUsed        float64           `json:"creditsUsed"`
-	CreditsRemaining   float64           `json:"creditsRemaining"`
+	MediaGenerationEntitled bool              `json:"mediaGenerationEntitled"`
+	CreditItems             []AgentCreditItem `json:"-"`
+	PlanName                string            `json:"planName"`
+	SubscriptionStatus      string            `json:"subscriptionStatus"`
+	CreditsLimit            float64           `json:"creditsLimit"`
+	CreditsUsed             float64           `json:"creditsUsed"`
+	CreditsRemaining        float64           `json:"creditsRemaining"`
 }
 
 // AgentQuotaAmount converts a settled total (including F1's trace total) once.
@@ -105,5 +106,6 @@ func AgentQuota(user *model.User, token *model.Token) (AgentQuotaView, error) {
 		remaining = decimal.Min(remaining, decimal.NewFromInt(int64(token.RemainQuota)))
 	}
 	quota.CreditsRemaining = agentDisplayAmount(decimal.Max(decimal.Zero, remaining))
+	quota.MediaGenerationEntitled = token.Status == common.TokenStatusEnabled && (token.ExpiredTime == -1 || token.ExpiredTime >= common.GetTimestamp()) && quota.CreditsRemaining > 0
 	return quota, nil
 }

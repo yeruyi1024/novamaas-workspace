@@ -201,6 +201,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	// common.SetContextKey(c, constant.ContextKeyTokenCountMeta, meta)
 
+	if c.GetString(model.RequestedOutputType) == "image" && c.GetString("agent_session_id") == "background" {
+		relayInfo.ForcePreConsume = true
+	}
 	if priceData.FreeModel {
 		logger.LogInfo(c, fmt.Sprintf("模型 %s 免费，跳过预扣费", relayInfo.OriginModelName))
 	} else {
@@ -794,8 +797,16 @@ func RelayTask(c *gin.Context) {
 					Error:      persistErr,
 				}
 			}
-		} else if taskErr == nil && result.WriteResponse != nil {
-			result.WriteResponse()
+		} else {
+			if key := c.GetString("agent_video_receipt"); key != "" {
+				if e := model.DB.Model(&model.AgentSubmission{}).Where("key_hash = ?", key).Update("task_id", task.TaskID).Error; e != nil {
+					common.SysError("agent video receipt: " + e.Error())
+				}
+				c.Set("agent_relay_success", taskErr == nil)
+			}
+			if taskErr == nil && result.WriteResponse != nil {
+				result.WriteResponse()
+			}
 		}
 	}
 

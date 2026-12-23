@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -171,4 +172,87 @@ data: {"type":"message_stop"}
 	assert.Equal(t, 1, usage.FailedRequestCount)
 	require.NoError(t, db.Model(token).Update("status", common.TokenStatusDisabled).Error)
 	post("chat/completions", "gpt-4o", session.AccessToken, 403)
+}
+func TestAgentImageLifecycle(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.AgentSubmission{}, &model.AgentRequest{}, &model.AgentSession{}, &model.UserSession{}, &model.Channel{}, &model.Model{}, &model.Vendor{}, &model.Log{}, &model.UserSubscription{}, &model.BillingAccount{}, &model.BillingAccountEvent{}, &model.BillingOperation{}, &model.BillingEntry{}, &model.BillingHour{}, &model.CostAccountingSnapshot{}))
+	oldLog := common.LogConsumeEnabled
+	common.LogConsumeEnabled = true
+	t.Cleanup(func() { common.LogConsumeEnabled = oldLog })
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	old := operation_setting.SelfUseModeEnabled
+	operation_setting.SelfUseModeEnabled = true
+	t.Cleanup(func() { operation_setting.SelfUseModeEnabled = old; model.InvalidatePricingCache() })
+	user := model.User{Username: "agent-relay", Group: "default", Status: common.UserStatusEnabled, Quota: 500000}
+	require.NoError(t, db.Create(&user).Error)
+	session, err := service.CreateLoginSession(user.Id, service.AgentLoginMethod, "127.0.0.1", "desktop")
+	require.NoError(t, err)
+	token, err := model.GetOrCreateAgentToken(user.Id)
+	require.NoError(t, err)
+	require.NotNil(t, token)
+	calls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		assert.Equal(t, "/v1/images/generations", r.URL.Path)
+		assert.Equal(t, "Bearer upstream", r.Header.Get("Authorization"))
+		assert.Empty(t, r.Header.Get("Idempotency-Key"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"}]}`))
+	}))
+	defer upstream.Close()
+	service.InitHttpClient()
+	for i, output := range []string{"image", "text"} {
+		priority := int64(i + 1)
+		channel := model.Channel{Name: output, Models: "dall-e-3", OutputType: output, Type: constant.ChannelTypeOpenAI, Key: "upstream", BaseURL: &upstream.URL, Status: common.ChannelStatusEnabled, Group: "default", Priority: &priority}
+		require.NoError(t, db.Create(&channel).Error)
+		require.NoError(t, db.Create(&model.Ability{ChannelId: channel.Id, Group: "default", Enabled: true, Model: "dall-e-3", Priority: &priority}).Error)
+	}
+	model.InvalidatePricingCache()
+	engine := gin.New()
+	engine.Use(middleware.RequestId())
+	SetRelayRouter(engine)
+	call := func(method, path, prompt, key string, status int) string {
+		req := httptest.NewRequest(method, "/api/agent/v1/"+path, strings.NewReader(`{"model":"dall-e-3","prompt":"`+prompt+`","n":1,"size":"1024x1024"}`))
+		req.Header.Set("Authorization", "Bearer "+session.AccessToken)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", key)
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		require.Equal(t, status, w.Code, w.Body.String())
+		return w.Body.String()
+	}
+	all := call("GET", "models?type=all", "", "", 200)
+	assert.Contains(t, all, `"outputType":"image"`)
+	assert.Contains(t, all, `"outputType":"text"`)
+	assert.NotContains(t, call("GET", "models", "", "", 200), `"outputType":"image"`)
+	path := "images/generations"
+	call("POST", path, "a", "", 400)
+	var reply struct {
+		ID string `json:"id"`
+	}
+	require.NoError(t, common.UnmarshalJsonStr(call("POST", path, "a", "first", 202), &reply))
+	require.NotEmpty(t, reply.ID)
+	assert.Contains(t, call("POST", path, "a", "first", 200), reply.ID)
+	call("POST", path, "b", "first", 409)
+	query := "images/tasks/" + reply.ID
+	call("GET", "videos/"+reply.ID, "", "", 404)
+	assert.Contains(t, call("POST", query+"/cancel", "", "", 409), "cancel_not_supported")
+	require.Equal(t, 0, calls)
+	controller.RunAgentImage(reply.ID)
+	controller.RunAgentImage(reply.ID)
+	assert.Contains(t, call("GET", query, "", "", 200), `"status":"completed"`)
+	assert.True(t, strings.HasPrefix(call("GET", query+"/content", "", "", 200), "\x89PNG"))
+	require.Equal(t, 1, calls)
+	assert.Contains(t, call("POST", path+"?sync=true", "b", "", 200), "b64_json")
+	assert.Equal(t, 2, calls)
+	queued := call("POST", path, "c", "disabled-before-start", 202)
+	assert.Contains(t, queued, `"billing_status":"pending"`)
+	require.NoError(t, common.UnmarshalJsonStr(queued, &reply))
+	require.NoError(t, db.Model(token).Update("status", common.TokenStatusDisabled).Error)
+	controller.RunAgentImage(reply.ID)
+	assert.Contains(t, call("GET", "images/tasks/"+reply.ID, "", "", 200), `"status":"failed"`)
+	assert.Equal(t, 2, calls)
 }
