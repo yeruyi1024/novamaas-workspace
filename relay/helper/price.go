@@ -91,8 +91,27 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 	return groupRatioInfo
 }
 
+// resolveModelPrice freezes the CNY quote independently of the selected
+// channel. A task retry may change group, but not the request's exchange rate.
+func resolveModelPrice(info *relaycommon.RelayInfo, printErr bool) (float64, bool, error) {
+	if info.CNYQuote == nil {
+		quote, err := ratio_setting.QuoteCNY(info.OriginModelName)
+		if err != nil {
+			return 0, false, err
+		}
+		info.CNYQuote = quote
+	}
+	if quote := info.CNYQuote; quote != nil {
+		if quote.PerRequest != nil {
+			return quote.ModelPrice(), true, nil
+		}
+		return -1, false, nil
+	}
+	price, ok := ratio_setting.GetModelPrice(info.OriginModelName, printErr)
+	return price, ok, nil
+}
+
 func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta) (hosttypes.PriceData, error) {
-	modelPrice, usePrice := ratio_setting.GetModelPrice(info.OriginModelName, false)
 
 	groupRatioInfo := HandleGroupRatio(c, info)
 
@@ -101,6 +120,10 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		return modelPriceHelperTiered(c, info, promptTokens, meta, groupRatioInfo)
 	}
 
+	modelPrice, usePrice, err := resolveModelPrice(info, false)
+	if err != nil {
+		return hosttypes.PriceData{}, err
+	}
 	var preConsumedQuota int
 	var modelRatio float64
 	var completionRatio float64
@@ -119,7 +142,11 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		}
 		var success bool
 		var matchName string
-		modelRatio, success, matchName = ratio_setting.GetModelRatio(info.OriginModelName)
+		if quote := info.CNYQuote; quote != nil {
+			modelRatio, success = quote.ModelRatio(), true
+		} else {
+			modelRatio, success, matchName = ratio_setting.GetModelRatio(info.OriginModelName)
+		}
 		if !success {
 			acceptUnsetRatio := false
 			if info.UserSetting.AcceptUnsetRatioModel {
@@ -208,11 +235,14 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hosttypes.PriceData, error) {
 	groupRatioInfo := HandleGroupRatio(c, info)
 
-	modelPrice, success := ratio_setting.GetModelPrice(info.OriginModelName, true)
-	usePrice := success
+	modelPrice, usePrice, err := resolveModelPrice(info, true)
+	if err != nil {
+		return hosttypes.PriceData{}, err
+	}
 	var modelRatio float64
-
-	if !success {
+	if info.CNYQuote != nil && !usePrice {
+		modelRatio = info.CNYQuote.ModelRatio()
+	} else if !usePrice {
 		defaultPrice, ok := ratio_setting.GetDefaultModelPriceMap()[info.OriginModelName]
 		if ok {
 			modelPrice = defaultPrice

@@ -101,6 +101,9 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 		other["model_ratio"] = info.PriceData.ModelRatio
 	}
 	other["group_ratio"] = info.PriceData.GroupRatioInfo.GroupRatio
+	if info.CNYQuote != nil {
+		other["cny_per_usd"] = info.CNYQuote.CNYPerUSD
+	}
 	if info.TimePrice != nil {
 		other["time_price"] = info.TimePrice
 	}
@@ -191,6 +194,9 @@ func taskBillingOther(task *model.Task) map[string]interface{} {
 			other["model_ratio"] = bc.ModelRatio
 		}
 		other["group_ratio"] = bc.GroupRatio
+		if bc.CNYPerUSD > 0 {
+			other["cny_per_usd"] = bc.CNYPerUSD
+		}
 		if bc.TimePrice != nil {
 			other["time_price"] = bc.TimePrice
 		}
@@ -409,6 +415,9 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 
 	// 获取模型价格和倍率
 	modelRatio, hasRatioSetting, _ := ratio_setting.GetModelRatio(modelName)
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.CNYPerUSD > 0 {
+		modelRatio, hasRatioSetting = bc.ModelRatio, true
+	}
 	// 只有配置了倍率(非固定价格)时才按 token 重新计费
 	if !hasRatioSetting || modelRatio <= 0 {
 		return
@@ -436,7 +445,7 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		finalGroupRatio = groupRatio
 	}
 
-	if bc := task.PrivateData.BillingContext; bc != nil && bc.TimePrice != nil {
+	if bc := task.PrivateData.BillingContext; bc != nil && (bc.TimePrice != nil || bc.CNYPerUSD > 0) {
 		finalGroupRatio = bc.GroupRatio
 	}
 	// 计算 OtherRatios 乘积（视频折扣、时长等）

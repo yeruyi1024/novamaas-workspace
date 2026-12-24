@@ -191,6 +191,8 @@ type TaskPrivateData struct {
 
 // TaskBillingContext 记录任务提交时的计费参数，以便轮询阶段可以重新计算额度。
 type TaskBillingContext struct {
+	CNYPerUSD float64 `json:"cny_per_usd,omitempty"`
+
 	TimePrice       *billing_setting.TimePriceSnapshot `json:"time_price,omitempty"`
 	ModelPrice      float64                            `json:"model_price,omitempty"`       // 模型单价
 	GroupRatio      float64                            `json:"group_ratio,omitempty"`       // 分组倍率

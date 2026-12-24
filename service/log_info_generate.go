@@ -74,6 +74,9 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	other := make(map[string]interface{})
 	other["model_ratio"] = modelRatio
 	other["group_ratio"] = groupRatio
+	if relayInfo.CNYQuote != nil {
+		other["cny_per_usd"] = relayInfo.CNYQuote.CNYPerUSD
+	}
 	if relayInfo.TimePrice != nil {
 		other["time_price"] = relayInfo.TimePrice
 	}
@@ -297,6 +300,9 @@ func GenerateMjOtherInfo(relayInfo *relaycommon.RelayInfo, priceData hosttypes.P
 	other := make(map[string]interface{})
 	other["model_price"] = priceData.ModelPrice
 	other["group_ratio"] = priceData.GroupRatioInfo.GroupRatio
+	if relayInfo.CNYQuote != nil {
+		other["cny_per_usd"] = relayInfo.CNYQuote.CNYPerUSD
+	}
 	if relayInfo.TimePrice != nil {
 		other["time_price"] = relayInfo.TimePrice
 	}

@@ -486,6 +486,9 @@ func BuildTaskBillingContext(info *relaycommon.RelayInfo) *model.TaskBillingCont
 		PerCallBilling:  common.StringsContains(constant.TaskPricePatches, info.OriginModelName) || info.PriceData.UsePrice,
 		CostDiscount:    info.CostDiscount,
 	}
+	if info.CNYQuote != nil {
+		bc.CNYPerUSD = info.CNYQuote.CNYPerUSD
+	}
 	if vb := info.VideoPerSecondBilling; vb != nil && vb.PricingSnapshot != nil && vb.Estimate != nil {
 		rates := make(map[string]billing_setting.VideoPerSecondRate, len(vb.PricingSnapshot.Rates))
 		for res, rate := range vb.PricingSnapshot.Rates {
