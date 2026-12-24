@@ -120,6 +120,9 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 		actualGroupRatio = userGroupRatio
 	}
 
+	if relayInfo.TimePrice != nil {
+		actualGroupRatio = relayInfo.PriceData.GroupRatioInfo.GroupRatio
+	}
 	quotaInfo := QuotaInfo{
 		InputDetails: TokenDetails{
 			TextTokens:  textInputTokens,

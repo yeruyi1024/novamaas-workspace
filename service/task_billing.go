@@ -101,6 +101,9 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 		other["model_ratio"] = info.PriceData.ModelRatio
 	}
 	other["group_ratio"] = info.PriceData.GroupRatioInfo.GroupRatio
+	if info.TimePrice != nil {
+		other["time_price"] = info.TimePrice
+	}
 	if info.PriceData.GroupRatioInfo.HasSpecialRatio {
 		other["user_group_ratio"] = info.PriceData.GroupRatioInfo.GroupSpecialRatio
 	}
@@ -188,6 +191,9 @@ func taskBillingOther(task *model.Task) map[string]interface{} {
 			other["model_ratio"] = bc.ModelRatio
 		}
 		other["group_ratio"] = bc.GroupRatio
+		if bc.TimePrice != nil {
+			other["time_price"] = bc.TimePrice
+		}
 		if bc.VideoBilling != nil {
 			other["billing_mode"] = billing_setting.BillingModeVideoPerSecond
 			other["video_billing"] = bc.VideoBilling
@@ -430,6 +436,9 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		finalGroupRatio = groupRatio
 	}
 
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.TimePrice != nil {
+		finalGroupRatio = bc.GroupRatio
+	}
 	// 计算 OtherRatios 乘积（视频折扣、时长等）
 	otherMultiplier := 1.0
 	if priceData := taskBillingContextPriceData(task.PrivateData.BillingContext); priceData != nil {

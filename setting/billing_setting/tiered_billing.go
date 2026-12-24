@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/pkg/schedule"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/samber/lo"
 )
@@ -23,12 +24,14 @@ const (
 // BillingSetting is managed by config.GlobalConfig.Register.
 // DB keys: billing_setting.billing_mode, billing_setting.billing_expr, billing_setting.video_pricing
 type BillingSetting struct {
+	TimePricing  map[string]schedule.Weekly    `json:"time_pricing"`
 	BillingMode  map[string]string             `json:"billing_mode"`
 	BillingExpr  map[string]string             `json:"billing_expr"`
 	VideoPricing map[string]VideoPricingConfig `json:"video_pricing"`
 }
 
 var billingSetting = BillingSetting{
+	TimePricing:  make(map[string]schedule.Weekly),
 	BillingMode:  make(map[string]string),
 	BillingExpr:  make(map[string]string),
 	VideoPricing: make(map[string]VideoPricingConfig),

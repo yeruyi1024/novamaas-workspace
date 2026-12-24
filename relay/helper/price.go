@@ -2,7 +2,9 @@ package helper
 
 import (
 	"fmt"
+	"github.com/shopspring/decimal"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -67,6 +69,20 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 		groupRatioInfo.GroupRatio = ratio_setting.GetGroupRatio(relayInfo.UsingGroup)
 	}
 
+	// Freeze the time window once, including an unmatched window. A retry
+	// may change the underlying group but must never compound the time rate.
+	if !relayInfo.TimePricingResolved {
+		if relayInfo.StartTime.IsZero() {
+			relayInfo.StartTime = time.Now()
+		}
+		relayInfo.TimePrice = billing_setting.MatchTimePrice(relayInfo.OriginModelName, relayInfo.StartTime)
+		relayInfo.TimePricingResolved = true
+	}
+	if price := relayInfo.TimePrice; price != nil {
+		price.BaseGroupRatio = groupRatioInfo.GroupRatio
+		// All quota, audit and cost-basis paths consume the effective ratio.
+		groupRatioInfo.GroupRatio = decimal.NewFromFloat(price.BaseGroupRatio).Mul(decimal.NewFromFloat(price.Multiplier)).InexactFloat64()
+	}
 	return groupRatioInfo
 }
 
@@ -285,6 +301,7 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, promptT
 		return hosttypes.PriceData{}, err
 	}
 
+	requestInput.At = info.StartTime
 	rawCost, trace, err := billingexpr.RunExprWithRequest(exprStr, billingexpr.TokenParams{
 		P:   float64(promptTokens),
 		C:   float64(estimatedCompletionTokens),
