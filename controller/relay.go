@@ -336,7 +336,11 @@ func fastTokenCountMetaForPricing(request dto.Request) *types.TokenCountMeta {
 }
 
 func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service.RetryParam) (*model.Channel, *types.NewAPIError) {
-	if info.ChannelMeta == nil {
+	available := service.SelectedChannelAvailable(c)
+	if _, pinned := common.GetContextKey(c, constant.ContextKeyTokenSpecificChannelId); pinned && !available {
+		return nil, types.NewErrorWithStatusCode(errors.New("specified channel outside availability window"), types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+	}
+	if info.ChannelMeta == nil && available {
 		autoBan := c.GetBool("auto_ban")
 		autoBanInt := 1
 		if !autoBan {

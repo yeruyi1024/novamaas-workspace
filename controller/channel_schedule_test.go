@@ -17,7 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestExpiredChannelRetryStartsAtHighestLivePriority(t *testing.T) {
+func TestExpiredChannelReselectsBeforeFirstDispatchAndOnRetry(t *testing.T) {
 	db := setupBGWHCMIntegrationTest(t)
 	const name = "schedule-test"
 	for _, id := range []int{10, 5, 1} {
@@ -49,6 +49,15 @@ func TestExpiredChannelRetryStartsAtHighestLivePriority(t *testing.T) {
 		Ctx: c, ModelName: name, TokenGroup: "default",
 		RequestPath: c.Request.URL.Path, Retry: common.GetPointer(1),
 	}
+	first := &relaycommon.RelayInfo{OriginModelName: name, UsingGroup: "default", UserGroup: "default"}
+	param.SetRetry(0)
+	selected, firstErr := getChannel(c, first, param)
+	require.Nil(t, firstErr)
+	require.NotNil(t, selected)
+	assert.Equal(t, 10, selected.Id)
+	assert.Equal(t, 10, c.GetInt("channel_id"))
+	require.Nil(t, middleware.SetupContextForSelectedChannel(c, expired, name))
+	param.SetRetry(1)
 	for i, want := range []int{10, 5} {
 		ch, err := getChannel(c, info, param)
 		require.Nil(t, err)
@@ -57,4 +66,10 @@ func TestExpiredChannelRetryStartsAtHighestLivePriority(t *testing.T) {
 		assert.Equal(t, i+1, param.GetRetry(), "changing windows must not grant extra attempts")
 		param.IncreaseRetry()
 	}
+	require.Nil(t, middleware.SetupContextForSelectedChannel(c, expired, name))
+	common.SetContextKey(c, constant.ContextKeyTokenSpecificChannelId, "20")
+	pinned, pinnedErr := getChannel(c, first, param)
+	require.NotNil(t, pinnedErr)
+	assert.Nil(t, pinned)
+	assert.Equal(t, 503, pinnedErr.StatusCode)
 }

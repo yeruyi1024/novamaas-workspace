@@ -49,6 +49,13 @@ func (p *RetryParam) ResetRetryNextTry() {
 	p.resetNextTry = true
 }
 
+// SelectedChannelAvailable checks the schedule captured by the distributor,
+// including affinity and explicitly selected channels.
+func SelectedChannelAvailable(c *gin.Context) bool {
+	previous, _ := common.GetContextKeyType[*schedule.Weekly](c, constant.ContextKeyChannelAvailability)
+	return previous.Available(time.Now())
+}
+
 // CacheGetRandomSatisfiedChannel selects a live route for the current group.
 // Closing a window restarts priority selection, never the retry budget.
 func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, error) {
@@ -56,11 +63,8 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	var err error
 	selectGroup := param.TokenGroup
 	userGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup)
-	if param.GetRetry() > 0 {
-		previous, _ := common.GetContextKeyType[*schedule.Weekly](param.Ctx, constant.ContextKeyChannelAvailability)
-		if !previous.Available(time.Now()) {
-			param.priorityStart = param.GetRetry()
-		}
+	if param.GetRetry() > 0 && !SelectedChannelAvailable(param.Ctx) {
+		param.priorityStart = param.GetRetry()
 	}
 	priorityRetry := param.GetRetry() - param.priorityStart
 
