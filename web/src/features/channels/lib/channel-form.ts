@@ -16,7 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+
 import { z } from 'zod'
+
+import { weeklySchema, scheduleError } from '@/lib/weekly-schedule'
 
 import {
   BASE64_STAGING_CHANNEL_TYPES,
@@ -246,6 +249,9 @@ export const channelFormSchema = z
     remark: z
       .string()
       .max(255, 'Remark must be less than 255 characters')
+      .optional(),
+    availability: weeklySchema
+      .refine((s) => !scheduleError(s, false), 'Check weekdays and times')
       .optional(),
     cost_discount: z
       .string()
@@ -623,6 +629,7 @@ export function transformChannelToFormDefaults(
     status_code_mapping: channel.status_code_mapping || '',
     tag: channel.tag || '',
     remark: channel.remark || '',
+    availability: channel.availability,
     cost_discount: channel.cost_discount || '',
     setting: channel.setting || '',
     param_override: channel.param_override || '',
@@ -897,6 +904,7 @@ export function transformFormDataToCreatePayload(formData: ChannelFormValues): {
     group: formatGroups(formData.group),
     model_mapping: formData.model_mapping || null,
     priority: formData.priority || null,
+    availability: formData.availability,
     weight: formData.weight || null,
     test_model: formData.test_model || null,
     auto_ban: formData.auto_ban ?? 1,
@@ -950,6 +958,7 @@ export function transformFormDataToUpdatePayload(
     group: formatGroups(formData.group),
     model_mapping: formData.model_mapping || null,
     priority: formData.priority ?? 0,
+    availability: formData.availability,
     weight: formData.weight ?? 0,
     test_model: formData.test_model || null,
     auto_ban: formData.auto_ban ?? 1,

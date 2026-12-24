@@ -68,7 +68,8 @@ func TestVolcNativeChannelIsolationWithAndWithoutCache(t *testing.T) {
 		ids := filterChannelsByRequestPathAndModel([]int{native.Id, compatible.Id}, tc.path, "seedance")
 		channelSyncLock.RUnlock()
 		require.Equal(t, []int{tc.id}, ids)
-		abilities := filterAbilitiesByRequestPathAndModel([]Ability{{ChannelId: native.Id}, {ChannelId: compatible.Id}}, tc.path, "seedance")
+		abilities, err := filterAbilitiesByRequestPathAndModel([]Ability{{ChannelId: native.Id}, {ChannelId: compatible.Id}}, tc.path, "seedance")
+		require.NoError(t, err)
 		require.Len(t, abilities, 1)
 		require.Equal(t, tc.id, abilities[0].ChannelId)
 	}

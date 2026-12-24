@@ -336,7 +336,11 @@ func fastTokenCountMetaForPricing(request dto.Request) *types.TokenCountMeta {
 }
 
 func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service.RetryParam) (*model.Channel, *types.NewAPIError) {
-	if info.ChannelMeta == nil {
+	available := service.SelectedChannelAvailable(c)
+	if _, pinned := common.GetContextKey(c, constant.ContextKeyTokenSpecificChannelId); pinned && !available {
+		return nil, types.NewErrorWithStatusCode(errors.New("specified channel outside availability window"), types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+	}
+	if info.ChannelMeta == nil && available {
 		autoBan := c.GetBool("auto_ban")
 		autoBanInt := 1
 		if !autoBan {
@@ -587,6 +591,10 @@ func RelayTask(c *gin.Context) {
 		var channel *model.Channel
 
 		if lockedCh, ok := relayInfo.LockedChannel.(*model.Channel); ok && lockedCh != nil {
+			if !lockedCh.Availability.Available(time.Now()) {
+				taskErr = service.TaskErrorWrapperLocal(errors.New("origin channel outside availability window"), "channel_unavailable", http.StatusServiceUnavailable)
+				break
+			}
 			channel = lockedCh
 			if retryParam.GetRetry() > 0 {
 				if setupErr := middleware.SetupContextForSelectedChannel(c, channel, relayInfo.OriginModelName); setupErr != nil {
