@@ -587,6 +587,10 @@ func RelayTask(c *gin.Context) {
 		var channel *model.Channel
 
 		if lockedCh, ok := relayInfo.LockedChannel.(*model.Channel); ok && lockedCh != nil {
+			if !lockedCh.Availability.Available(time.Now()) {
+				taskErr = service.TaskErrorWrapperLocal(errors.New("origin channel outside availability window"), "channel_unavailable", http.StatusServiceUnavailable)
+				break
+			}
 			channel = lockedCh
 			if retryParam.GetRetry() > 0 {
 				if setupErr := middleware.SetupContextForSelectedChannel(c, channel, relayInfo.OriginModelName); setupErr != nil {
