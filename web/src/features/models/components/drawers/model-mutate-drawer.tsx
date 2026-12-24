@@ -18,9 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { ChevronDown, Loader2 } from 'lucide-react'
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import * as z from 'zod'
@@ -305,6 +306,7 @@ export function ModelMutateDrawer({
       'claude.thinking_adapter_enabled': true,
       'claude.thinking_adapter_budget_tokens_percentage': 0.8,
       ModelPrice: '',
+      ModelCNYPrice: '{}',
       ModelRatio: '',
       CacheRatio: '',
       CompletionRatio: '',
@@ -382,6 +384,19 @@ export function ModelMutateDrawer({
       audioCompletionRatio: '',
     },
   })
+
+  const pricingName = useWatch({ control: form.control, name: 'model_name' })
+  const yuanPrices = useMemo(
+    () =>
+      safeJsonParse<Record<string, unknown>>(
+        modelSettings?.ModelCNYPrice || '{}',
+        { fallback: {}, silent: true }
+      ),
+    [modelSettings?.ModelCNYPrice]
+  )
+  const usesYuan =
+    Object.hasOwn(yuanPrices, pricingName) ||
+    Object.hasOwn(yuanPrices, loadedPricingName)
 
   const validateNumber = (value: string) => {
     if (value === '') return true
@@ -517,7 +532,7 @@ export function ModelMutateDrawer({
 
           // Always process system settings updates if we have modelSettings
           // This ensures we can remove stale entries even when clearing all pricing fields
-          if (modelSettings) {
+          if (modelSettings && !usesYuan) {
             // Read existing configurations
             const priceMap = safeJsonParse<Record<string, number>>(
               modelSettings.ModelPrice,
@@ -716,6 +731,7 @@ export function ModelMutateDrawer({
       pricingMode,
       oldModelName,
       loadedPricingName,
+      usesYuan,
       modelSettings,
       updateOption,
     ]
@@ -984,7 +1000,14 @@ export function ModelMutateDrawer({
             </SideDrawerSection>
 
             {/* Pricing Configuration */}
-            <SideDrawerSection>
+            <Link
+              className='text-primary text-sm underline'
+              to='/system-settings/billing/$section'
+              params={{ section: 'model-pricing' }}
+            >
+              {t('Model Pricing')} · CNY / USD · {t('Time-based pricing')}
+            </Link>
+            <SideDrawerSection className={usesYuan ? 'hidden' : undefined}>
               <h3 className='text-sm font-semibold'>
                 {t('Pricing Configuration')}
               </h3>

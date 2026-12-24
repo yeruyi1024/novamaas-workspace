@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 )
 
 // LogTaskConsumption 记录任务消费日志和统计信息（仅记录，不涉及实际扣费）。
@@ -400,7 +401,7 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 	}
 
 	bc := task.PrivateData.BillingContext
-	frozen := bc != nil && bc.TimeMultiplier > 0
+	frozen := bc != nil && (bc.TimeMultiplier > 0 || bc.CNYQuote != nil)
 	var modelRatio, groupRatio float64
 	if frozen {
 		modelRatio, groupRatio = bc.ModelRatio, bc.GroupRatio
@@ -427,11 +428,26 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		return
 	}
 
-	amount := float64(totalTokens) * modelRatio * groupRatio
-	if data := taskBillingContextPriceData(bc); data != nil {
-		amount = data.ApplyOtherRatiosToFloat(amount)
+	data := taskBillingContextPriceData(bc)
+	var quota int
+	var clamp *common.QuotaClamp
+	if bc != nil && bc.CNYQuote != nil {
+		if !bc.CNYQuote.Valid() || bc.CNYQuote.InputPerMillion == nil {
+			logger.LogError(ctx, "invalid CNY token quote for task "+task.TaskID)
+			return
+		}
+		units := decimal.NewFromInt(int64(totalTokens))
+		if data != nil {
+			units = data.ApplyOtherRatiosToDecimal(units)
+		}
+		quota, clamp = common.QuotaFromDecimalChecked(bc.CNYQuote.WholeQuota(units, groupRatio))
+	} else {
+		amount := float64(totalTokens) * modelRatio * groupRatio
+		if data != nil {
+			amount = data.ApplyOtherRatiosToFloat(amount)
+		}
+		quota, clamp = common.QuotaFromFloatChecked(amount)
 	}
-	quota, clamp := common.QuotaFromFloatChecked(amount)
 	// A known usage charge below one unit releases the frozen reservation.
 	if quota == 0 && (!frozen || clamp != nil) {
 		return

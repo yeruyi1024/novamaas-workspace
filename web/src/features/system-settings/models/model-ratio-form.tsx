@@ -49,6 +49,7 @@ import {
 
 type ModelFormValues = {
   ModelPrice: string
+  ModelCNYPrice: string
   ModelRatio: string
   CacheRatio: string
   CreateCacheRatio: string
@@ -282,6 +283,7 @@ export const ModelRatioForm = memo(function ModelRatioForm({
             <ModelRatioVisualEditor
               ref={visualEditorRef}
               savedModelPrice={savedValues.ModelPrice}
+              savedModelCNYPrice={savedValues.ModelCNYPrice}
               savedModelRatio={savedValues.ModelRatio}
               savedCacheRatio={savedValues.CacheRatio}
               savedCreateCacheRatio={savedValues.CreateCacheRatio}
@@ -294,6 +296,7 @@ export const ModelRatioForm = memo(function ModelRatioForm({
               savedVideoPricing={savedValues.VideoPricing}
               savedTimePricing={savedValues.TimePricing}
               modelPrice={form.watch('ModelPrice')}
+              modelCNYPrice={form.watch('ModelCNYPrice')}
               modelRatio={form.watch('ModelRatio')}
               cacheRatio={form.watch('CacheRatio')}
               createCacheRatio={form.watch('CreateCacheRatio')}

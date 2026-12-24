@@ -479,6 +479,7 @@ func prepareVideoPerSecondBilling(
 // BuildTaskBillingContext snapshots the billing context from RelayInfo onto a Task.
 func BuildTaskBillingContext(info *relaycommon.RelayInfo) *model.TaskBillingContext {
 	bc := &model.TaskBillingContext{
+		CNYQuote:        info.CNYQuote,
 		ModelPrice:      info.PriceData.ModelPrice,
 		GroupRatio:      info.PriceData.GroupRatioInfo.GroupRatio,
 		ModelRatio:      info.PriceData.ModelRatio,

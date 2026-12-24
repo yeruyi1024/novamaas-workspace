@@ -54,6 +54,7 @@ import { useMediaQuery } from '@/hooks'
 import type { WeeklySchedule } from '@/lib/weekly-schedule'
 
 import { safeJsonParse } from '../utils/json-parser'
+import type { CNYPriceMap } from './model-currency'
 import type { PricingMode } from './model-pricing-core'
 import {
   ModelPricingEditorPanel,
@@ -71,6 +72,7 @@ import { buildModelRatioColumns } from './model-ratio-table-columns'
 
 type ModelRatioVisualEditorProps = {
   savedModelPrice: string
+  savedModelCNYPrice: string
   savedModelRatio: string
   savedCacheRatio: string
   savedCreateCacheRatio: string
@@ -83,6 +85,7 @@ type ModelRatioVisualEditorProps = {
   savedVideoPricing: string
   savedTimePricing: string
   modelPrice: string
+  modelCNYPrice: string
   modelRatio: string
   cacheRatio: string
   createCacheRatio: string
@@ -114,6 +117,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
 >(function ModelRatioVisualEditor(
   {
     savedModelPrice,
+    savedModelCNYPrice,
     savedModelRatio,
     savedCacheRatio,
     savedCreateCacheRatio,
@@ -126,6 +130,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
     savedVideoPricing,
     savedTimePricing,
     modelPrice,
+    modelCNYPrice,
     modelRatio,
     cacheRatio,
     createCacheRatio,
@@ -202,6 +207,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
   const models = useMemo(() => {
     const savedRows = buildModelSnapshots({
       modelPrice: savedModelPrice,
+      modelCNYPrice: savedModelCNYPrice,
       modelRatio: savedModelRatio,
       cacheRatio: savedCacheRatio,
       createCacheRatio: savedCreateCacheRatio,
@@ -216,6 +222,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
     })
     const draftRows = buildModelSnapshots({
       modelPrice,
+      modelCNYPrice,
       modelRatio,
       cacheRatio,
       createCacheRatio,
@@ -261,6 +268,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
     candidateModelNames,
     filterMode,
     savedModelPrice,
+    savedModelCNYPrice,
     savedModelRatio,
     savedCacheRatio,
     savedCreateCacheRatio,
@@ -273,6 +281,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
     savedVideoPricing,
     savedTimePricing,
     modelPrice,
+    modelCNYPrice,
     modelRatio,
     cacheRatio,
     createCacheRatio,
@@ -337,6 +346,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
         requestRuleExpr: editableModel.requestRuleExpr,
         videoPricing: editableModel.videoPricing,
         timePricing: editableModel.timePricing,
+        currency: editableModel.currency,
       })
       setEditorOpen(true)
       if (isMobile) setSheetOpen(true)
@@ -407,6 +417,10 @@ const ModelRatioVisualEditorComponent = forwardRef<
         billingExpr,
         { fallback: {}, silent: true }
       )
+      const cnyMap = safeJsonParse<CNYPriceMap>(modelCNYPrice, {
+        fallback: {},
+        silent: true,
+      })
       const timePricingMap = safeJsonParse<Record<string, WeeklySchedule>>(
         timePricing,
         { fallback: {}, silent: true }
@@ -428,7 +442,9 @@ const ModelRatioVisualEditorComponent = forwardRef<
       delete billingExprMap[name]
       delete videoPricingMap[name]
       delete timePricingMap[name]
+      delete cnyMap[name]
 
+      onChange('ModelCNYPrice', JSON.stringify(cnyMap, null, 2))
       onChange('ModelPrice', JSON.stringify(priceMap, null, 2))
       onChange('ModelRatio', JSON.stringify(ratioMap, null, 2))
       onChange('CacheRatio', JSON.stringify(cacheMap, null, 2))
@@ -465,6 +481,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
     },
     [
       modelPrice,
+      modelCNYPrice,
       modelRatio,
       cacheRatio,
       createCacheRatio,
@@ -567,6 +584,10 @@ const ModelRatioVisualEditorComponent = forwardRef<
         billingExpr,
         { fallback: {}, silent: true }
       )
+      const cnyMap = safeJsonParse<CNYPriceMap>(modelCNYPrice, {
+        fallback: {},
+        silent: true,
+      })
       const timePricingMap = safeJsonParse<Record<string, WeeklySchedule>>(
         timePricing,
         { fallback: {}, silent: true }
@@ -599,6 +620,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
         delete billingExprMap[name]
         delete videoPricingMap[name]
         delete timePricingMap[name]
+        delete cnyMap[name]
 
         if (data.timePricing) timePricingMap[name] = data.timePricing
         if (data.billingMode === 'video_per_second') {
@@ -627,10 +649,14 @@ const ModelRatioVisualEditorComponent = forwardRef<
           setIfPresent(imageMap, name, data.imageRatio)
           setIfPresent(audioMap, name, data.audioRatio)
           setIfPresent(audioCompletionMap, name, data.audioCompletionRatio)
-        } else if (data.price && data.price !== '') {
-          setIfPresent(priceMap, name, data.price)
+        } else if (data.billingMode === 'per-request') {
+          if (data.currency === 'CNY') {
+            cnyMap[name] = { per_request: Number(data.price) }
+          } else setIfPresent(priceMap, name, data.price)
         } else {
-          setIfPresent(ratioMap, name, data.ratio)
+          if (data.currency === 'CNY') {
+            cnyMap[name] = { input_per_million: Number(data.ratio) * 2 }
+          } else setIfPresent(ratioMap, name, data.ratio)
           setIfPresent(cacheMap, name, data.cacheRatio)
           setIfPresent(createCacheMap, name, data.createCacheRatio)
           setIfPresent(completionMap, name, data.completionRatio)
@@ -640,6 +666,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
         }
       })
 
+      onChange('ModelCNYPrice', JSON.stringify(cnyMap, null, 2))
       onChange('ModelPrice', JSON.stringify(priceMap, null, 2))
       onChange('ModelRatio', JSON.stringify(ratioMap, null, 2))
       onChange('CacheRatio', JSON.stringify(cacheMap, null, 2))
@@ -670,6 +697,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
     },
     [
       modelPrice,
+      modelCNYPrice,
       modelRatio,
       cacheRatio,
       createCacheRatio,
@@ -910,6 +938,7 @@ export const ModelRatioVisualEditor = memo(
   (prevProps, nextProps) => {
     return (
       prevProps.savedModelPrice === nextProps.savedModelPrice &&
+      prevProps.savedModelCNYPrice === nextProps.savedModelCNYPrice &&
       prevProps.savedModelRatio === nextProps.savedModelRatio &&
       prevProps.savedCacheRatio === nextProps.savedCacheRatio &&
       prevProps.savedCreateCacheRatio === nextProps.savedCreateCacheRatio &&
@@ -923,6 +952,7 @@ export const ModelRatioVisualEditor = memo(
       prevProps.timePricing === nextProps.timePricing &&
       prevProps.savedBillingExpr === nextProps.savedBillingExpr &&
       prevProps.modelPrice === nextProps.modelPrice &&
+      prevProps.modelCNYPrice === nextProps.modelCNYPrice &&
       prevProps.modelRatio === nextProps.modelRatio &&
       prevProps.cacheRatio === nextProps.cacheRatio &&
       prevProps.createCacheRatio === nextProps.createCacheRatio &&

@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -1146,4 +1147,16 @@ func TestAppendToolSurchargeLogInfoWritesOnlyStructuredFields(t *testing.T) {
 	assert.NotContains(t, other, "file_search")
 	assert.NotContains(t, other, "image_generation_call")
 	assert.NotContains(t, other, "image_generation_call_price")
+}
+
+func TestCNYTextQuotaRoundsAfterGroupRatio(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	price := 2.0
+	quote := &ratio_setting.CNYQuote{CNYPerUSD: 3, CNYPrice: ratio_setting.CNYPrice{InputPerMillion: &price}}
+	info := &relaycommon.RelayInfo{
+		CNYQuote:  quote,
+		PriceData: hosttypes.PriceData{ModelRatio: quote.ModelRatio(), GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1.5}},
+	}
+	bill := calculateTextQuotaSummary(c, info, &dto.Usage{PromptTokens: 7, TotalTokens: 7})
+	assert.Equal(t, 4, bill.Quota, "7 / 3 × 1.5 = 3.5 exactly")
 }
