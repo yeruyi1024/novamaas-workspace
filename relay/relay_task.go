@@ -490,6 +490,7 @@ func BuildTaskBillingContext(info *relaycommon.RelayInfo) *model.TaskBillingCont
 	}
 	if info.CNYQuote != nil {
 		bc.CNYPerUSD = info.CNYQuote.CNYPerUSD
+		bc.CNYPrice = &info.CNYQuote.CNYPrice
 	}
 	if vb := info.VideoPerSecondBilling; vb != nil && vb.PricingSnapshot != nil && vb.Estimate != nil {
 		rates := make(map[string]billing_setting.VideoPerSecondRate, len(vb.PricingSnapshot.Rates))

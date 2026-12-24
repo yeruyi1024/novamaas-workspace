@@ -22,6 +22,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
+	"github.com/shopspring/decimal"
 	"github.com/tidwall/gjson"
 )
 
@@ -84,7 +85,8 @@ type TokenCountMeta struct {
 }
 
 type RelayInfo struct {
-	CNYQuote *ratio_setting.CNYQuote
+	CNYQuote      *ratio_setting.CNYQuote
+	CNYFixedUnits decimal.Decimal `json:"-"` // includes the per-image price factor
 
 	PricingTime       time.Time
 	TimePrice         *billing_setting.TimePriceSnapshot

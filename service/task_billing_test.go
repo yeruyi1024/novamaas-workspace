@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -963,6 +964,29 @@ func TestRecalculate_ZeroDelta(t *testing.T) {
 
 	// No log created (delta is zero)
 	assert.Equal(t, int64(0), countLogs(t))
+}
+
+func TestCNYTaskReturnsReservationOnlyForKnownUsage(t *testing.T) {
+	truncate(t)
+	const id, reserved = 17, 250
+	seedUser(t, id, 10000)
+	seedToken(t, id, id, "sk-cny-fraction", 5000)
+	seedChannel(t, id)
+	seedChargedAccounting(t, id, id, id, reserved, 1)
+	task := makeTask(id, id, reserved, id, BillingSourceWallet, 0)
+	price := 1.4
+	bc := task.PrivateData.BillingContext
+	bc.CNYPrice = &ratio_setting.CNYPrice{InputPerMillion: &price}
+	bc.CNYPerUSD, bc.ModelPrice, bc.ModelRatio, bc.GroupRatio = 7, -1, 0.1, 0.01
+	require.NoError(t, model.DB.Create(task).Error)
+
+	RecalculateTaskQuotaByTokens(context.Background(), task, 0)
+	require.Equal(t, reserved, task.Quota)
+	// 500 tokens × 0.1 × 0.01 = 0.5 quota, truncated to zero.
+	RecalculateTaskQuotaByTokens(context.Background(), task, 500)
+	assert.Zero(t, getTaskQuota(t, task.ID))
+	assert.Equal(t, 10000+reserved, getUserQuota(t, id))
+	assert.Equal(t, 5000+reserved, getTokenRemainQuota(t, id))
 }
 
 func TestRecalculate_ActualQuotaZero(t *testing.T) {

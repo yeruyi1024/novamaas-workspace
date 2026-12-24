@@ -300,6 +300,7 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 	ratio := dModelRatio.Mul(dGroupRatio)
 	summary.ToolCallSurchargeQuota = calculateTextToolCallSurcharge(ctx, relayInfo, &summary)
 
+	units, price := dQuotaPerUnit, dModelPrice
 	var audioInputQuota decimal.Decimal
 	if !relayInfo.PriceData.UsePrice {
 		baseTokens := dPromptTokens
@@ -354,26 +355,22 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 
 		promptQuota := baseTokens.Add(cachedTokensWithRatio).Add(imageTokensWithRatio).Add(cachedCreationTokensWithRatio)
 		completionQuota := dCompletionTokens.Mul(dCompletionRatio)
-		quotaCalculateDecimal := promptQuota.Add(completionQuota).Mul(ratio)
-		quotaCalculateDecimal = quotaCalculateDecimal.Add(audioInputQuota)
-		quotaCalculateDecimal = relayInfo.PriceData.ApplyOtherRatiosToDecimal(quotaCalculateDecimal)
-		quotaCalculateDecimal = quotaCalculateDecimal.Add(summary.ToolCallSurchargeQuota)
-
-		if !ratio.IsZero() && quotaCalculateDecimal.LessThanOrEqual(decimal.Zero) {
-			quotaCalculateDecimal = decimal.NewFromInt(1)
-		}
-		quota, clamp := common.QuotaFromDecimalChecked(quotaCalculateDecimal)
-		summary.Quota = quota
-		noteQuotaClamp(relayInfo, clamp)
-	} else {
-		quotaCalculateDecimal := dModelPrice.Mul(dQuotaPerUnit).Mul(dGroupRatio)
-		quotaCalculateDecimal = quotaCalculateDecimal.Add(audioInputQuota)
-		quotaCalculateDecimal = relayInfo.PriceData.ApplyOtherRatiosToDecimal(quotaCalculateDecimal)
-		quotaCalculateDecimal = quotaCalculateDecimal.Add(summary.ToolCallSurchargeQuota)
-		quota, clamp := common.QuotaFromDecimalChecked(quotaCalculateDecimal)
-		summary.Quota = quota
-		noteQuotaClamp(relayInfo, clamp)
+		units, price = promptQuota.Add(completionQuota), dModelRatio
+	} else if !relayInfo.CNYFixedUnits.IsZero() {
+		units = relayInfo.CNYFixedUnits
 	}
+	units = relayInfo.PriceData.ApplyOtherRatiosToDecimal(units)
+	extras := relayInfo.PriceData.ApplyOtherRatiosToDecimal(audioInputQuota).Add(summary.ToolCallSurchargeQuota)
+	sale := units.Mul(price).Mul(dGroupRatio).Add(extras)
+	if quote := relayInfo.CNYQuote; quote != nil {
+		sale = quote.RoundedQuota(units, dGroupRatio, extras)
+	}
+	if !relayInfo.PriceData.UsePrice && !ratio.IsZero() && !sale.IsPositive() {
+		sale = decimal.NewFromInt(1)
+	}
+	quota, clamp := common.QuotaFromDecimalChecked(sale)
+	summary.Quota = quota
+	noteQuotaClamp(relayInfo, clamp)
 
 	if !summary.hasBillableUsage() {
 		summary.Quota = 0

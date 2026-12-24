@@ -14,6 +14,7 @@ import (
 	commonRelay "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/samber/lo"
 	"gorm.io/gorm"
@@ -191,7 +192,8 @@ type TaskPrivateData struct {
 
 // TaskBillingContext 记录任务提交时的计费参数，以便轮询阶段可以重新计算额度。
 type TaskBillingContext struct {
-	CNYPerUSD float64 `json:"cny_per_usd,omitempty"`
+	CNYPerUSD float64                 `json:"cny_per_usd,omitempty"`
+	CNYPrice  *ratio_setting.CNYPrice `json:"cny_price,omitempty"`
 
 	TimePrice       *billing_setting.TimePriceSnapshot `json:"time_price,omitempty"`
 	ModelPrice      float64                            `json:"model_price,omitempty"`       // 模型单价
@@ -202,6 +204,13 @@ type TaskBillingContext struct {
 	PerCallBilling  bool                               `json:"per_call_billing,omitempty"`  // 按次计费：跳过轮询阶段的差额结算
 	CostDiscount    string                             `json:"cost_discount,omitempty"`     // 提交时渠道成本折扣快照
 	VideoBilling    *VideoPerSecondBillingContext      `json:"video_billing,omitempty"`     // 视频按秒计费快照（输出秒+输入参考视频秒）
+}
+
+func (bc *TaskBillingContext) FrozenCNYQuote() *ratio_setting.CNYQuote {
+	if bc == nil || bc.CNYPrice == nil {
+		return nil
+	}
+	return &ratio_setting.CNYQuote{CNYPrice: *bc.CNYPrice, CNYPerUSD: bc.CNYPerUSD}
 }
 
 // VideoPerSecondBillingContext freezes per-second output + input video rates and

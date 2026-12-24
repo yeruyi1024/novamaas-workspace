@@ -12,9 +12,11 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/schedule"
 	"github.com/QuantumNous/new-api/pkg/seedancepricing"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
@@ -112,6 +114,9 @@ var ErrBillingCorrectionDependency = errors.New("reverse later corrections befor
 // These parameters are frozen with every preview row. A configuration change
 // during review changes the evidence digest and requires a new preview.
 type billingCorrectionPricing struct {
+	TimeMultiplier float64                 `json:"time_multiplier,omitempty"`
+	CNYQuote       *ratio_setting.CNYQuote `json:"cny_quote,omitempty"`
+
 	PricingMode         string             `json:"pricing_mode"`
 	ModelPrice          float64            `json:"model_price"`
 	ModelRatio          float64            `json:"model_ratio"`
@@ -125,7 +130,17 @@ type billingCorrectionPricing struct {
 }
 
 func billingCorrectionPricingQuota(pricing billingCorrectionPricing, groupRatio float64, settled bool) (int64, error) {
-	if math.IsNaN(groupRatio) || math.IsInf(groupRatio, 0) || groupRatio < 0 || groupRatio > 10 {
+	maxRatio := 10.0
+	if pricing.TimeMultiplier != 0 {
+		if !schedule.ValidMultiplier(pricing.TimeMultiplier) {
+			return 0, ErrBillingCorrectionBlocked
+		}
+		maxRatio = decimal.NewFromFloat(pricing.TimeMultiplier).Shift(1).InexactFloat64()
+	}
+	if math.IsNaN(groupRatio) || groupRatio < 0 || groupRatio > maxRatio {
+		return 0, ErrBillingCorrectionBlocked
+	}
+	if q := pricing.CNYQuote; q != nil && (!q.Valid() || (q.InputPerMillion != nil) != (pricing.PricingMode == "tokens")) {
 		return 0, ErrBillingCorrectionBlocked
 	}
 	keys := make([]string, 0, len(pricing.OtherRatios))
@@ -144,6 +159,14 @@ func billingCorrectionPricingQuota(pricing billingCorrectionPricing, groupRatio 
 		if pricing.TotalTokens <= 0 || pricing.TotalTokens > int64(common.MaxQuota) || pricing.ModelRatio < 0 || math.IsNaN(pricing.ModelRatio) || math.IsInf(pricing.ModelRatio, 0) {
 			return 0, ErrBillingCorrectionBlocked
 		}
+		if q := pricing.CNYQuote; q != nil {
+			units := decimal.NewFromInt(pricing.TotalTokens)
+			for _, factor := range pricing.OtherRatios {
+				units = units.Mul(decimal.NewFromFloat(factor))
+			}
+			quota, err := common.QuotaFromDecimalStrict(q.WholeQuota(units, groupRatio))
+			return int64(quota), err
+		}
 		quota, err := common.QuotaFromFloatStrict(float64(pricing.TotalTokens) * pricing.ModelRatio * groupRatio * multiplier)
 		return int64(quota), err
 	}
@@ -157,7 +180,13 @@ func billingCorrectionPricingQuota(pricing billingCorrectionPricing, groupRatio 
 	// Submission truncates the base fee before applying duration/video ratios;
 	// token settlement truncates once. Scaling a rounded historical amount loses
 	// that distinction and produces incorrect charges.
-	base, err := common.QuotaFromFloatStrict(price * common.QuotaPerUnit * groupRatio)
+	var base int
+	var err error
+	if q := pricing.CNYQuote; q != nil {
+		base, err = common.QuotaFromDecimalStrict(q.WholeQuota(q.TaskUnits(), groupRatio))
+	} else {
+		base, err = common.QuotaFromFloatStrict(price * common.QuotaPerUnit * groupRatio)
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -261,7 +290,17 @@ func billingCorrectionTaskPricing(task *Task, current bool, request billingCorre
 	if bc == nil || bc.VideoBilling != nil {
 		return billingCorrectionPricing{}, ErrBillingCorrectionBlocked
 	}
-	pricing := billingCorrectionPricing{PricingMode: "per_call", ModelPrice: bc.ModelPrice, ModelRatio: bc.ModelRatio, PerCallBilling: bc.PerCallBilling, OtherRatios: make(map[string]float64, len(bc.OtherRatios))}
+	pricing := billingCorrectionPricing{
+		CNYQuote: bc.FrozenCNYQuote(), PricingMode: "per_call",
+		ModelPrice: bc.ModelPrice, ModelRatio: bc.ModelRatio,
+		PerCallBilling: bc.PerCallBilling, OtherRatios: make(map[string]float64, len(bc.OtherRatios)),
+	}
+	if bc.TimePrice != nil {
+		if !schedule.ValidMultiplier(bc.TimePrice.Multiplier) {
+			return pricing, ErrBillingCorrectionBlocked
+		}
+		pricing.TimeMultiplier = bc.TimePrice.Multiplier
+	}
 	if bc.ModelPrice < 0 && bc.ModelRatio >= 0 {
 		pricing.PricingMode = "tokens"
 	}
@@ -287,8 +326,13 @@ func billingCorrectionTaskPricing(task *Task, current bool, request billingCorre
 	if mode == billing_setting.BillingModeTieredExpr || mode == billing_setting.BillingModeVideoPerSecond {
 		return pricing, ErrBillingCorrectionBlocked
 	}
+	quote, err := ratio_setting.QuoteCNY(bc.OriginModelName)
+	if err != nil {
+		return pricing, err
+	}
+	pricing.CNYQuote = quote
 	price, hasPrice := ratio_setting.GetModelPrice(bc.OriginModelName, false)
-	if !hasPrice {
+	if !hasPrice && quote == nil {
 		price, hasPrice = ratio_setting.GetDefaultModelPriceMap()[bc.OriginModelName]
 	}
 	ratio, hasRatio, _ := ratio_setting.GetModelRatio(bc.OriginModelName)
@@ -413,8 +457,8 @@ func billingCorrectionEvidence(scope *gorm.DB, batch *BillingCorrection, startSe
 	for _, correction := range corrections {
 		bySource[correction.SourceEntryID] = append(bySource[correction.SourceEntryID], correction)
 	}
-	var target float64
-	if batch.Mode != BillingCorrectionModelPricing && common.UnmarshalJsonStr(batch.TargetRate, &target) != nil {
+	var targetGroupRatio float64
+	if batch.Mode != BillingCorrectionModelPricing && (common.UnmarshalJsonStr(batch.TargetRate, &targetGroupRatio) != nil || targetGroupRatio < 0 || targetGroupRatio > 10) {
 		return nil, ErrBillingCorrectionBlocked
 	}
 	taskEntries := make(map[string][]BillingEntry)
@@ -455,12 +499,16 @@ func billingCorrectionEvidence(scope *gorm.DB, batch *BillingCorrection, startSe
 		if bc == nil || bc.OriginModelName != entry.ModelName || task.Group != rate.Group || task.PrivateData.BillingSource == "subscription" || (task.Status != TaskStatusSuccess && task.Status != TaskStatusFailure) {
 			row.Blocked = "unsupported_or_unfinished_task"
 		}
+		target := targetGroupRatio
+		if batch.Mode != BillingCorrectionModelPricing && bc != nil && bc.TimePrice != nil && schedule.ValidMultiplier(bc.TimePrice.Multiplier) {
+			target = bc.TimePrice.EffectiveRatio(targetGroupRatio)
+			row.TargetRate = decimal.NewFromFloat(target).String()
+		}
 		oldPricing, oldErr := billingCorrectionTaskPricing(task, false, requests[task.TaskID])
 		newPricing, newErr := oldPricing, oldErr
 		if batch.Mode != BillingCorrectionModelPricing && previousPricing[entry.ID] != "" {
-			// Decode the effective price into its own multiplier map. Reusing
-			// the historical map would alter the original submission evidence.
-			newPricing.OtherRatios = nil
+			// A later model correction may have switched currencies or removed factors.
+			newPricing = billingCorrectionPricing{}
 			newErr = common.UnmarshalJsonStr(previousPricing[entry.ID], &newPricing)
 		}
 		if batch.Mode == BillingCorrectionModelPricing {
@@ -473,8 +521,7 @@ func billingCorrectionEvidence(scope *gorm.DB, batch *BillingCorrection, startSe
 			}
 		}
 		if bc != nil {
-			encodedRate, _ := common.Marshal(bc.GroupRatio)
-			if string(encodedRate) != rate.Ratio || task.PrivateData.TokenId != entry.TokenID {
+			if decimal.NewFromFloat(bc.GroupRatio).String() != rate.Ratio || task.PrivateData.TokenId != entry.TokenID {
 				row.Blocked = "original_price_mismatch"
 			}
 			oldSubmission, oldSubmitErr := billingCorrectionPricingQuota(oldPricing, bc.GroupRatio, false)

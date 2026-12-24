@@ -2,6 +2,7 @@ package helper
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -86,7 +87,7 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 	if price := relayInfo.TimePrice; price != nil {
 		price.BaseGroupRatio = groupRatioInfo.GroupRatio
 		// All quota, audit and cost-basis paths consume the effective ratio.
-		groupRatioInfo.GroupRatio = decimal.NewFromFloat(price.BaseGroupRatio).Mul(decimal.NewFromFloat(price.Multiplier)).InexactFloat64()
+		groupRatioInfo.GroupRatio = price.EffectiveRatio(price.BaseGroupRatio)
 	}
 	return groupRatioInfo
 }
@@ -134,7 +135,6 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	var cacheCreationRatio1h float64
 	var audioRatio float64
 	var audioCompletionRatio float64
-	var freeModel bool
 	if !usePrice {
 		preConsumedTokens := common.Max(promptTokens, common.PreConsumedQuota)
 		if meta.MaxTokens != 0 {
@@ -147,14 +147,8 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		} else {
 			modelRatio, success, matchName = ratio_setting.GetModelRatio(info.OriginModelName)
 		}
-		if !success {
-			acceptUnsetRatio := false
-			if info.UserSetting.AcceptUnsetRatioModel {
-				acceptUnsetRatio = true
-			}
-			if !acceptUnsetRatio {
-				return hosttypes.PriceData{}, modelPriceNotConfiguredError(matchName, info.UserId)
-			}
+		if !success && !info.UserSetting.AcceptUnsetRatioModel {
+			return hosttypes.PriceData{}, modelPriceNotConfiguredError(matchName, info.UserId)
 		}
 		completionRatio = ratio_setting.GetCompletionRatio(info.OriginModelName)
 		cacheRatio, _ = ratio_setting.GetCacheRatio(info.OriginModelName)
@@ -165,36 +159,24 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		imageRatio, _ = ratio_setting.GetImageRatio(info.OriginModelName)
 		audioRatio = ratio_setting.GetAudioRatio(info.OriginModelName)
 		audioCompletionRatio = ratio_setting.GetAudioCompletionRatio(info.OriginModelName)
-		ratio := modelRatio * groupRatioInfo.GroupRatio
-		quota, err := common.QuotaFromFloatStrict(float64(preConsumedTokens) * ratio)
+		if info.CNYQuote != nil {
+			units := decimal.NewFromInt(int64(preConsumedTokens))
+			preConsumedQuota, err = common.QuotaFromDecimalStrict(info.CNYQuote.WholeQuota(units, groupRatioInfo.GroupRatio))
+		} else {
+			preConsumedQuota, err = common.QuotaFromFloatStrict(float64(preConsumedTokens) * (modelRatio * groupRatioInfo.GroupRatio))
+		}
 		if err != nil {
 			return hosttypes.PriceData{}, err
 		}
-		preConsumedQuota = quota
-	} else {
-		if meta.ImagePriceRatio != 0 {
-			modelPrice = modelPrice * meta.ImagePriceRatio
+	} else if meta.ImagePriceRatio != 0 {
+		if math.IsNaN(meta.ImagePriceRatio) || math.IsInf(meta.ImagePriceRatio, 0) || meta.ImagePriceRatio < 0 {
+			return hosttypes.PriceData{}, fmt.Errorf("invalid image price ratio")
 		}
+		modelPrice *= meta.ImagePriceRatio
 	}
 
-	// check if free model pre-consume is disabled
-	if !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume {
-		// if model price or ratio is 0, do not pre-consume quota
-		if groupRatioInfo.GroupRatio == 0 {
-			preConsumedQuota = 0
-			freeModel = true
-		} else if usePrice {
-			if modelPrice == 0 {
-				preConsumedQuota = 0
-				freeModel = true
-			}
-		} else {
-			if modelRatio == 0 {
-				preConsumedQuota = 0
-				freeModel = true
-			}
-		}
-	}
+	freeModel := !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume &&
+		(groupRatioInfo.GroupRatio == 0 || (usePrice && modelPrice == 0) || (!usePrice && modelRatio == 0))
 
 	priceData := hosttypes.PriceData{
 		FreeModel:            freeModel,
@@ -216,8 +198,18 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		for name, ratio := range meta.BillingRatios {
 			priceData.AddOtherRatio(name, ratio)
 		}
-		quotaToPreConsume := priceData.ApplyOtherRatiosToFloat(modelPrice * common.QuotaPerUnit * groupRatioInfo.GroupRatio)
-		quota, err := common.QuotaFromFloatStrict(quotaToPreConsume)
+		var quota int
+		if info.CNYQuote != nil {
+			units := decimal.NewFromFloat(common.QuotaPerUnit)
+			if meta.ImagePriceRatio != 0 {
+				units = units.Mul(decimal.NewFromFloat(meta.ImagePriceRatio))
+			}
+			info.CNYFixedUnits = units
+			units = priceData.ApplyOtherRatiosToDecimal(units)
+			quota, err = common.QuotaFromDecimalStrict(info.CNYQuote.WholeQuota(units, groupRatioInfo.GroupRatio))
+		} else {
+			quota, err = common.QuotaFromFloatStrict(priceData.ApplyOtherRatiosToFloat(modelPrice * common.QuotaPerUnit * groupRatioInfo.GroupRatio))
+		}
 		if err != nil {
 			return hosttypes.PriceData{}, err
 		}
@@ -251,47 +243,28 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 			var ratioSuccess bool
 			var matchName string
 			modelRatio, ratioSuccess, matchName = ratio_setting.GetModelRatio(info.OriginModelName)
-			acceptUnsetRatio := false
-			if info.UserSetting.AcceptUnsetRatioModel {
-				acceptUnsetRatio = true
-			}
-			if !ratioSuccess && !acceptUnsetRatio {
+			if !ratioSuccess && !info.UserSetting.AcceptUnsetRatioModel {
 				return hosttypes.PriceData{}, modelPriceNotConfiguredError(matchName, info.UserId)
 			}
 		}
 	}
 
-	var quota int
-	freeModel := false
-
-	if usePrice {
-		var err error
-		quota, err = common.QuotaFromFloatStrict(modelPrice * common.QuotaPerUnit * groupRatioInfo.GroupRatio)
-		if err != nil {
-			return hosttypes.PriceData{}, err
-		}
-		if !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume {
-			if groupRatioInfo.GroupRatio == 0 || modelPrice == 0 {
-				quota = 0
-				freeModel = true
-			}
-		}
-	} else {
-		// 按量计费：以模型倍率的一半作为预扣额度
-		var err error
-		quota, err = common.QuotaFromFloatStrict(modelRatio / 2 * common.QuotaPerUnit * groupRatioInfo.GroupRatio)
-		if err != nil {
-			return hosttypes.PriceData{}, err
-		}
+	// Token-priced tasks reserve half the model ratio.
+	unitPrice := modelPrice
+	if !usePrice {
 		modelPrice = -1
-		if !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume {
-			if groupRatioInfo.GroupRatio == 0 || modelRatio == 0 {
-				quota = 0
-				freeModel = true
-			}
-		}
+		unitPrice = modelRatio / 2
 	}
-
+	var quota int
+	if quote := info.CNYQuote; quote != nil {
+		quota, err = common.QuotaFromDecimalStrict(quote.WholeQuota(quote.TaskUnits(), groupRatioInfo.GroupRatio))
+	} else {
+		quota, err = common.QuotaFromFloatStrict(unitPrice * common.QuotaPerUnit * groupRatioInfo.GroupRatio)
+	}
+	if err != nil {
+		return hosttypes.PriceData{}, err
+	}
+	freeModel := !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume && (groupRatioInfo.GroupRatio == 0 || unitPrice == 0)
 	priceData := hosttypes.PriceData{
 		FreeModel:      freeModel,
 		ModelPrice:     modelPrice,

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -954,4 +955,58 @@ func TestBillingGroupCorrectionInheritsRepricingWhenCompletionUsedDifferentRate(
 	require.NoError(t, DB.First(&user, 901).Error)
 	assert.Equal(t, 986800, user.Quota)
 	assert.Equal(t, 46200, user.UsedQuota)
+}
+
+func TestGroupCorrectionPreservesFrozenWindowThroughApplyAndReverse(t *testing.T) {
+	in := seedBillingCorrection(t)
+	var tasks []Task
+	require.NoError(t, DB.Where("user_id = ?", in.UserID).Find(&tasks).Error)
+	require.Len(t, tasks, 2)
+	for _, task := range tasks {
+		task.PrivateData.BillingContext.TimePrice = &billing_setting.TimePriceSnapshot{Name: "night", Multiplier: 0.75, BaseGroupRatio: 0.88}
+		require.NoError(t, DB.Model(&task).Update("private_data", task.PrivateData).Error)
+	}
+	preview, err := PreviewBillingCorrection(in, 1, "0.77", "customer_group")
+	require.NoError(t, err)
+	require.True(t, preview.CanApply)
+	require.Len(t, preview.Rows, 3)
+	for _, row := range preview.Rows {
+		assert.Equal(t, "0.5775", row.TargetRate)
+	}
+	assert.Equal(t, int64(-53035), preview.NetDelta)
+	_, err = ApplyBillingCorrection(preview.ID, preview.SHA256, "0.77", "customer_group", 1, false, "")
+	require.NoError(t, err)
+	balance, err := GetUserQuota(in.UserID, true)
+	require.NoError(t, err)
+	assert.Equal(t, 1053035, balance)
+	_, err = ApplyBillingCorrection(preview.ID, preview.SHA256, "", "", 1, true, "undo group correction")
+	require.NoError(t, err)
+	balance, err = GetUserQuota(in.UserID, true)
+	require.NoError(t, err)
+	assert.Equal(t, 1000000, balance)
+}
+
+func TestBillingCorrectionReplaysFrozenCNYAndTimePrice(t *testing.T) {
+	previous := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() { common.QuotaPerUnit = previous })
+	price := 8.03
+	bc := &TaskBillingContext{
+		CNYPrice: &ratio_setting.CNYPrice{PerRequest: &price}, CNYPerUSD: 7.3,
+		TimePrice: &billing_setting.TimePriceSnapshot{Multiplier: 2}, ModelPrice: price / 7.3, PerCallBilling: true,
+	}
+	task := &Task{PrivateData: TaskPrivateData{BillingContext: bc}}
+	pricing, err := billingCorrectionTaskPricing(task, false, billingCorrectionVideoRequest{})
+	require.NoError(t, err)
+	quota, err := billingCorrectionPricingQuota(pricing, 1, false)
+	require.NoError(t, err)
+	assert.Equal(t, int64(550000), quota)
+	quota, err = billingCorrectionPricingQuota(pricing, 12, false)
+	require.NoError(t, err)
+	assert.Equal(t, int64(6600000), quota)
+	_, err = billingCorrectionPricingQuota(pricing, 21, false)
+	require.ErrorIs(t, err, ErrBillingCorrectionBlocked)
+	pricing.CNYQuote.CNYPerUSD = 0
+	_, err = billingCorrectionPricingQuota(pricing, 1, false)
+	require.ErrorIs(t, err, ErrBillingCorrectionBlocked)
 }

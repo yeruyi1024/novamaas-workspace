@@ -66,3 +66,15 @@ func TestTimePriceFrozenAcrossRetriesAndSettlement(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, 600, quota)
 }
+
+func TestTimePriceMatchesModelAliasesAndHonorsExplicitOptOut(t *testing.T) {
+	saved := config.GlobalConfig.ExportAllConfigs()
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+	const rules = `{"gemini-2.5-flash-thinking-*":{"enabled":true,"timezone":"UTC","rules":[{"weekdays":[1],"start":"00:00","end":"24:00","multiplier":0.5}]},"gemini-2.5-flash-thinking-512":{"enabled":false}}`
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{billing_setting.TimePricingOptionKey: rules}))
+	at := time.Date(2026, 12, 21, 1, 0, 0, 0, time.UTC)
+	window := billing_setting.MatchTimePrice("gemini-2.5-flash-thinking-1024", at)
+	require.NotNil(t, window)
+	assert.Equal(t, 0.5, window.Multiplier)
+	assert.Nil(t, billing_setting.TimePricingFor("gemini-2.5-flash-thinking-512"))
+}

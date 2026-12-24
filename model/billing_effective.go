@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/schedule"
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
@@ -266,10 +268,21 @@ func projectBillingEffectiveLogs(logs []*Log, adjustments []billingEffectiveLog)
 			metadata["task_id"] = adjustment.TaskID
 		}
 		var rate float64
-		if common.UnmarshalJsonStr(adjustment.Rate, &rate) != nil || math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 0 || rate > 10 {
+		if common.UnmarshalJsonStr(adjustment.Rate, &rate) != nil || math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 0 {
 			return ErrBillingEvidenceIntegrity
 		}
 		metadata["group_ratio"] = rate
+		if window, ok := metadata["time_price"].(map[string]any); ok {
+			multiplier, ok := window["multiplier"].(float64)
+			if !ok || !schedule.ValidMultiplier(multiplier) {
+				return ErrBillingEvidenceIntegrity
+			}
+			rate = decimal.NewFromFloat(rate).Div(decimal.NewFromFloat(multiplier)).InexactFloat64()
+			window["base_group_ratio"] = rate
+		}
+		if rate > 10 {
+			return ErrBillingEvidenceIntegrity
+		}
 		if _, found := metadata["group"]; found {
 			metadata["group"] = adjustment.Group
 		}

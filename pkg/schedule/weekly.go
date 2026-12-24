@@ -4,7 +4,6 @@ package schedule
 
 import (
 	"fmt"
-	"math"
 	"slices"
 	"sync"
 	"time"
@@ -41,6 +40,10 @@ func location(zone string) (*time.Location, error) {
 	return loc, err
 }
 
+func ValidMultiplier(value float64) bool {
+	return value >= 0.000001 && value <= 100
+}
+
 func (s *Weekly) Validate(pricing bool) error {
 	if s == nil || !s.Enabled && len(s.Rules) == 0 {
 		return nil
@@ -59,7 +62,7 @@ func (s *Weekly) Validate(pricing bool) error {
 		if len(r.Weekdays) == 0 || len(r.Start) != 5 || len(r.End) != 5 || err != nil || (r.End != "24:00" && endErr != nil) || r.Start == r.End {
 			return fmt.Errorf("invalid time window %d", i+1)
 		}
-		if pricing && (r.Multiplier < 0.000001 || r.Multiplier > 100 || math.IsNaN(r.Multiplier)) {
+		if pricing && !ValidMultiplier(r.Multiplier) {
 			return fmt.Errorf("window %d multiplier must be within 0.000001–100", i+1)
 		}
 		from, to := start.Hour()*60+start.Minute(), end.Hour()*60+end.Minute()

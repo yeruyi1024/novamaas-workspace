@@ -2,12 +2,12 @@ package ratio_setting
 
 import (
 	"fmt"
-	"math"
 	"strings"
 	"sync/atomic"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/shopspring/decimal"
 )
 
 // ModelCNYPrice stores only the currency-bearing base. Completion, cache,
@@ -26,6 +26,22 @@ type CNYQuote struct {
 
 var cnyPrices atomic.Pointer[map[string]CNYPrice]
 
+func (price CNYPrice) valid() bool {
+	if (price.PerRequest == nil) == (price.InputPerMillion == nil) {
+		return false
+	}
+	amount := price.InputPerMillion
+	if amount == nil {
+		amount = price.PerRequest
+	}
+	return *amount >= 0 && *amount <= common.MaxQuota
+}
+
+// Valid checks persisted task quotes without consulting today's price or FX.
+func (quote *CNYQuote) Valid() bool {
+	return quote != nil && quote.CNYPrice.valid() && operation_setting.ValidModelExchangeRate(quote.CNYPerUSD)
+}
+
 func ParseCNYPrices(value string) (map[string]CNYPrice, error) {
 	var prices map[string]CNYPrice
 	if err := common.UnmarshalJsonStr(value, &prices); err != nil {
@@ -35,14 +51,7 @@ func ParseCNYPrices(value string) (map[string]CNYPrice, error) {
 		return nil, fmt.Errorf("expected a CNY price map")
 	}
 	for model, price := range prices {
-		if strings.TrimSpace(model) == "" || (price.PerRequest == nil) == (price.InputPerMillion == nil) {
-			return nil, fmt.Errorf("ModelCNYPrice[%s] requires exactly one of input_per_million or per_request", model)
-		}
-		amount := price.InputPerMillion
-		if amount == nil {
-			amount = price.PerRequest
-		}
-		if *amount < 0 || *amount > common.MaxQuota || math.IsNaN(*amount) {
+		if strings.TrimSpace(model) == "" || !price.valid() {
 			return nil, fmt.Errorf("invalid CNY price for %s", model)
 		}
 	}
@@ -76,6 +85,37 @@ func QuoteCNY(model string) (*CNYQuote, error) {
 		return nil, fmt.Errorf("invalid CNY exchange rate for %s", model)
 	}
 	return &CNYQuote{CNYPrice: price, CNYPerUSD: fx}, nil
+}
+
+// One token ratio unit represents USD 2 per million input tokens.
+func (quote *CNYQuote) amount(units decimal.Decimal) decimal.Decimal {
+	if quote.PerRequest != nil {
+		return units.Mul(decimal.NewFromFloat(*quote.PerRequest))
+	}
+	return units.Mul(decimal.NewFromFloat(*quote.InputPerMillion)).Mul(decimal.New(5, -1))
+}
+
+// Round only after applying the group ratio and wallet-denominated surcharges.
+func (quote *CNYQuote) RoundedQuota(units, group, extras decimal.Decimal) decimal.Decimal {
+	fx := decimal.NewFromFloat(quote.CNYPerUSD)
+	return quote.amount(units).Mul(group).Add(extras.Mul(fx)).DivRound(fx, 0)
+}
+
+// WholeQuota truncates only after all factors, without rounding a repeating
+// exchange-rate quotient up across the next wallet unit.
+func (quote *CNYQuote) WholeQuota(units decimal.Decimal, group float64) decimal.Decimal {
+	amount := quote.amount(units).Mul(decimal.NewFromFloat(group))
+	whole, _ := amount.QuoRem(decimal.NewFromFloat(quote.CNYPerUSD), 0)
+	return whole
+}
+
+// Task reservations use half the model ratio for token-priced tasks.
+func (quote *CNYQuote) TaskUnits() decimal.Decimal {
+	units := decimal.NewFromFloat(common.QuotaPerUnit)
+	if quote.InputPerMillion != nil {
+		return units.Mul(decimal.New(5, -1))
+	}
+	return units
 }
 
 func (quote *CNYQuote) ModelRatio() float64 {
