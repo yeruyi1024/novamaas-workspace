@@ -1,3 +1,5 @@
+import { useMutation } from '@tanstack/react-query'
+import { Link, useSearch, useRouteContext } from '@tanstack/react-router'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -16,8 +18,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation } from '@tanstack/react-query'
-import { Link, useSearch, useRouteContext } from '@tanstack/react-router'
+import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -31,6 +32,31 @@ import { SignInShowcase } from './components/sign-in-showcase'
 import { UserAuthForm } from './components/user-auth-form'
 
 export function SignIn() {
+  const { t } = useTranslation()
+  const context = useRouteContext({ from: '/(auth)/sign-in' })
+  const returned = 'returnedToAgent' in context && context.returnedToAgent
+  useEffect(() => {
+    if (returned) window.close()
+  }, [returned])
+  if (returned) {
+    return (
+      <main className='grid min-h-svh place-items-center p-6'>
+        <div
+          role='status'
+          className='bg-card max-w-sm rounded-2xl border p-8 text-center shadow-sm'
+        >
+          <h1 className='mb-2 text-xl font-semibold'>NovaPath</h1>
+          <p className='text-muted-foreground text-sm'>
+            {t('Return to NovaPath. You can close this tab.')}
+          </p>
+        </div>
+      </main>
+    )
+  }
+  return <SignInForm />
+}
+
+function SignInForm() {
   const { t } = useTranslation()
   const { redirect } = useSearch({ from: '/(auth)/sign-in' })
   const { status } = useStatus()

@@ -122,3 +122,40 @@ test.each([true, false])(
     queryClient.clear()
   }
 )
+
+test('a successful Electron return attempts to close and offers a manual fallback instead of authorizing again', async () => {
+  const close = vi.spyOn(window, 'close').mockImplementation(() => {})
+  const client = new QueryClient()
+  const root = createRootRouteWithContext<{ queryClient: QueryClient }>()()
+  const auth = createRoute({ getParentRoute: () => root, id: '(auth)' })
+  const login = createRoute({
+    getParentRoute: () => auth,
+    path: '/sign-in',
+    component: signIn.options.component,
+    validateSearch: signIn.options.validateSearch,
+  })
+  Object.assign(login.options, { beforeLoad: signIn.options.beforeLoad })
+  const router = createRouter({
+    routeTree: root.addChildren([auth.addChildren([login])]),
+    context: { queryClient: client },
+    history: createMemoryHistory({
+      initialEntries: ['/sign-in?source=electron&electronLogin=success'],
+    }),
+  })
+  await router.load()
+  render(
+    <QueryClientProvider client={client}>
+      <ThemeProvider>
+        <RouterProvider router={router} />
+      </ThemeProvider>
+    </QueryClientProvider>
+  )
+  await waitFor(() => expect(close).toHaveBeenCalled())
+  expect(
+    screen.getByText('Return to NovaPath. You can close this tab.')
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: 'Authorize novapath' })
+  ).toBeNull()
+  client.clear()
+})

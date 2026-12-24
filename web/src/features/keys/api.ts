@@ -18,14 +18,15 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
 
-import type {
-  ApiKey,
-  ApiResponse,
-  GetApiKeysParams,
-  GetApiKeysResponse,
-  SearchApiKeysParams,
-  ApiKeyFormData,
-  TokenAutoGroupsConfig,
+import {
+  agentSettingsSchema,
+  type ApiKey,
+  type ApiResponse,
+  type GetApiKeysParams,
+  type GetApiKeysResponse,
+  type SearchApiKeysParams,
+  type ApiKeyFormData,
+  type TokenAutoGroupsConfig,
 } from './types'
 
 // ============================================================================
@@ -124,4 +125,30 @@ export async function fetchTokenKeysBatch(ids: number[]): Promise<{
 }> {
   const res = await api.post('/api/token/batch/keys', { ids })
   return res.data
+}
+
+export async function ensureAgentSettings() {
+  const { data } = await api.post<ApiResponse>('/api/agent/settings/ensure')
+  if (!data.success) throw new Error(data.message)
+  return agentSettingsSchema.parse(data.data)
+}
+
+export async function saveAgentSettings(
+  values: ApiKeyFormData,
+  status: number,
+  changeQuota: boolean
+) {
+  const { data } = await api.put<ApiResponse>('/api/agent/settings', {
+    status,
+    group: values.group,
+    auto_groups: values.auto_groups,
+    cross_group_retry: values.cross_group_retry,
+    expired_time: values.expired_time,
+    unlimited_quota: values.unlimited_quota,
+    ...(changeQuota && { remain_quota: values.remain_quota }),
+    model_limits: values.model_limits,
+    allow_ips: values.allow_ips,
+  })
+  if (!data.success) throw new Error(data.message)
+  return agentSettingsSchema.parse(data.data)
 }

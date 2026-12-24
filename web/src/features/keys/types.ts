@@ -51,6 +51,16 @@ export const apiKeySchema = z.object({
 
 export type ApiKey = z.infer<typeof apiKeySchema>
 
+export const agentSettingsSchema = apiKeySchema.omit({
+  id: true,
+  key: true,
+  system_type: true,
+  used_quota: true,
+  created_time: true,
+  accessed_time: true,
+})
+export type AgentSettings = z.infer<typeof agentSettingsSchema>
+
 // The API uses the literal "agnet". Older user keys can have the same name.
 export function isAgentKey(key?: Pick<ApiKey, 'system_type'> | null) {
   return key?.system_type === 'agnet'

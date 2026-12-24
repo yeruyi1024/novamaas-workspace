@@ -35,6 +35,7 @@ export const channelInfoSchema = z.object({
 export type ChannelInfo = z.infer<typeof channelInfoSchema>
 
 export const channelSchema = z.object({
+  output_type: z.string().optional(),
   id: z.number(),
   type: z.number(),
   key: z.string(),
@@ -297,6 +298,7 @@ export type ChannelSortBy =
 export type ChannelSortOrder = 'asc' | 'desc'
 
 export interface GetChannelsParams {
+  output_type?: string
   p?: number
   page_size?: number
   status?: string // 'enabled', 'disabled', or empty for all
@@ -309,6 +311,7 @@ export interface GetChannelsParams {
 }
 
 export interface SearchChannelsParams {
+  output_type?: string
   keyword?: string
   group?: string
   model?: string
@@ -371,6 +374,7 @@ export interface TagOperationParams {
 // ============================================================================
 
 export interface ChannelFormData {
+  output_type?: string
   name: string
   type: number
   base_url: string

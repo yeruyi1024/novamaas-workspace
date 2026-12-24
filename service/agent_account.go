@@ -58,13 +58,17 @@ func GetAgentAccountSnapshot(userID int) (AgentAccountSnapshot, error) {
 	if err != nil {
 		return AgentAccountSnapshot{}, err
 	}
-	return BuildAgentAccountSnapshot(user)
+	token, err := model.GetAgentToken(userID)
+	if err != nil {
+		return AgentAccountSnapshot{}, err
+	}
+	return BuildAgentAccountSnapshot(user, token)
 }
 
 // BuildAgentAccountSnapshot also serves B1 with the user it just verified.
 // Do not read a second user row between checking the auth version and issuing a session.
-func BuildAgentAccountSnapshot(user *model.User) (AgentAccountSnapshot, error) {
-	quota, err := AgentQuota(user)
+func BuildAgentAccountSnapshot(user *model.User, token *model.Token) (AgentAccountSnapshot, error) {
+	quota, err := AgentQuota(user, token)
 	if err != nil {
 		return AgentAccountSnapshot{}, err
 	}

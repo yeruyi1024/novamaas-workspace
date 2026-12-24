@@ -78,6 +78,8 @@ CI/CD、镜像发布、构建环境、首页展示、文档整理、测试补充
 <!-- novamaas-pr-ledger:start -->
 | 关键差异 PR | 日期 | 类型 | 领域 | 关键变化 | 与上游关系 |
 | --- | --- | --- | --- | --- | --- |
+| [#6](https://github.com/saraka/novamaas-workspace/pull/6) | 2026-12-23 | `feat` | 我的 Agent 控制台 | 只读概览不创建密钥，按当前账号和专属 Key ID 汇总净费用及用量，明细沿用平台使用日志。 | NovaMaaS 下游专属，接续 #4。同步时保留按需初始化、消费隔离和桌面授权回跳处理。 |
+| [#4](https://github.com/saraka/novamaas-workspace/pull/4) | 2026-12-23 | `feat` | Agent 推理与多模态任务 | 桌面双协议推理按渠道输出类型选路，支持轮次用量和异步媒体任务，可用金额受专属 Key 限制。 | NovaMaaS 下游专属，接续 #108。同步时保留目录与推理的权限一致性，以及 Agent 和普通 API 的任务隔离。 |
 | [#109](https://github.com/yeruyi1024/novamaas-workspace/pull/109) | 2026-12-22 | `feat` | HappyWan 任务取消 | 三种提交方式共用百炼取消入口。BGWHCM 按单条作业匹配并检查实际取消数量，后台确认终态后退款。 | NovaMaaS 下游专属，扩展 #105。同步时保留公开任务 ID 隔离、作业状态校验和单次退款。 |
 | [#108](https://github.com/yeruyi1024/novamaas-workspace/pull/108) | 2026-12-22 | `feat` | NovaPath 账号与模型目录 | 换票、额度和摘要共用账号快照。可用模型按桌面专属 Key、分组和渠道协议筛选，匿名价格目录只展示公开信息。 | NovaMaaS 下游专属，接续 #107。同步时保留账户余额与 Key 限额的区分，以及模型列表与推理共用的权限判断。 |
 | [#106](https://github.com/yeruyi1024/novamaas-workspace/pull/106) | 2026-12-18 | `feat` | HappyWan Prime 4K | 三种视频接口支持 4K 动态范围。SDR 和 HDR 共用模型别名，分别配置参考视频与成片单价。 | NovaMaaS 下游专属，扩展 #105。同步时保留 HDR 缺价拦截和按动态范围结算的逻辑。 |

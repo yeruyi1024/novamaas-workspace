@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
+const { toast } = await import('sonner')
+const { useSystemConfigStore } = await import('@/stores/system-config-store')
 const { createInstance } = await import('i18next')
 const { I18nextProvider, initReactI18next } = await import('react-i18next')
 const { QueryClient, QueryClientProvider } =
@@ -53,6 +55,7 @@ type ApiMethod = (url: string, data?: unknown) => Promise<{ data: unknown }>
 type MockableApi = {
   get: ApiMethod
   post: ApiMethod
+  put: ApiMethod
 }
 type RenderedDrawer = {
   queryClient: InstanceType<typeof QueryClient>
@@ -60,6 +63,7 @@ type RenderedDrawer = {
 
 const apiClient = api as unknown as MockableApi
 const originalGet = apiClient.get
+const originalPut = apiClient.put
 const originalPost = apiClient.post
 let renderedDrawer: RenderedDrawer | null = null
 
@@ -220,6 +224,7 @@ function selectComboboxOption(
 afterEach(() => {
   vi.restoreAllMocks()
   apiClient.get = originalGet
+  apiClient.put = originalPut
   apiClient.post = originalPost
   localStorage.clear()
   if (renderedDrawer) {
@@ -331,4 +336,239 @@ test('keeps the Agent name read-only when saving settings', async () => {
     )
   )
   expect(put.mock.calls[0][1]).not.toHaveProperty('system_type')
+})
+
+async function renderAgentPage(openEditor = true) {
+  const requests: string[] = []
+  const get = apiClient.get
+  apiClient.get = async (url) => {
+    requests.push(url)
+    if (url === '/api/agent/overview') {
+      return {
+        data: {
+          success: true,
+          data: {
+            wallet: 500000,
+            plans: [],
+            initialized: false,
+            models: [],
+            settings: null,
+          },
+        },
+      }
+    }
+    if (url.startsWith('/api/agent/usage')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            days: [
+              {
+                date: '2026-12-20',
+                available: true,
+                quota: 0,
+                calls: 0,
+                tokens: 0,
+              },
+            ],
+            total: { quota: 0, tokens: 0, calls: 0 },
+            models: {},
+          },
+        },
+      }
+    }
+    return get(url)
+  }
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  const { AgentSettingsPage } = await import('../../agent-settings')
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  renderedDrawer = { queryClient }
+  render(
+    <QueryClientProvider client={queryClient}>
+      <I18nextProvider i18n={i18n}>
+        <AgentSettingsPage />
+      </I18nextProvider>
+    </QueryClientProvider>
+  )
+  expect(
+    await screen.findByText('Get started with NovaPath Agent')
+  ).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull()
+  expect(document.title).toBe('My Agent · NovaPath')
+  if (openEditor) {
+    fireEvent.click(screen.getByRole('button', { name: 'Usage settings' }))
+  }
+  return requests
+}
+
+test('the device placeholder neither loads sessions nor offers sign-out actions', async () => {
+  installApiFixtures([])
+  const requests = await renderAgentPage(false)
+  const devices = screen.getByRole('region', { name: 'Login devices' })
+  expect(devices).toHaveTextContent('Device management is not available yet.')
+  expect(devices.querySelector('button, a')).toBeNull()
+  expect(requests).not.toContain('/api/user/sessions')
+})
+
+test('Agent settings saves a disabled key without resending the live balance or identity', async () => {
+  installApiFixtures([])
+  const success = vi.spyOn(toast, 'success')
+  const saved: unknown[] = []
+  apiClient.post = async (url) => {
+    expect(url).toBe('/api/agent/settings/ensure')
+    return {
+      data: {
+        success: true,
+        data: {
+          ...agent,
+          group: '',
+          unlimited_quota: false,
+          remain_quota: 500000,
+        },
+      },
+    }
+  }
+  apiClient.put = async (url, data) => {
+    expect(url).toBe('/api/agent/settings')
+    saved.push(data)
+    return { data: { success: true, data: { ...agent, status: 2 } } }
+  }
+  await renderAgentPage()
+  const button = await screen.findByRole('button', { name: 'Save changes' })
+  await waitFor(() => expect(button).toBeEnabled())
+  expect(
+    screen.getByRole('heading', { name: /Basic Information.*novapath/ })
+  ).toBeVisible()
+  expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull()
+  fireEvent.click(screen.getByRole('switch', { name: 'Agent access' }))
+  fireEvent.click(button)
+  await waitFor(() => expect(saved).toHaveLength(1))
+  await waitFor(() =>
+    expect(success).toHaveBeenCalledWith('Agent settings saved')
+  )
+  expect(saved[0]).toEqual({
+    status: 2,
+    group: '',
+    expired_time: -1,
+    unlimited_quota: false,
+    auto_groups: [],
+    cross_group_retry: false,
+    allow_ips: '',
+    model_limits: '',
+  })
+})
+
+test('Agent settings offers retry after a failed first load and preserves a disabled key', async () => {
+  installApiFixtures([])
+  apiClient.post = async () => ({ data: { success: false } })
+  await renderAgentPage()
+  const retry = await screen.findByRole('button', { name: 'Retry' })
+  expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull()
+  apiClient.post = async () => ({
+    data: { success: true, data: { ...agent, status: 2 } },
+  })
+  fireEvent.click(retry)
+  expect(
+    await screen.findByRole('switch', { name: 'Agent access' })
+  ).not.toBeChecked()
+})
+
+test('editing a finite Agent quota sends the new balance in internal units', async () => {
+  installApiFixtures([])
+  const saved: unknown[] = []
+  apiClient.post = async () => ({
+    data: {
+      success: true,
+      data: { ...agent, unlimited_quota: false, remain_quota: 500000 },
+    },
+  })
+  apiClient.put = async (_url, data) => {
+    saved.push(data)
+    return {
+      data: {
+        success: true,
+        data: { ...agent, unlimited_quota: false, remain_quota: 1000000 },
+      },
+    }
+  }
+  await renderAgentPage()
+  const quota = await screen.findByRole('spinbutton', { name: /Quota/ })
+  fireEvent.change(quota, { target: { value: '2' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() =>
+    expect(saved).toEqual([expect.objectContaining({ remain_quota: 1000000 })])
+  )
+})
+
+test('Agent settings shows model and IP restrictions in the settings sheet', async () => {
+  installApiFixtures([])
+  apiClient.post = async () => ({ data: { success: true, data: agent } })
+  await renderAgentPage()
+  expect(
+    await screen.findByRole('heading', { name: 'Access control' })
+  ).toBeVisible()
+  expect(screen.getByText('Model Limits')).toBeVisible()
+  expect(screen.getByRole('textbox', { name: /IP Whitelist/ })).toBeVisible()
+  expect(screen.queryByRole('button', { name: /Advanced Settings/ })).toBeNull()
+})
+
+test('ordinary key drawer keeps access restrictions collapsed until expanded', async () => {
+  installApiFixtures([])
+  await renderDrawer()
+  const toggle = screen.getByRole('button', { name: /Advanced Settings/ })
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  fireEvent.click(toggle)
+  expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  expect(
+    await screen.findByRole('textbox', { name: /IP Whitelist/ })
+  ).toBeVisible()
+})
+
+test('Agent settings rounds CNY on load and after saving without overwriting unedited quota', async (context) => {
+  const original = useSystemConfigStore.getState().config
+  context.onTestFinished(() =>
+    useSystemConfigStore.getState().setConfig(original)
+  )
+  installApiFixtures([])
+  const get = apiClient.get
+  apiClient.get = async (url) =>
+    url === '/api/status'
+      ? {
+          data: {
+            data: {
+              quota_display_type: 'CNY',
+              quota_per_unit: 500000,
+              usd_exchange_rate: 7,
+            },
+          },
+        }
+      : get(url)
+  const settings = { ...agent, unlimited_quota: false, remain_quota: 71429 }
+  apiClient.post = async () => ({ data: { success: true, data: settings } })
+  const updates: unknown[] = []
+  apiClient.put = async (_url, data) => {
+    updates.push(data)
+    return {
+      data: { success: true, data: { ...settings, remain_quota: 35714 } },
+    }
+  }
+  await renderAgentPage()
+  const input = await screen.findByRole('spinbutton', { name: 'Quota (CNY)' })
+  await waitFor(() => expect(input).toHaveValue(1))
+  fireEvent.click(screen.getByRole('switch', { name: 'Agent access' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  apiClient.post = async () => ({
+    data: { success: true, data: { ...settings, remain_quota: 35714 } },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Usage settings' }))
+  await waitFor(() =>
+    expect(screen.getByRole('spinbutton', { name: 'Quota (CNY)' })).toHaveValue(
+      0.5
+    )
+  )
+  expect(updates).toHaveLength(1)
+  expect(updates[0]).not.toHaveProperty('remain_quota')
 })

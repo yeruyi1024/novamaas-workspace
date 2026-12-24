@@ -115,7 +115,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			}
 			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
 
-			channel, _ = model.GetRandomSatisfiedChannel(autoGroup, param.ModelName, priorityRetry, param.RequestPath)
+			channel, _ = selectChannel(param.Ctx, autoGroup, param.ModelName, priorityRetry, param.RequestPath)
 			if channel == nil {
 				// Current group has no available channel for this model, try next group
 				// 当前分组没有该模型的可用渠道，尝试下一个分组
@@ -153,10 +153,32 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			break
 		}
 	} else {
-		channel, err = model.GetRandomSatisfiedChannel(param.TokenGroup, param.ModelName, param.GetRetry(), param.RequestPath)
+		channel, err = selectChannel(param.Ctx, param.TokenGroup, param.ModelName, param.GetRetry(), param.RequestPath)
 		if err != nil {
 			return nil, param.TokenGroup, err
 		}
 	}
 	return channel, selectGroup, nil
+}
+
+func selectChannel(c *gin.Context, group, name string, retry int, path string) (*model.Channel, error) {
+	if c != nil && c.GetString(model.RequestedOutputType) != "" {
+		raw, _ := c.Get(model.AgentChannelIDs)
+		ids, _ := raw.([]int)
+		return model.GetAgentChannel(ids, group, name, retry, path)
+	}
+	return model.GetRandomSatisfiedChannel(group, name, retry, path)
+}
+func AgentChannelAllowed(c *gin.Context, id int) bool {
+	if c.GetString(model.RequestedOutputType) == "" {
+		return true
+	}
+	raw, _ := c.Get(model.AgentChannelIDs)
+	ids, _ := raw.([]int)
+	for _, allowed := range ids {
+		if id == allowed {
+			return true
+		}
+	}
+	return false
 }

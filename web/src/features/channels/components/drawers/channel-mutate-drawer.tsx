@@ -1,21 +1,3 @@
-/*
-Copyright (C) 2023-2026 QuantumNous
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU Affero General Public License as
-published by the Free Software Foundation, either version 3 of the
-License, or (at your option) any later version.
-
-This program is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-GNU Affero General Public License for more details.
-
-You should have received a copy of the GNU Affero General Public License
-along with this program. If not, see <https://www.gnu.org/licenses/>.
-
-For commercial licensing, please contact support@quantumnous.com
-*/
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
@@ -137,6 +119,25 @@ import {
   getPrefillGroups,
   refreshCodexCredential,
 } from '../../api'
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { outputTypes } from '../../constants'
 import {
   ADD_MODE_OPTIONS,
   BASE64_STAGING_CHANNEL_TYPES,
@@ -2095,6 +2096,41 @@ export function ChannelMutateDrawer({
                             />
                           </fieldset>
 
+                          <FormField
+                            control={form.control}
+                            name='output_type'
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel>{t('Model output type')}</FormLabel>
+                                <FormControl>
+                                  <select
+                                    className='bg-background h-9 w-full rounded-md border px-3'
+                                    required
+                                    {...field}
+                                    value={field.value ?? ''}
+                                  >
+                                    <option value='' disabled>
+                                      {t('Model output type')}
+                                    </option>
+                                    {outputTypes
+                                      .filter(
+                                        (kind) => isEditing || kind !== 'auto'
+                                      )
+                                      .map((kind) => (
+                                        <option key={kind} value={kind}>
+                                          {t('Channel output ' + kind)}
+                                        </option>
+                                      ))}
+                                  </select>
+                                </FormControl>
+                                <FormDescription>
+                                  {t(
+                                    'Set the output type for all models in this channel. Auto detects each model’s output type from its pricing, supported endpoints, and name.'
+                                  )}
+                                </FormDescription>
+                              </FormItem>
+                            )}
+                          />
                           <FormField
                             control={form.control}
                             name='name'
@@ -4372,7 +4408,9 @@ export function ChannelMutateDrawer({
                                     <FormItem className='flex items-center justify-between gap-4 px-4 py-3'>
                                       <div className='space-y-0.5'>
                                         <FormLabel>
-                                          {t('Return task_id compatibility field')}
+                                          {t(
+                                            'Return task_id compatibility field'
+                                          )}
                                         </FormLabel>
                                         <FormDescription>
                                           {t(

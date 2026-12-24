@@ -1,3 +1,29 @@
+import { useQueryClient } from '@tanstack/react-query'
+import { type Table } from '@tanstack/react-table'
+import { Power, PowerOff, Tag, Trash2 } from 'lucide-react'
+import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+
+import { DataTableBulkActions as BulkActionsToolbar } from '@/components/data-table'
+import { Dialog } from '@/components/dialog'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
+import {
+  ADMIN_PERMISSION_ACTIONS,
+  ADMIN_PERMISSION_RESOURCES,
+  hasPermission,
+} from '@/lib/admin-permissions'
+import { api } from '@/lib/api'
+import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
+
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -16,30 +42,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQueryClient } from '@tanstack/react-query'
-import { type Table } from '@tanstack/react-table'
-import { Power, PowerOff, Tag, Trash2 } from 'lucide-react'
-import { useState } from 'react'
-import { useTranslation } from 'react-i18next'
-
-import { DataTableBulkActions as BulkActionsToolbar } from '@/components/data-table'
-import { Dialog } from '@/components/dialog'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
-import {
-  ADMIN_PERMISSION_ACTIONS,
-  ADMIN_PERMISSION_RESOURCES,
-  hasPermission,
-} from '@/lib/admin-permissions'
-import { cn } from '@/lib/utils'
-import { useAuthStore } from '@/stores/auth-store'
-
+import { outputTypes } from '../constants'
 import {
   handleBatchDelete,
   handleBatchDisable,
@@ -109,6 +112,53 @@ export function DataTableBulkActions<TData>({
   return (
     <>
       <BulkActionsToolbar table={table} entityName='channel'>
+        {hasPermission(
+          currentUser,
+          ADMIN_PERMISSION_RESOURCES.CHANNEL,
+          ADMIN_PERMISSION_ACTIONS.WRITE
+        ) && (
+          <select
+            className='bg-background h-8 rounded-md border px-2'
+            aria-label={t('Bulk change output type')}
+            value=''
+            onChange={async (e) => {
+              const output_type = e.target.value
+              if (
+                !output_type ||
+                !window.confirm(
+                  t(
+                    'Set the output type of all models in {{total}} selected channels to {{type}}?',
+                    {
+                      total: selectedIds.length,
+                      type: t('Channel output ' + output_type),
+                    }
+                  )
+                )
+              )
+                return
+              try {
+                const { data } = await api.put(
+                  '/api/channel/output-type/batch',
+                  { ids: selectedIds, output_type }
+                )
+                if (!data.success) throw new Error(data.message)
+                await queryClient.invalidateQueries({ queryKey: ['channels'] })
+                handleClearSelection()
+              } catch (err) {
+                toast.error(String(err))
+              }
+            }}
+          >
+            <option value='' disabled>
+              {t('Bulk change output type')}
+            </option>
+            {outputTypes.map((kind) => (
+              <option value={kind} key={kind}>
+                {t('Channel output ' + kind)}
+              </option>
+            ))}
+          </select>
+        )}
         <Tooltip>
           <TooltipTrigger
             render={

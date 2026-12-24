@@ -15,6 +15,14 @@ func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code
 		codeStr = string(code[0])
 	}
 	userId := c.GetInt("id")
+	if c.FullPath() == "/api/proxy/v1/messages" {
+		kind := map[int]string{400: "invalid_request_error", 401: "authentication_error", 403: "permission_error", 413: "request_too_large", 429: "rate_limit_error"}[statusCode]
+		if kind == "" {
+			kind = "api_error"
+		}
+		c.AbortWithStatusJSON(statusCode, gin.H{"type": "error", "error": gin.H{"type": kind, "message": message}})
+		return
+	}
 	c.JSON(statusCode, gin.H{
 		"error": gin.H{
 			"message": common.MessageWithRequestId(message, c.GetString(common.RequestIdKey)),
