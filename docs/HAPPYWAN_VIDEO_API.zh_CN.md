@@ -4,13 +4,30 @@
 
 **鉴权**　所有请求携带 `Authorization: Bearer <API_KEY>`。提交时使用 `Content-Type: application/json`。
 
-三种接口任选一种。提交一次后，使用对应的 GET 接口查询，直到任务成功或失败。示例均为 720P、5 秒、16:9、无音频，开启水印和尾帧。任务 ID 和下载地址为示例值。
+三种接口任选一种。提交一次后，使用对应的 GET 接口查询，直到任务成功、失败或取消。示例均为 720P、5 秒、16:9、无音频，开启水印和尾帧。任务 ID 和下载地址为示例值。
 
 | 接口 | 提交后取 ID | 成功状态 | 视频地址 | 尾帧地址 | 帧率与画幅 |
 |---|---|---|---|---|---|
 | 百炼原生 | `output.task_id` | `SUCCEEDED` | `output.video_url` | `output.last_frame_url` | `usage.fps`、`usage.ratio` |
 | 通用视频 | `id` | `succeeded` | `data.url` | `data.last_frame_url` | `data.usage.fps`、`data.usage.ratio` |
 | OpenAI 兼容 | `id` | `completed` | `metadata.url` | `metadata.last_frame_url` | `metadata.usage.fps`、`metadata.usage.ratio` |
+
+## 取消排队中的任务（三种接口通用）
+
+[取消任务联调说明与验收用例](./HAPPYWAN_CANCEL_TEST.zh_CN.md)
+
+`POST /api/v1/tasks/{task_id}/cancel`
+
+使用提交时网关返回的 `output.task_id` 或 `id`。只需携带 API Key，无需请求体和 `X-DashScope-Async`。
+
+```bash
+curl -X POST "https://gateway.ai.shilijia.xyz/api/v1/tasks/${TASK_ID}/cancel" \
+  -H "Authorization: Bearer ${API_KEY}"
+```
+
+取消请求成功时返回 HTTP 200 和 `{"request_id":"req_cancel"}`。使用原查询接口确认最终状态。百炼原生返回 `CANCELED`，通用视频的 `data.status` 为 `failed` 或 `FAILURE`，OpenAI 兼容接口的 `status` 为 `failed`。这两种接口需结合取消回执和退款记录核对。网关在后台确认取消后退回预扣额度。
+
+已开始生成或已结束的未取消任务返回 HTTP 400（`UnsupportedOperation`）。重复请求已确认取消的任务不会重复退款。若返回 HTTP 502，取消结果未确认，请先查询原任务状态。
 
 ## 1. 百炼原生
 

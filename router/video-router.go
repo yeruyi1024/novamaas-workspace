@@ -42,6 +42,7 @@ func SetVideoRouter(router *gin.Engine) {
 	native := router.Group("", middleware.RouteTag("relay"), middleware.BodyStorageCleanup(), middleware.DashScopeVideo(), middleware.SystemPerformanceCheck(), middleware.TokenAuth())
 	native.POST(constant.DashScopeVideoPath, middleware.ModelRequestRateLimit(), middleware.Distribute(), controller.RelayTask)
 	native.GET(constant.DashScopeTasksPath+":task_id", controller.DashScopeTaskFetch)
+	native.POST(constant.DashScopeTasksPath+":task_id/cancel", controller.CancelHappyWanTask)
 
 	// Fire Ark native async content-generation API. These routes deliberately
 	// stay outside /v1 so only ChannelTypeVolcNative can serve them.

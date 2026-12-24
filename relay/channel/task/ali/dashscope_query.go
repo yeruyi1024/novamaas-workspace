@@ -34,6 +34,16 @@ type taskReply struct {
 var dashScopeReplies = hot.NewHotCache[string, taskReply](hot.LRU, 1024).WithTTL(3 * time.Second).Build()
 var dashScopeQueries singleflight.Group
 
+func queryCacheKey(uri, key, proxy string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(uri+"\x00"+key+"\x00"+proxy)))
+}
+
+// Drop the pending snapshot so the next poll can confirm cancellation and refund.
+func InvalidateDashScopeTask(base, key, id, proxy string) {
+	uri := strings.TrimRight(base, "/") + constant.DashScopeTasksPath + id
+	dashScopeReplies.Delete(queryCacheKey(uri, key, proxy))
+}
+
 // FetchDashScopeTask coalesces dashboard, API and worker lookups. Each caller
 // gets an independent body. Never cache HTTP errors or unidentified results.
 func FetchDashScopeTask(base, key, id, proxy string, realtime bool) (*http.Response, error) {
@@ -41,7 +51,7 @@ func FetchDashScopeTask(base, key, id, proxy string, realtime bool) (*http.Respo
 		return nil, fmt.Errorf("invalid DashScope task ID")
 	}
 	uri := strings.TrimRight(base, "/") + constant.DashScopeTasksPath + id
-	cacheKey := fmt.Sprintf("%x", sha256.Sum256([]byte(uri+"\x00"+key+"\x00"+proxy)))
+	cacheKey := queryCacheKey(uri, key, proxy)
 	value, err, _ := dashScopeQueries.Do(cacheKey, func() (any, error) {
 		if hit, ok, _ := dashScopeReplies.Get(cacheKey); ok {
 			return hit, nil

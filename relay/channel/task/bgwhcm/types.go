@@ -350,7 +350,9 @@ func SanitizeJobResponse(publicTaskID string, respBody []byte) []byte {
 			}
 			sanitized.Resolution, _ = billing_setting.NormalizeVideoResolution(job.Resolution)
 		}
-		if sanitized.Status == "failed" {
+		if strings.EqualFold(item.Status, "canceled") || strings.EqualFold(item.Status, "cancelled") {
+			sanitized.ErrorCode, sanitized.Error = "task_canceled", "task canceled"
+		} else if sanitized.Status == "failed" {
 			code, msg := extractErrorCodeAndMessage(item.Error, item.ErrorCode, item.Message)
 			if code != "" && !looksLikeBillingOrBalanceLeak(code) {
 				sanitized.ErrorCode = code
