@@ -75,17 +75,18 @@ export function getDisplayGroupRatio(
     ? model.enable_groups
     : []
   const groupRatio = model.group_ratio || {}
+  const timeMultiplier = model.timeMultiplier ?? 1
 
   if (
     selectedGroup &&
     selectedGroup !== FILTER_ALL &&
     modelEnableGroups.includes(selectedGroup)
   ) {
-    return getConfiguredGroupRatio(groupRatio, selectedGroup)
+    return getConfiguredGroupRatio(groupRatio, selectedGroup) * timeMultiplier
   }
 
   if (modelEnableGroups.length === 0) {
-    return 1
+    return timeMultiplier
   }
 
   let minRatio = Number.POSITIVE_INFINITY
@@ -101,7 +102,7 @@ export function getDisplayGroupRatio(
     }
   }
 
-  return minRatio === Number.POSITIVE_INFINITY ? 1 : minRatio
+  return (minRatio === Number.POSITIVE_INFINITY ? 1 : minRatio) * timeMultiplier
 }
 
 /**

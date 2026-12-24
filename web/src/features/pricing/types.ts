@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { WeeklySchedule } from '@/lib/weekly-schedule'
 // ----------------------------------------------------------------------------
 // Pricing Types
 // ----------------------------------------------------------------------------
@@ -68,6 +69,8 @@ export type PricingModel = {
   billing_expr?: string
   /** Per-second video pricing configuration (output + optional input reference video) */
   video_pricing?: VideoPricingConfig
+  time_pricing?: WeeklySchedule
+  timeMultiplier?: number
   /** Pricing version returned by backend, useful for cache busting */
   pricing_version?: string
   /**

@@ -88,7 +88,7 @@ function getGroupRatio(other: LogOtherData | null): number | null {
     return userGroupRatio
   }
 
-  const groupRatio = other?.group_ratio
+  const groupRatio = other?.time_price?.base_group_ratio ?? other?.group_ratio
   if (groupRatio != null && groupRatio !== 1 && Number.isFinite(groupRatio)) {
     return groupRatio
   }
@@ -266,7 +266,7 @@ function buildTypeDetailSegments(
       }
     } else {
       const userGroupRatio = other.user_group_ratio
-      const groupRatio = other.group_ratio
+      const groupRatio = other.time_price?.base_group_ratio ?? other.group_ratio
       const isUserGroup =
         userGroupRatio != null &&
         Number.isFinite(userGroupRatio) &&
@@ -284,6 +284,11 @@ function buildTypeDetailSegments(
     }
   }
 
+  if (other.time_price) {
+    segments.push({
+      text: `${t('Time-based pricing')} ×${other.time_price.multiplier}`,
+    })
+  }
   if (other.is_system_prompt_overwritten) {
     segments.push({
       text: t('System Prompt Override'),

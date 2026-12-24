@@ -592,7 +592,7 @@ function PriceSection(props: {
     showRechargePrice: props.showRechargePrice,
     priceRate: props.priceRate,
     usdExchangeRate: props.usdExchangeRate,
-    groupRatioMultiplier: 1,
+    groupRatioMultiplier: props.model.timeMultiplier ?? 1,
   })
 
   const primaryPriceTypes: { label: string; type: PriceType }[] = [
@@ -642,7 +642,7 @@ function PriceSection(props: {
       showRechargePrice: props.showRechargePrice,
       priceRate: props.priceRate,
       usdExchangeRate: props.usdExchangeRate,
-      groupRatio: 1,
+      groupRatio: props.model.timeMultiplier ?? 1,
     }
     return (
       <section>
@@ -666,7 +666,8 @@ function PriceSection(props: {
                   className:
                     'text-muted-foreground py-2 text-[10px] font-medium tracking-wider uppercase',
                   cellClassName: 'py-2.5 font-medium',
-                  cell: (row) => (row.isDefault ? t('Default') : row.resolution),
+                  cell: (row) =>
+                    row.isDefault ? t('Default') : row.resolution,
                 },
                 {
                   id: 'output',
@@ -991,12 +992,12 @@ function GroupPricingSection(props: {
         <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
         <div className='space-y-3'>
           {availableGroups.map((group) => {
-            const ratio = props.groupRatio[group] || 1
+            const ratio = props.groupRatio[group] ?? 1
             const formatOpts = {
               showRechargePrice,
               priceRate: props.priceRate,
               usdExchangeRate: props.usdExchangeRate,
-              groupRatio: ratio,
+              groupRatio: ratio * (props.model.timeMultiplier ?? 1),
             }
             return (
               <div key={group} className='overflow-hidden rounded-lg border'>
@@ -1082,11 +1083,11 @@ function GroupPricingSection(props: {
       showRechargePrice,
       priceRate: props.priceRate,
       usdExchangeRate: props.usdExchangeRate,
-      groupRatioMultiplier: 1,
+      groupRatioMultiplier: props.model.timeMultiplier ?? 1,
     })
     const formattedPricesByGroup = new Map(
       availableGroups.map((group) => {
-        const ratio = props.groupRatio[group] || 1
+        const ratio = props.groupRatio[group] ?? 1
         return [
           group,
           getDynamicFormattedPricesByTier(dynamicTiers, {
@@ -1094,7 +1095,7 @@ function GroupPricingSection(props: {
             showRechargePrice,
             priceRate: props.priceRate,
             usdExchangeRate: props.usdExchangeRate,
-            groupRatioMultiplier: ratio,
+            groupRatioMultiplier: ratio * (props.model.timeMultiplier ?? 1),
           }),
         ] as const
       })
@@ -1106,7 +1107,7 @@ function GroupPricingSection(props: {
         <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
         <div className='space-y-3'>
           {availableGroups.map((group) => {
-            const ratio = props.groupRatio[group] || 1
+            const ratio = props.groupRatio[group] ?? 1
             const formattedPricesByTier =
               formattedPricesByGroup.get(group) ??
               new Map<DynamicPricingTier, Map<string, string>>()
@@ -1202,7 +1203,7 @@ function GroupPricingSection(props: {
             header: t('Ratio'),
             className: thClass,
             cellClassName: 'text-muted-foreground py-2.5 font-mono',
-            cell: (group) => `${props.groupRatio[group] || 1}x`,
+            cell: (group) => `${props.groupRatio[group] ?? 1}x`,
           },
           ...(isTokenBased
             ? [

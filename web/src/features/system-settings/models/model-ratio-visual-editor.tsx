@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+
 import type {
   ColumnFiltersState,
   OnChangeFn,
@@ -50,6 +51,7 @@ import { Button } from '@/components/ui/button'
 import { combineBillingExpr } from '@/features/pricing/lib/billing-expr'
 import type { VideoPricingConfig } from '@/features/pricing/types'
 import { useMediaQuery } from '@/hooks'
+import type { WeeklySchedule } from '@/lib/weekly-schedule'
 
 import { safeJsonParse } from '../utils/json-parser'
 import type { PricingMode } from './model-pricing-core'
@@ -79,6 +81,7 @@ type ModelRatioVisualEditorProps = {
   savedBillingMode: string
   savedBillingExpr: string
   savedVideoPricing: string
+  savedTimePricing: string
   modelPrice: string
   modelRatio: string
   cacheRatio: string
@@ -90,6 +93,7 @@ type ModelRatioVisualEditorProps = {
   billingMode: string
   billingExpr: string
   videoPricing: string
+  timePricing: string
   candidateModelNames?: string[]
   candidateModelsLoading?: boolean
   filterMode?: 'all' | 'unset'
@@ -120,6 +124,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
     savedBillingMode,
     savedBillingExpr,
     savedVideoPricing,
+    savedTimePricing,
     modelPrice,
     modelRatio,
     cacheRatio,
@@ -131,6 +136,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
     billingMode,
     billingExpr,
     videoPricing,
+    timePricing,
     candidateModelNames,
     candidateModelsLoading,
     filterMode = 'all',
@@ -206,6 +212,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
       billingMode: savedBillingMode,
       billingExpr: savedBillingExpr,
       videoPricing: savedVideoPricing,
+      timePricing: savedTimePricing,
     })
     const draftRows = buildModelSnapshots({
       modelPrice,
@@ -219,6 +226,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
       billingMode,
       billingExpr,
       videoPricing,
+      timePricing,
     })
 
     const savedByName = new Map(savedRows.map((row) => [row.name, row]))
@@ -263,6 +271,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
     savedBillingMode,
     savedBillingExpr,
     savedVideoPricing,
+    savedTimePricing,
     modelPrice,
     modelRatio,
     cacheRatio,
@@ -274,6 +283,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
     billingMode,
     billingExpr,
     videoPricing,
+    timePricing,
   ])
 
   const modeCounts = useMemo(
@@ -326,6 +336,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
         billingExpr: editableModel.billingExpr,
         requestRuleExpr: editableModel.requestRuleExpr,
         videoPricing: editableModel.videoPricing,
+        timePricing: editableModel.timePricing,
       })
       setEditorOpen(true)
       if (isMobile) setSheetOpen(true)
@@ -396,6 +407,10 @@ const ModelRatioVisualEditorComponent = forwardRef<
         billingExpr,
         { fallback: {}, silent: true }
       )
+      const timePricingMap = safeJsonParse<Record<string, WeeklySchedule>>(
+        timePricing,
+        { fallback: {}, silent: true }
+      )
       const videoPricingMap = safeJsonParse<Record<string, VideoPricingConfig>>(
         videoPricing,
         { fallback: {}, silent: true }
@@ -412,6 +427,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
       delete billingModeMap[name]
       delete billingExprMap[name]
       delete videoPricingMap[name]
+      delete timePricingMap[name]
 
       onChange('ModelPrice', JSON.stringify(priceMap, null, 2))
       onChange('ModelRatio', JSON.stringify(ratioMap, null, 2))
@@ -431,6 +447,10 @@ const ModelRatioVisualEditorComponent = forwardRef<
       onChange(
         'billing_setting.billing_expr',
         JSON.stringify(billingExprMap, null, 2)
+      )
+      onChange(
+        'billing_setting.time_pricing',
+        JSON.stringify(timePricingMap, null, 2)
       )
       onChange(
         'billing_setting.video_pricing',
@@ -455,6 +475,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
       billingMode,
       billingExpr,
       videoPricing,
+      timePricing,
       onChange,
       editData,
     ]
@@ -546,6 +567,10 @@ const ModelRatioVisualEditorComponent = forwardRef<
         billingExpr,
         { fallback: {}, silent: true }
       )
+      const timePricingMap = safeJsonParse<Record<string, WeeklySchedule>>(
+        timePricing,
+        { fallback: {}, silent: true }
+      )
       const videoPricingMap = safeJsonParse<Record<string, VideoPricingConfig>>(
         videoPricing,
         { fallback: {}, silent: true }
@@ -573,7 +598,9 @@ const ModelRatioVisualEditorComponent = forwardRef<
         delete billingModeMap[name]
         delete billingExprMap[name]
         delete videoPricingMap[name]
+        delete timePricingMap[name]
 
+        if (data.timePricing) timePricingMap[name] = data.timePricing
         if (data.billingMode === 'video_per_second') {
           if (data.videoPricing) {
             billingModeMap[name] = 'video_per_second'
@@ -633,6 +660,10 @@ const ModelRatioVisualEditorComponent = forwardRef<
         JSON.stringify(billingExprMap, null, 2)
       )
       onChange(
+        'billing_setting.time_pricing',
+        JSON.stringify(timePricingMap, null, 2)
+      )
+      onChange(
         'billing_setting.video_pricing',
         JSON.stringify(videoPricingMap, null, 2)
       )
@@ -649,6 +680,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
       billingMode,
       billingExpr,
       videoPricing,
+      timePricing,
       onChange,
     ]
   )
@@ -887,6 +919,8 @@ export const ModelRatioVisualEditor = memo(
       prevProps.savedAudioCompletionRatio ===
         nextProps.savedAudioCompletionRatio &&
       prevProps.savedBillingMode === nextProps.savedBillingMode &&
+      prevProps.savedTimePricing === nextProps.savedTimePricing &&
+      prevProps.timePricing === nextProps.timePricing &&
       prevProps.savedBillingExpr === nextProps.savedBillingExpr &&
       prevProps.modelPrice === nextProps.modelPrice &&
       prevProps.modelRatio === nextProps.modelRatio &&

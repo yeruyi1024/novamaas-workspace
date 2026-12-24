@@ -16,9 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+
 import { useTranslation } from 'react-i18next'
 
 import { StatusBadge, type StatusVariant } from '@/components/status-badge'
+import { ScheduleSummary } from '@/components/weekly-schedule'
 
 import { isDynamicPricingModel } from '../lib/dynamic-price'
 import { isTokenBasedModel } from '../lib/model-helpers'
@@ -47,12 +49,18 @@ export function ModelBillingModeBadge(props: ModelBillingModeBadgeProps) {
   }
 
   return (
-    <StatusBadge
-      label={label}
-      variant={variant}
-      copyable={false}
-      size='sm'
-      className={props.className}
-    />
+    <>
+      {' '}
+      <StatusBadge
+        label={label}
+        variant={variant}
+        copyable={false}
+        size='sm'
+        className={props.className}
+      />
+      {props.model.time_pricing?.enabled && (
+        <ScheduleSummary pricing schedule={props.model.time_pricing} />
+      )}
+    </>
   )
 }

@@ -16,10 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+
 import { useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
 
+import { useCurrentMinute } from '@/hooks/use-current-minute'
 import { useStatus } from '@/hooks/use-status'
+import { currentWindow } from '@/lib/weekly-schedule'
 
 import { getPricing } from '../api'
 
@@ -42,6 +45,9 @@ export function usePricingData() {
     [status?.usd_exchange_rate, priceRate]
   )
 
+  const now = useCurrentMinute(
+    !!data?.data?.some((m) => m.time_pricing?.enabled)
+  )
   const models = useMemo(() => {
     if (!data?.data || !data?.vendors) return []
 
@@ -58,9 +64,10 @@ export function usePricingData() {
         vendor_icon: vendor?.icon,
         vendor_description: vendor?.description,
         group_ratio: data.group_ratio,
+        timeMultiplier: currentWindow(model.time_pricing, now)?.multiplier ?? 1,
       }
     })
-  }, [data])
+  }, [data, now])
 
   return {
     models,

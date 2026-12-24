@@ -321,7 +321,23 @@ function BillingBreakdown(props: {
 
   const userGR = other.user_group_ratio
   const isUserGR = userGR != null && Number.isFinite(userGR) && userGR !== -1
-  const effectiveGR = isUserGR ? userGR : other.group_ratio
+  const effectiveGR =
+    other.time_price?.base_group_ratio ??
+    (isUserGR ? userGR : other.group_ratio)
+  if (other.time_price) {
+    const rate = other.time_price
+    rows.push({
+      label: t('Time-based pricing'),
+      value: [
+        rate.name,
+        `${rate.start}–${rate.end}`,
+        rate.timezone,
+        `×${rate.multiplier}`,
+      ]
+        .filter(Boolean)
+        .join(' '),
+    })
+  }
   if (effectiveGR != null && Number.isFinite(effectiveGR)) {
     rows.push({
       label: isUserGR ? t('User Exclusive Ratio') : t('Group Ratio'),
