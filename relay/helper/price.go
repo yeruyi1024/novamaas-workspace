@@ -2,11 +2,11 @@ package helper
 
 import (
 	"fmt"
-	"github.com/shopspring/decimal"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
@@ -18,6 +18,7 @@ import (
 	hosttypes "github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 )
 
 func modelPriceNotConfiguredError(modelName string, userId int) error {
@@ -71,12 +72,16 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 
 	// Freeze the time window once, including an unmatched window. A retry
 	// may change the underlying group but must never compound the time rate.
-	if !relayInfo.TimePricingResolved {
-		if relayInfo.StartTime.IsZero() {
-			relayInfo.StartTime = time.Now()
+	if relayInfo.PricingTime.IsZero() {
+		at := common.GetContextKeyTime(ctx, constant.ContextKeyRequestReceivedTime)
+		if at.IsZero() {
+			at = relayInfo.StartTime
 		}
-		relayInfo.TimePrice = billing_setting.MatchTimePrice(relayInfo.OriginModelName, relayInfo.StartTime)
-		relayInfo.TimePricingResolved = true
+		if at.IsZero() {
+			at = time.Now()
+		}
+		relayInfo.PricingTime = at
+		relayInfo.TimePrice = billing_setting.MatchTimePrice(relayInfo.OriginModelName, at)
 	}
 	if price := relayInfo.TimePrice; price != nil {
 		price.BaseGroupRatio = groupRatioInfo.GroupRatio
@@ -301,7 +306,7 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, promptT
 		return hosttypes.PriceData{}, err
 	}
 
-	requestInput.At = info.StartTime
+	requestInput.At = info.PricingTime
 	rawCost, trace, err := billingexpr.RunExprWithRequest(exprStr, billingexpr.TokenParams{
 		P:   float64(promptTokens),
 		C:   float64(estimatedCompletionTokens),

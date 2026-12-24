@@ -1,12 +1,13 @@
 package model
 
 import (
+	"testing"
+	"time"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/schedule"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"testing"
-	"time"
 )
 
 func TestChannelAvailabilityBeforePriority(t *testing.T) {
@@ -15,8 +16,8 @@ func TestChannelAvailabilityBeforePriority(t *testing.T) {
 	t.Cleanup(func() {
 		channelsIDM, group2model2channels, channel2advancedCustomConfig = oldChannels, oldGroups, oldConfigs
 	})
-	tomorrow := (time.Now().UTC().Weekday() + 2) % 7
-	closed := &schedule.Weekly{Enabled: true, Timezone: "UTC", Rules: []schedule.Rule{{Weekdays: []time.Weekday{tomorrow}, Start: "00:00", End: "24:00"}}}
+	closedDay := (time.Now().UTC().Weekday() + 2) % 7
+	closed := &schedule.Weekly{Enabled: true, Timezone: "UTC", Rules: []schedule.Rule{{Weekdays: []time.Weekday{closedDay}, Start: "00:00", End: "24:00"}}}
 	for i := int64(1); i <= 3; i++ {
 		ch := Channel{Name: "scheduled", Key: "test", Group: "default", Models: "kimi", Status: common.ChannelStatusEnabled, Priority: common.GetPointer(i)}
 		if i == 3 {

@@ -114,7 +114,7 @@ func GetChannel(group string, model string, retry int, requestPath string) (*Cha
 // model for the DB (non-memory-cache) selection path. Only Advanced Custom
 // (type 58) channels are checked against their configured routes. Volc Native
 // routes and channels are isolated from compatible channel types. When
-// requestPath is empty, filtering is skipped.
+// requestPath is empty, only availability is checked.
 func filterAbilitiesByRequestPathAndModel(abilities []Ability, requestPath string, model string) ([]Ability, error) {
 	if len(abilities) == 0 {
 		return abilities, nil

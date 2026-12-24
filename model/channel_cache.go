@@ -211,7 +211,7 @@ func GetRandomSatisfiedChannel(group string, model string, retry int, requestPat
 // filterChannelsByRequestPathAndModel restricts candidates by request path and
 // model. Advanced Custom channels are checked against their configured routes;
 // Volc Native routes and channels are isolated from compatible channel types.
-// When requestPath is empty (non-relay callers) filtering is skipped.
+// An empty requestPath skips only path checks, never availability.
 // Caller must hold channelSyncLock (read lock). The cached slice is never mutated.
 func filterChannelsByRequestPathAndModel(channels []int, requestPath string, model string) []int {
 	if len(channels) == 0 {

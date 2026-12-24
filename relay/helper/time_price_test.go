@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -33,12 +34,24 @@ func TestTimePriceFrozenAcrossRetriesAndSettlement(t *testing.T) {
 	require.NoError(t, billing_setting.ValidateTimePricingJSON(rules))
 	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{billing_setting.TimePricingOptionKey: rules}))
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-	info := &relaycommon.RelayInfo{OriginModelName: "scheduled-test", UsingGroup: "scheduled", UserGroup: "scheduled", StartTime: time.Date(2026, 12, 20, 23, 59, 0, 0, time.UTC), BillingRequestInput: &billingexpr.RequestInput{}}
+	received := time.Date(2026, 12, 20, 23, 59, 0, 0, time.UTC)
+	common.SetContextKey(ctx, constant.ContextKeyRequestReceivedTime, received)
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "scheduled-test", UsingGroup: "scheduled", UserGroup: "scheduled",
+		StartTime: received.Add(time.Minute), BillingRequestInput: &billingexpr.RequestInput{},
+	}
 	price, err := ModelPriceHelperPerCall(ctx, info)
 	require.NoError(t, err)
 	require.NotNil(t, info.TimePrice)
 	assert.Equal(t, common.QuotaFromFloat(0.008*common.QuotaPerUnit), price.Quota)
 	assert.Equal(t, 0.8, info.TimePrice.BaseGroupRatio)
+	info.ChannelMeta = &relaycommon.ChannelMeta{CostDiscount: "0.3"}
+	info.PriceData = price
+	cost := service.BuildCostAccountingInputForSaleQuota(info, price.Quota)
+	require.NotNil(t, cost)
+	assert.Equal(t, "10000.000000", cost.CostBasisQuota)
+	assert.Equal(t, int64(3000), cost.CostQuota)
+
 	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
 		billing_setting.TimePricingOptionKey: "{}",
 		billing_setting.BillingModeOptionKey: `{"scheduled-test":"tiered_expr"}`,
