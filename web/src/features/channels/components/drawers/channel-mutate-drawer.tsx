@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
@@ -108,6 +109,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { ScheduleEditor } from '@/components/weekly-schedule'
 import {
   SecureVerificationDialog,
   useSecureVerification,
@@ -351,6 +353,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     values.remark?.trim() ||
     values.priority ||
     values.weight ||
+    values.availability?.enabled ||
     values.cost_discount?.trim() ||
     values.proxy?.trim() ||
     values.system_prompt?.trim() ||
@@ -3760,6 +3763,16 @@ export function ChannelMutateDrawer({
                               />
                             </div>
 
+                            <FormField
+                              control={form.control}
+                              name='availability'
+                              render={({ field }) => (
+                                <ScheduleEditor
+                                  value={field.value}
+                                  onChange={field.onChange}
+                                />
+                              )}
+                            />
                             {canViewFinancialAccounting && (
                               <FormField
                                 control={form.control}
@@ -4372,7 +4385,9 @@ export function ChannelMutateDrawer({
                                     <FormItem className='flex items-center justify-between gap-4 px-4 py-3'>
                                       <div className='space-y-0.5'>
                                         <FormLabel>
-                                          {t('Return task_id compatibility field')}
+                                          {t(
+                                            'Return task_id compatibility field'
+                                          )}
                                         </FormLabel>
                                         <FormDescription>
                                           {t(
