@@ -21,6 +21,7 @@ import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { GroupBadge } from '@/components/group-badge'
+import { ScheduleSummary } from '@/components/weekly-schedule'
 import { cn } from '@/lib/utils'
 
 import { CHANNEL_STATUS } from '../constants'
@@ -120,6 +121,11 @@ function ChannelCardComponent({
                 </div>
               )}
               {nameCell}
+              {!isTagRow &&
+                row.original.status === CHANNEL_STATUS.ENABLED &&
+                row.original.availability?.enabled && (
+                  <ScheduleSummary schedule={row.original.availability} />
+                )}
             </div>
             <div className='min-w-0'>
               <div className={cn('mb-1', labelClass)}>

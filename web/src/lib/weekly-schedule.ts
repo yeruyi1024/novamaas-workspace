@@ -1,6 +1,8 @@
 import { t } from 'i18next'
 import { z } from 'zod'
 
+import { toIntlLocale } from '@/i18n/languages'
+
 export const weeklySchema = z.object({
   enabled: z.boolean(),
   timezone: z.string(),
@@ -113,8 +115,11 @@ export function currentWindow(schedule: WeeklySchedule | undefined, now: Date) {
 }
 
 export function weekdayLabel(day: number, locale: string) {
-  return new Date(Date.UTC(2023, 0, 1 + day)).toLocaleDateString(locale, {
-    weekday: 'short',
-    timeZone: 'UTC',
-  })
+  return new Date(Date.UTC(2023, 0, 1 + day)).toLocaleDateString(
+    toIntlLocale(locale),
+    {
+      weekday: 'short',
+      timeZone: 'UTC',
+    }
+  )
 }

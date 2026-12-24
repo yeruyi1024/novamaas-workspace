@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 
-import { currentWindow, scheduleError } from '../weekly-schedule'
+import { currentWindow, scheduleError, weekdayLabel } from '../weekly-schedule'
 
 const windowRule = {
   start: '22:00',
@@ -45,4 +45,7 @@ it('rejects invalid zones and prices without treating zero as a free period', ()
     )
   ).toMatch(/Multiplier/)
   expect(scheduleError(schedule, true)).toBeUndefined()
+})
+it('formats Monday using the Chinese language identifier used by the dashboard', () => {
+  expect(weekdayLabel(1, 'zhCN')).toBe('周一')
 })
