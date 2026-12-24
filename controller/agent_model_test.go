@@ -4,10 +4,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/schedule"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -79,6 +81,17 @@ func TestAgentAvailableModelsAndRelayAccess(t *testing.T) {
 	allowed, err := AgentModelAllowed(c, token, "chat-a", "openai")
 	require.NoError(t, err)
 	assert.True(t, allowed)
+	// Discovery hides closed channels. A retry still needs the authorized
+	// list, but cannot use an ID until the channel opens.
+	closed := &schedule.Weekly{Enabled: true, Timezone: "UTC", Rules: []schedule.Rule{{
+		Weekdays: []time.Weekday{(time.Now().UTC().Weekday() + 2) % 7}, Start: "00:00", End: "24:00",
+	}}}
+	require.NoError(t, db.Model(&model.Channel{Id: 1}).Updates(&model.Channel{Availability: closed}).Error)
+	assert.Empty(t, request())
+	ch, err := model.GetAgentChannel([]int{1}, "default", "chat-a", 0, "/v1/chat/completions")
+	require.NoError(t, err)
+	assert.Nil(t, ch)
+	require.NoError(t, db.Model(&model.Channel{Id: 1}).Update("availability", nil).Error)
 	ordinary := *token
 	ordinary.SystemType = nil
 	allowed, err = AgentModelAllowed(c, &ordinary, "chat-a", "openai")

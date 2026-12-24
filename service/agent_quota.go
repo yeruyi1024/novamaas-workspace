@@ -18,12 +18,13 @@ type AgentCreditItem struct {
 }
 
 type AgentQuotaView struct {
-	CreditItems        []AgentCreditItem `json:"-"`
-	PlanName           string            `json:"planName"`
-	SubscriptionStatus string            `json:"subscriptionStatus"`
-	CreditsLimit       float64           `json:"creditsLimit"`
-	CreditsUsed        float64           `json:"creditsUsed"`
-	CreditsRemaining   float64           `json:"creditsRemaining"`
+	MediaGenerationEntitled bool              `json:"mediaGenerationEntitled"`
+	CreditItems             []AgentCreditItem `json:"-"`
+	PlanName                string            `json:"planName"`
+	SubscriptionStatus      string            `json:"subscriptionStatus"`
+	CreditsLimit            float64           `json:"creditsLimit"`
+	CreditsUsed             float64           `json:"creditsUsed"`
+	CreditsRemaining        float64           `json:"creditsRemaining"`
 }
 
 // AgentQuotaAmount converts a settled total (including F1's trace total) once.
@@ -37,19 +38,22 @@ func agentDisplayAmount(quota decimal.Decimal) float64 {
 	if !operation_setting.IsCurrencyDisplay() {
 		return quota.InexactFloat64()
 	}
-	rate := operation_setting.GetUsdToCurrencyRate(operation_setting.USDExchangeRate)
+	rate := operation_setting.GetUsdToCurrencyRate(operation_setting.ModelExchangeRate())
 	return quota.Mul(decimal.NewFromFloat(rate)).Div(decimal.NewFromFloat(common.QuotaPerUnit)).InexactFloat64()
 }
 
-// AgentQuota reads wallet and subscription balances only. Section 11's provisional
-// display policy never changes the funding source or the settlement order.
-func AgentQuota(user *model.User) (AgentQuotaView, error) {
+// AgentQuota caps the desktop balance without changing plan details or settlement.
+func AgentQuota(user *model.User, token *model.Token) (AgentQuotaView, error) {
 	active, err := model.GetAllActiveUserSubscriptions(user.Id)
 	if err != nil {
 		return AgentQuotaView{}, err
 	}
 	quota := AgentQuotaView{SubscriptionStatus: "free", CreditItems: []AgentCreditItem{}}
 	pref := common.NormalizeBillingPreference(user.GetSetting().BillingPreference)
+	if len(active) == 0 {
+		// A wallet has no billing period. Match the console's account-wide usage.
+		quota.CreditsUsed = AgentQuotaAmount(int64(user.UsedQuota))
+	}
 	includeWallet := pref != "subscription_only"
 	remaining := decimal.Zero
 	titles := make(map[int]string)
@@ -98,6 +102,10 @@ func AgentQuota(user *model.User) (AgentQuotaView, error) {
 	if includeWallet {
 		remaining = remaining.Add(decimal.NewFromInt(int64(user.Quota)))
 	}
-	quota.CreditsRemaining = agentDisplayAmount(remaining)
+	if !token.UnlimitedQuota {
+		remaining = decimal.Min(remaining, decimal.NewFromInt(int64(token.RemainQuota)))
+	}
+	quota.CreditsRemaining = agentDisplayAmount(decimal.Max(decimal.Zero, remaining))
+	quota.MediaGenerationEntitled = token.Status == common.TokenStatusEnabled && (token.ExpiredTime == -1 || token.ExpiredTime >= common.GetTimestamp()) && quota.CreditsRemaining > 0
 	return quota, nil
 }

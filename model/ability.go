@@ -61,15 +61,26 @@ func GetAllEnableAbilities() []Ability {
 	return abilities
 }
 
-// Select the retry priority only after excluding unavailable routes.
-func GetChannel(group string, model string, retry int, requestPath string) (*Channel, error) {
+func GetChannel(group, name string, retry int, path string) (*Channel, error) {
+	return getChannelForAbilities(DB, group, name, retry, path)
+}
+
+func GetAgentChannel(ids []int, group, name string, retry int, path string) (*Channel, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return getChannelForAbilities(DB.Where("channel_id IN ?", ids), group, name, retry, path)
+}
+
+// Restrict the authorized channels by path and time before selecting a priority.
+func getChannelForAbilities(scope *gorm.DB, group, name string, retry int, path string) (*Channel, error) {
 	var abilities []Ability
-	err := DB.Where(commonGroupCol+" = ? AND model = ? AND enabled = ?", group, model, true).
+	err := scope.Where(commonGroupCol+" = ? AND model = ? AND enabled = ?", group, name, true).
 		Order("COALESCE(priority, 0) DESC, weight DESC").Find(&abilities).Error
 	if err != nil {
 		return nil, err
 	}
-	abilities, err = filterAbilitiesByRequestPathAndModel(abilities, requestPath, model)
+	abilities, err = filterAbilitiesByRequestPathAndModel(abilities, path, name)
 	if err != nil {
 		return nil, err
 	}

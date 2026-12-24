@@ -284,6 +284,12 @@ func RelayVolcNativeTaskDelete(c *gin.Context) {
 		return
 	}
 
+	if c.GetBool("agent_cancel") && resp.StatusCode == http.StatusAccepted {
+		view := agentTaskView(task, "video")
+		view["metadata"].(gin.H)["cancel_pending"] = true
+		c.JSON(202, view)
+		return
+	}
 	previousStatus := task.Status
 	task.Status = model.TaskStatusFailure
 	task.Progress = "100%"
@@ -308,6 +314,10 @@ func RelayVolcNativeTaskDelete(c *gin.Context) {
 	}
 	if isVolcNativeTaskTerminal(task.Status) {
 		storageService.ScheduleTaskCleanup(task.TaskID, common.GetTimestamp())
+	}
+	if c.GetBool("agent_cancel") {
+		c.JSON(200, agentTaskView(task, "video"))
+		return
 	}
 	c.Data(http.StatusOK, "application/json", buildVolcNativeTaskResponse(task, volcNativeTaskIDCompat(task, map[int]bool{})))
 }

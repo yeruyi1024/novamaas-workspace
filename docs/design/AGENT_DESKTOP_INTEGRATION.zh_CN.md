@@ -1,4 +1,4 @@
-# NovaMaaS Agent 桌面端接入设计与开发分工
+wo# NovaMaaS Agent 桌面端接入设计与开发分工
 
 **实施范围**　novapath 个人账号、浏览器授权、内置模型、双协议推理和轮次用量。本文覆盖完整接入方案，各模块的交付进度见下表。
 
@@ -6,15 +6,16 @@
 | --- | --- |
 | A、B | 已实现专属 Key、授权码换票、独立桌面会话、刷新与退出 |
 | C | 已提供资料、额度和摘要查询。纯钱包暂以 `creditsLimit=0` 表示没有周期上限，待确认项见第 11 节 |
-| D | 已保留可用模型和价格目录路径，暂时返回 HTTP 404。实际目录和预设解析待实现 |
-| E、F | 推理代理、会话标题和轮次用量待实现 |
-| G | 已在原登录页接入授权回跳。令牌管理页的标签及操作限制待实现，后端已强制校验 |
+| D | 已实现可用模型和价格目录。首版仅下发真实模型，预设解析返回未启用提示 |
+| E | 已接入 OpenAI 和 Anthropic 推理、专属 Key 权限校验、渠道分发、计费和请求追踪，待真实客户端联调 |
+| F | 已实现会话标题按版本同步、按 Trace 查询请求及消费日志，待真实客户端联调 |
+| G | 已在原登录页接入授权回跳。Agent 设置独立管理专属 Key，API 密钥页仅管理普通 Key |
 
-**协议基线**　LobsterAI 仓库的 `docs/server-integration/novamaas-api.md` 和 `docs/server-integration/novamaas-openapi.yaml`（OpenAPI 3.0.3，接口版本 2.1.0）。沿用全部 13 条客户端接口的路径、方法、请求头、字段、类型和响应格式。下文另列的 Web 授权接口只供控制台使用。
+**协议基线**　LobsterAI 仓库的 `docs/server-integration/novamaas-api.md` 和 `docs/server-integration/novamaas-openapi.yaml`（OpenAPI 3.0.3，接口版本 2.1.0）。沿用全部 13 条客户端接口的路径、方法、请求头、字段、类型和响应格式。下文另列的 Web 授权和设置接口只供控制台使用。
 
 ## 1. 用户如何使用桌面端
 
-用户用已有 NovaMaaS 账号登录 novapath，直接选模型、发消息、查看每轮费用。用户无需先到控制台复制密钥。管理员继续使用现有分组和渠道管理模型，用户可以在控制台的令牌管理页限制桌面端可用的模型和消费额度。
+用户用已有 NovaMaaS 账号登录 novapath，直接选模型、发消息、查看每轮费用。用户无需先到控制台复制密钥。管理员继续使用现有分组和渠道管理模型，用户可以在控制台的「我的 Agent」页限制桌面端可用的模型和消费额度。
 
 ### 1.1 从登录到查看消费
 
@@ -22,8 +23,8 @@
 
 | 用户动作 | 客户端与服务端的交互 | 用户可观察的结果 |
 | --- | --- | --- |
-| 在桌面端点登录 | 浏览器完成登录和授权，桌面端用一次性授权码换取登录凭证。服务端首次登录时创建专属 Key，之后复用 | 用户进入原账号。控制台可见带 Agent 标签的令牌 |
-| 打开个人资料 | 服务端读取账号、钱包和订阅，把结果转换为桌面端已有的字段 | 余额数值为 50。10 是桌面端的额外消费上限 |
+| 在桌面端点登录 | 浏览器完成登录和授权，桌面端用一次性授权码换取登录凭证。服务端获取或创建专属 Key | 用户进入原账号。可在控制台「我的 Agent」中调整权限 |
+| 打开个人资料 | 服务端读取账号、钱包和订阅，把结果转换为桌面端已有的字段 | 桌面端显示可用余额 10 元，控制台钱包仍为 50 元 |
 | 打开模型选择器 | 服务端读取专属 Key 的分组和模型限制，返回允许使用的对话模型 | 即使用户的其他 Key 可以使用模型 B，这里也只列出 A |
 | 发送一条消息 | 桌面端可能先调用模型分析问题，再调用模型整理工具结果。服务端对每次调用执行现有权限和计费流程 | 用户看到连续输出，控制台消费记录归属同一个专属 Key |
 | 查看本轮用量 | 假设两次请求分别结算 0.02 元和 0.03 元。服务端按本轮追踪标识汇总 | 本轮费用 0.05 元。无其他收支时，钱包剩余 49.95 元，Key 额度剩余 9.95 元 |
@@ -40,7 +41,7 @@
 ### 1.3 共同约束
 
 - 每个用户拥有一个 Agent 专属 API Key，多设备共享。每台设备持有独立的登录会话。客户端只持有登录凭证，服务端在推理时加载专属 Key。
-- **固定标识为 `Token.SystemType = "agnet"`**。数据库列和控制台响应字段均为 `system_type`。值按字面量 `agnet` 写入和比较。控制台标签显示 `Agent`，新建记录的名称固定为 `novapath`。不引入 `AgentDefaultTokenName`、环境变量或管理设置。名称不参与身份识别。
+- **固定标识为 `Token.SystemType = "agnet"`**。数据库列 `system_type` 按字面量 `agnet` 写入和比较。控制台通过当前登录用户定位专属 Key，新建记录的名称固定为 `novapath`。不引入 `AgentDefaultTokenName`、环境变量或管理设置。名称不参与身份识别。
 - Agent 与控制台共享账号、钱包、订阅、分组、渠道和计费规则。模型权限由专属 Key 及用户权限共同决定。沿用现有模型管理和消费日志。
 - 保留客户端 `credits*` 字段，数值采用控制台实际金额。会话只保存标题、版本和请求关联。Agent 模块不另存消息摘要、正文、回复或工具内容。
 
@@ -54,7 +55,7 @@
 | D | 模型目录 | 可用模型、公开价格、预设兼容响应、有效模型范围 | A 的 Key 及分组上下文 |
 | E | 推理接入 | 两条代理路由、权限校验、原生协议、请求关联事件 | A、B、D、F |
 | F | 会话与用量 | 两张业务表、请求开始与结束记录、用量聚合、标题同步 | 与 E 先约定请求字段，与 C 共用金额换算 |
-| G | Web 控制台 | 登录回跳、令牌标签、表单及批量操作保护 | A 的 `system_type`、B 的授权接口 |
+| G | Web 控制台 | 登录回跳、Agent 设置、普通密钥管理隔离 | A 的 `system_type`、B 的授权接口 |
 
 模块字母表示负责人分工，数字表示该模块的接口。例如 C2 是账号模块的余额查询。各模块交付对应路由、业务逻辑、数据访问和回归测试。分工时先约定以下交接内容。
 
@@ -68,9 +69,9 @@
 
 ## 3. 接口变更清单
 
-### 3.1 新增 HTTP 接口共 14 条
+### 3.1 新增 HTTP 接口共 16 条
 
-前 13 条沿用客户端协议，第 14 条为 Web 内部接口。表中的“复用”指服务端调用现有业务逻辑，原接口继续服务原客户端。
+前 13 条沿用客户端协议，后 3 条为 Web 内部接口。表中的“复用”指服务端调用现有业务逻辑，原接口继续服务原客户端。
 
 | 编号 | 方法与路径 | 鉴权 | 输入、输出与复用点 |
 | --- | --- | --- | --- |
@@ -88,20 +89,24 @@
 | F1 | `GET /api/usage/llm-traces/{traceId}` | Agent JWT | 接收毫秒时间 `since`、可选 `mediaTaskIds` 和来源字段，返回 Usage |
 | F2 | `POST /api/usage/session-metadata` | Agent JWT | 接收 `sessionId, title, revision`，成功返回 HTTP 2xx 和 `code=0` |
 | B4 | `POST /api/agent/authorize` | 已登录 Web 用户 | 确认桌面授权并签发一次性授权码，使用控制台响应格式 |
+| G1 | `POST /api/agent/settings/ensure` | 已登录 Web 用户 | [打开编辑抽屉，获取或创建配置](#agent-settings-ensure) |
+| G2 | `PUT /api/agent/settings` | 已登录 Web 用户 | [保存配置，返回更新结果](#agent-settings-update) |
+| G3 | `GET /api/agent/overview` | 已登录 Web 用户 | [查询账户及配置摘要](./AGENT_SETTINGS.zh_CN.md) |
+| G4 | `GET /api/agent/usage` | 已登录 Web 用户 | [按日及模型汇总用量](./AGENT_SETTINGS.zh_CN.md) |
 
 客户端普通业务接口成功返回 `{"code":0,"data":...}`，错误使用非零业务码和可读消息。推理接口的成功、错误和流式事件均遵循对应原生协议。来源字段 `firstKeyfrom, latestKeyfrom, version, uuid, userId` 只作客户端信息，用户归属统一取自已验证的身份。
 
 ### 3.2 改造现有 HTTP 接口共 10 条
 
-以下均由 A 负责，保持控制台及小程序原有响应格式。G 根据后端返回的标记控制界面。
+以下为 A 模块的令牌管理接口，保持控制台及小程序原有响应格式。G 模块拆分管理入口时调整了前 5 条的行为，后 5 条沿用已有保护。
 
 | 方法与路径 | 改造要求 |
 | --- | --- |
-| `GET /api/token/` | 列表返回只读 `system_type`，保持密钥脱敏 |
+| `GET /api/token/` | 仅返回普通密钥并脱敏，分页总数排除专属 Key |
 | `GET /api/token/search` | 搜索结果与列表采用同一规则 |
-| `GET /api/token/:id` | 详情返回只读类型，禁止返回明文 |
-| `POST /api/token/` | 禁止手动创建保留名称，禁止指定系统类型 |
-| `PUT /api/token/` | 保护类型和专属名称，禁止普通 Key 改成保留名称，覆盖 `status_only` 分支 |
+| `GET /api/token/:id` | 仅允许读取普通密钥的脱敏详情 |
+| `POST /api/token/` | 禁止手动创建保留名称，禁止指定系统类型。当前实现不计入专属 Key，数量上限规则待确认（第 5.2 节） |
+| `PUT /api/token/` | 拒绝操作专属 Key，禁止普通 Key 改成保留名称，覆盖 `status_only` 分支 |
 | `DELETE /api/token/:id` | 禁止删除专属 Key |
 | `POST /api/token/batch` | 批量删除前检查全部目标，包含专属 Key 时整批拒绝 |
 | `POST /api/token/:id/key` | 禁止获取专属 Key 明文 |
@@ -116,13 +121,13 @@
 
 ### 3.4 登录后请求和限流
 
-桌面端遇到 HTTP 401 会刷新凭证并重试。必须显式注册桌面端用户和模型路径，避免请求落到管理员的 `/api/user/:id` 或 `/api/models/:id`。目录功能尚未启用时返回 404，凭证无效时才返回认证错误。
+桌面端遇到 HTTP 401 会刷新凭证并重试。必须显式注册桌面端用户和模型路径，避免请求落到管理员的 `/api/user/:id` 或 `/api/models/:id`。模型目录已启用，凭证无效时才返回认证错误。
 
 桌面授权和退出分别按用户计数。桌面换票、桌面刷新、Web 刷新及 Web 退出分别按 IP 计数。各项沿用关键操作的次数和窗口配置。刷新达到上限后，退出、再次授权和密码登录仍使用各自的剩余次数。回归测试见 [桌面端重新登录](../../router/agent_login_test.go)。
 
 ## 4. A · 为每个账号创建并保护专属 Key
 
-**交付结果**　同一用户在两台电脑上同时首次登录，令牌列表也只新增一条带 Agent 标签的记录。用户可限制其使用范围，即使更换设备或重新登录，原限制仍然有效。
+**交付结果**　同一用户在两台电脑上同时首次登录，也只创建一条专属记录。用户可限制其使用范围，即使更换设备或重新登录，原限制仍然有效。
 
 实现入口见 [令牌模型](../../model/token.go)、[令牌控制器](../../controller/token.go) 和 [小程序密钥读取](../../controller/miniapp_security.go)。
 
@@ -154,15 +159,100 @@
 5. 使用独立 JWT audience，并在服务端会话中持久区分桌面用途，可复用现有 `LoginMethod`。刷新前校验会话用途、状态和用户认证版本。B2 返回轮换后的凭证。客户端遇到 HTTP 401 或业务码 `40100`、`40101`、`41602` 会清除会话，仅在确需重新登录时使用。临时服务故障不得误报为会话失效。
 6. 用户退出时，桌面端使用清理前的访问凭证调用 B3。B 只撤销该登录会话。其他设备继续使用原 Key，已退出设备不能再刷新或推理。
 
-### 5.2 G 负责控制台令牌管理页面
+桌面本地回调接收授权码后，若浏览器返回 `/sign-in?source=electron&electronLogin=success`，Web 端尝试关闭当前标签页。浏览器不允许关闭时提供手动关闭提示。此标记只用于页面展示，不作为换票成功或已登录的依据。
 
-| 位置 | 实现行为 |
+### 5.2 G 控制台「我的 Agent」
+
+[单独查看 Agent 设置说明书](./AGENT_SETTINGS.zh_CN.md)
+
+**改动范围**　NovaMaaS 控制台将普通 API Key 和 Agent Key 分开管理。G1、G2 管理配置，G3、G4 提供只读概览和用量，沿用第 4 节的专属 Key 和权限规则。无需新建数据表，NovaPath 桌面端接口不变。
+
+| 用户操作 | 控制台与服务端行为 |
 | --- | --- |
-| 列表、搜索、详情 | 仅当 `system_type` 为 `agnet` 时显示 Agent 标签。隐藏查看明文、复制和删除操作。历史同名普通 Key 沿用普通操作 |
-| 新建和编辑 | 禁止手工占用保留名称。专属名称只读，保留第 4 节列出的可编辑属性。保存时不提交系统类型 |
-| 批量操作 | 选择包含专属 Key 的记录时禁止批量删除和取密钥，提示取消选择该记录。后端同时执行第 3.2 节的校验 |
+| 打开「API 密钥」 | 仅列出普通密钥。按 `system_type` 区分，历史同名普通密钥仍可管理 |
+| 打开「我的 Agent」 | G3、G4 只读查询，不创建专属 Key |
+| 点击「使用设置」或「编辑」 | 打开同一个抽屉，调用 G1。与桌面登录换票共用一条专属记录，已有配置直接回显 |
+| 修改并保存 | 调用 G2。校验通过后更新当前账号的配置，其他设备使用同一份限制 |
 
-所有新增文案沿用控制台多语言机制。联调时先在控制台限制一个模型，再刷新桌面端模型列表，最后禁用专属 Key，确认桌面端无法继续推理。
+**页面布局**　入口位于「API 密钥」旁，路径为 `/agent-settings`。宽屏顶部并列显示钱包余额、Agent 费用、请求数和 Token 用量。每日趋势和模型排行并排显示，下方为配置摘要和「登录设备」占位。本期不在此处查询或撤销会话。模型、IP 和自动分组详情按需展开。窄屏指标和配置各分两列，图表单列显示，编辑使用全屏抽屉。名称 `novapath` 以只读标签显示。页面不提供密钥明文、复制或删除操作，文案沿用控制台多语言机制。
+
+**待确认**　当前实现中，专属 Key 不占普通密钥的创建名额。例如普通密钥上限为 5 个时，账号可同时持有 5 个普通 Key 和 1 个 Agent Key。请确认是否沿用这一规则。
+
+<a id="agent-settings-ensure"></a>
+
+#### G1 · 打开编辑抽屉，获取或创建配置
+
+`POST /api/agent/settings/ensure`，无需请求体。服务端从 Web 登录态获取账号，调用与 B1 换票相同的 `GetOrCreateAgentToken`。首次编辑且没有记录时创建；已有记录时保留原状态、额度和权限。重复进入不会重新启用已禁用的 Key。
+
+首次创建后的响应示例
+
+```json
+{
+  "success": true,
+  "message": "",
+  "data": {
+    "name": "novapath",
+    "status": 1,
+    "group": "",
+    "auto_groups": [],
+    "cross_group_retry": false,
+    "expired_time": -1,
+    "unlimited_quota": true,
+    "remain_quota": 0,
+    "model_limits": "",
+    "model_limits_enabled": false,
+    "allow_ips": ""
+  }
+}
+```
+
+<a id="agent-settings-update"></a>
+
+#### G2 · 保存已有配置
+
+`PUT /api/agent/settings`，请求体为 JSON。服务端按 Web 登录账号查找已有专属 Key。G2 不创建记录。成功后返回与 G1 相同结构的最新配置。
+
+例如，用户仅将可用模型限制为 `model-a`，其余设置保持上述初始值。请求中仍需提交所有必填字段。
+
+```json
+{
+  "status": 1,
+  "group": "",
+  "auto_groups": [],
+  "cross_group_retry": false,
+  "expired_time": -1,
+  "unlimited_quota": true,
+  "model_limits": "model-a",
+  "allow_ips": ""
+}
+```
+
+#### G1、G2 字段和错误处理
+
+下表列出两个接口返回的 `data` 字段。两者都不返回密钥、令牌 ID 或用户 ID。前端无需提交这些标识。
+
+| 字段 | 类型 | G2 提交要求 | 含义与校验 |
+| --- | --- | --- | --- |
+| `name` | string | 只读 | 专属名称 `novapath` |
+| `status` | int | 必填 | 1 启用、2 禁用。3 过期和 4 耗尽只能保留原状态。启用时须在有效期内，有限额度须大于 0 |
+| `group` | string | 必填 | 空串跟随账号，也可选择可用分组或 `auto` |
+| `auto_groups` | string[] | 必填 | 自动分组顺序，空数组继承全局顺序。非 `auto` 时清空 |
+| `cross_group_retry` | bool | 必填 | 跨组重试，仅在 `auto` 下有效 |
+| `expired_time` | int64 | 必填 | Unix 时间戳，单位为秒，-1 表示永不过期 |
+| `unlimited_quota` | bool | 必填 | true 表示取消专属 Key 的额外上限，钱包或订阅仍正常计费 |
+| `remain_quota` | int | 条件必填 | 令牌内部额度单位。从无限切换到有限时必填，主动调整余额时提交。其余情况省略，避免覆盖期间消费。无限额度时禁止提交 |
+| `model_limits` | string | 必填 | 模型 ID 用英文逗号分隔，空串表示不额外限制 |
+| `model_limits_enabled` | bool | 只读 | 由服务端根据模型列表是否为空生成 |
+| `allow_ips` | string | 必填 | 每行一个 IP 或 CIDR，空串表示不限制。历史空值可能返回 null，提交时转为空串 |
+
+未登录时返回 HTTP 401。业务校验失败时返回 HTTP 200，`success=false`，`message` 说明原因。前端应检查 `success` 后再提示保存成功。
+
+#### 验收要点
+
+1. 先验证仅浏览概览不创建记录。分别以主动编辑和桌面登录作为首次入口，确认同一账号只创建一个 Agent Key。禁用后重新进入，状态保持不变。
+2. 检查普通密钥列表、搜索和分页总数。直接通过普通接口读取或修改专属 Key 应失败，历史同名普通密钥不受影响。
+3. 打开有限额度的设置页，在发生消费后仅修改模型限制，确认保存不会恢复旧余额。使用第二个账号验证配置互不影响。
+4. 桌面联调时选择一个账号原本可用的模型，保存限制后刷新模型目录。最后禁用 Agent，确认桌面端不能继续推理。
 
 ## 6. C · 让桌面端显示已有账号的资料和余额
 
@@ -186,8 +276,8 @@ C1、C2、C3 均从登录凭证取得当前用户。参考 [GetSelf 和 buildSel
 | `user.yid`、`profile.yid`、`summary.id` | 使用同一用户主键。前两个为字符串，例如 `"42"`，后者为数字 `42` |
 | `nickname`、`avatarUrl`、`accountMode` | 显示名为空时使用用户名，无头像返回 JSON null，个人账号模式为 `personal` |
 | `planName`、`subscriptionStatus` | 读取当前生效的订阅及其套餐名称。无有效订阅为 `free`，有有效订阅为 `active`。有钱包余额不代表订阅有效 |
-| `creditsRemaining`、`totalCreditsRemaining` | 分别用于额度接口和摘要接口。同一时点应显示相同的账号可用金额。仅有钱包时取用户 `Quota` 换算，不能读取 Key 的 `RemainQuota` 作为钱包余额 |
-| `creditsLimit`、`creditsUsed` | 两者都是必填数字。有明确周期的单一限额套餐按同一周期的总额、已用额返回。用户 `UsedQuota` 是账号累计消费，不能直接作为套餐本期已用额 |
+| `creditsRemaining`、`totalCreditsRemaining` | 换票、额度接口和摘要接口统一显示桌面端可用金额。先按计费偏好汇总钱包和订阅余额。专属 Key 不限额时显示账户可用余额，有限额时取账户可用余额和 Key 剩余额度的较小值，最低为零。套餐明细仍反映套餐自身的余额 |
+| `creditsLimit`、`creditsUsed` | 两者都是必填数字。无有效订阅时，`creditsUsed` 按账号累计消费 `UsedQuota` 换算，`creditsLimit=0` 表示无周期上限。有明确周期的单一限额套餐按同一周期的总额、已用额返回。用户 `UsedQuota` 是账号累计消费，不能直接作为套餐本期已用额 |
 | `creditItems[]` | 每项包含 `type, label, creditsRemaining, expiresAt`。有效套餐使用 `subscription`。协议没有普通钱包类型，不把钱包归入赠送或活动。无可表达的明细时仍返回数组 |
 | F1 的 `creditsUsed` | 仅代表本轮实际消费。由 F 汇总有效结算后调用 C 的金额转换逻辑，与 C2 的统计范围不同 |
 
@@ -203,8 +293,8 @@ C1、C2、C3 均从登录凭证取得当前用户。参考 [GetSelf 和 buildSel
 
 | 核对位置 | 消费前 | 本轮结算后 |
 | --- | ---: | ---: |
-| C2 的 `data.creditsRemaining` | 50 | 49.95 |
-| C3 的 `data.totalCreditsRemaining` | 50 | 49.95 |
+| C2 的 `data.creditsRemaining` | 10 | 9.95 |
+| C3 的 `data.totalCreditsRemaining` | 10 | 9.95 |
 | 控制台专属 Key 的剩余额度 | 10 | 9.95 |
 | F1 的 `data.creditsUsed` | 尚未发起请求 | 0.05 |
 
@@ -271,7 +361,7 @@ C1、C2、C3 均从登录凭证取得当前用户。参考 [GetSelf 和 buildSel
 2. 复用普通令牌的状态、有效期、独立额度、IP、分组、模型权限检查，再建立令牌上下文。仅调用 `SetupContextForToken` 不足以完成这些校验。禁止把 JWT 或专属 Key 转发给上游。
 3. 在分发前将内部请求路径规范为对应的 `/v1/...`，保留查询参数和原始对外路径用于审计。复用系统负载检查、限流、渠道分发、Relay 和[计费会话](../../service/billing_session.go)。不使用 Playground 免扣令牌额度的处理。
 4. 从 `traceparent` 提取轮次 Trace ID，读取可选的 `x-lobster-session-id`、`x-lobster-turn-id` 和 `x-lobster-model-preset`。在写入响应前将服务端请求 ID 写入 `X-Lobster-Trace-Id`。客户端 Trace ID 与服务端请求 ID 分列存储。
-5. 请求开始时写入一次关联，最终完成、失败或断流时更新结果。渠道重试沿用该请求 ID。保留工具调用、扩展字段、原生错误和 SSE 事件边界，避免通用 API 压缩或包装影响流式输出。
+5. 请求开始时写入一次关联，最终完成、失败或断流时更新结果。流式输出按流结束原因和错误记录判断，客户端收到结束事件后断开连接不算失败。渠道重试沿用该请求 ID。保留工具调用、扩展字段、原生错误和 SSE 事件边界，避免通用 API 压缩或包装影响流式输出。
 
 ### 8.2 与用量模块的交接示例
 
@@ -286,7 +376,7 @@ C1、C2、C3 均从登录凭证取得当前用户。参考 [GetSelf 和 buildSel
 | 表 | 主要字段 | 约束和查询 |
 | --- | --- | --- |
 | `agent_sessions` | `id, user_id, session_id, title, revision, created_at, updated_at` | 唯一键 `(user_id, session_id)`。原子比较版本，仅更新更大的 revision |
-| `agent_requests` | `id, user_id, token_id, session_id, turn_id, trace_id, request_id, model_name, status, created_at, updated_at` | 唯一键 `(user_id, request_id)`，查询索引 `(user_id, trace_id, created_at)` |
+| `agent_requests` | `id, user_id, token_id, session_id, turn_id, trace_id, request_id, model_name, model_preset, status, created_at, updated_at` | 唯一键 `(user_id, request_id)`，查询索引 `(user_id, trace_id, created_at)` |
 
 `revision` 和时间字段使用 64 位 Unix 毫秒。标题和推理允许乱序到达，缺少会话标题不阻塞推理。无有效客户端 Trace 时仍保留服务端请求 ID，不将无 Trace 请求合并成一轮。Agent 关联表不保存 `x-lobster-user-message`。数据库迁移由 F 负责。
 

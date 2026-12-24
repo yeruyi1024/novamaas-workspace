@@ -649,6 +649,15 @@ export function useChannelsColumns(
         },
         size: 80,
       },
+      {
+        accessorKey: 'output_type',
+        header: t('Output type'),
+        cell: ({ row }) =>
+          isTagAggregateRow(row.original)
+            ? '—'
+            : t('Channel output ' + (row.getValue('output_type') || 'auto')),
+        enableSorting: false,
+      },
       // Name column
       {
         accessorKey: 'name',

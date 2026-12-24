@@ -125,6 +125,7 @@ func clearChannelReadOnlyFields(channel *PatchChannel, requestData map[string]an
 // to the fail-closed branch and is treated as sensitive. The
 // TestChannelFieldsAreClassified guard test enforces this.
 var channelNonSensitiveFields = map[string]struct{}{
+	"output_type":         {},
 	"id":                  {},
 	"test_model":          {},
 	"name":                {},

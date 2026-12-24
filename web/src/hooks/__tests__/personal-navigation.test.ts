@@ -20,3 +20,13 @@ test('personal navigation lists profile, statements and wallet in order', () => 
     '/wallet',
   ])
 })
+
+test('the console presents Agent settings immediately after API keys', () => {
+  const { result } = renderHook(() => useSidebarData())
+  const links =
+    result.current.navGroups
+      .find((group) => group.id === 'general')
+      ?.items.map((item) => ('url' in item ? item.url : null)) ?? []
+  const index = links.indexOf('/keys')
+  expect(links.slice(index, index + 2)).toEqual(['/keys', '/agent-settings'])
+})

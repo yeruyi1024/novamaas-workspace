@@ -117,12 +117,13 @@ func AgentExchange(c *gin.Context) {
 		agentAuthError(c, service.ErrLoginSessionRevoked)
 		return
 	}
-	snapshot, err := service.BuildAgentAccountSnapshot(user)
+	token, err := model.GetOrCreateAgentToken(user.Id)
 	if err != nil {
 		agentAuthError(c, err)
 		return
 	}
-	if _, err = model.GetOrCreateAgentToken(user.Id); err != nil {
+	snapshot, err := service.BuildAgentAccountSnapshot(user, token)
+	if err != nil {
 		agentAuthError(c, err)
 		return
 	}

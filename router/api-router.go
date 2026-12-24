@@ -65,6 +65,12 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/ratio_config", middleware.CriticalRateLimit(), controller.GetRatioConfig)
 
 		apiRouter.POST("/agent/authorize", middleware.UserAuth(), middleware.UserCriticalRateLimit("agent-authorize"), middleware.DisableCache(), anonymousRequestBodyLimit, controller.AgentAuthorize)
+		agentConsole := apiRouter.Group("/agent", middleware.UserAuth(), middleware.DisableCache())
+		agentConsole.GET("/overview", controller.AgentOverview)
+		agentConsole.GET("/usage", controller.AgentUsage)
+		agentSettings := apiRouter.Group("/agent/settings", middleware.UserAuth(), middleware.DisableCache(), anonymousRequestBodyLimit)
+		agentSettings.POST("/ensure", controller.EnsureAgentSettings)
+		agentSettings.PUT("", controller.UpdateAgentSettings)
 		agentAuth := apiRouter.Group("/auth", middleware.DisableCache(), anonymousRequestBodyLimit)
 		agentAuth.POST("/exchange", middleware.ScopedCriticalRateLimit("agent-exchange"), controller.AgentExchange)
 		agentAuth.POST("/refresh", middleware.ScopedCriticalRateLimit("agent-refresh"), controller.AgentRefresh)
@@ -77,6 +83,8 @@ func SetApiRouter(router *gin.Engine) {
 		agentUser.GET("/quota", controller.AgentUserQuota)
 		agentUser.GET("/profile-summary", controller.AgentProfileSummary)
 
+		apiRouter.GET("/usage/llm-traces/:traceId", middleware.AgentAuth(), middleware.DisableCache(), controller.AgentTraceUsage)
+		apiRouter.POST("/usage/session-metadata", middleware.AgentAuth(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.AgentSessionMetadata)
 		apiRouter.GET("/models/available", middleware.AgentAuth(), middleware.DisableCache(), controller.AgentAvailableModels)
 		apiRouter.GET("/models/pricing-catalog", controller.AgentPricingCatalog)
 		apiRouter.POST("/models/:modelId/resolve", middleware.AgentAuth(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.AgentResolvePreset)

@@ -67,6 +67,15 @@ func TestExpiredChannelReselectsBeforeFirstDispatchAndOnRetry(t *testing.T) {
 		param.IncreaseRetry()
 	}
 	require.Nil(t, middleware.SetupContextForSelectedChannel(c, expired, name))
+	// Agent retries must stay within their protocol and output allowlist.
+	c.Set(model.RequestedOutputType, "image")
+	c.Set(model.AgentChannelIDs, []int{5, 1})
+	param.SetRetry(1)
+	agent, agentErr := getChannel(c, info, param)
+	require.Nil(t, agentErr)
+	require.NotNil(t, agent)
+	assert.Equal(t, 5, agent.Id)
+	require.Nil(t, middleware.SetupContextForSelectedChannel(c, expired, name))
 	common.SetContextKey(c, constant.ContextKeyTokenSpecificChannelId, "20")
 	pinned, pinnedErr := getChannel(c, first, param)
 	require.NotNil(t, pinnedErr)

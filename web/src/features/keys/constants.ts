@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { type StatusBadgeProps } from '@/components/status-badge'
+import type { StatusBadgeProps } from '@/components/status-badge'
 
 // ============================================================================
 // API Key Status Configuration
@@ -93,6 +93,7 @@ export const ERROR_MESSAGES = {
 
 export const SUCCESS_MESSAGES = {
   API_KEY_CREATED: 'API Key created successfully',
+  AGENT_SETTINGS_SAVED: 'Agent settings saved',
   API_KEY_UPDATED: 'API Key updated successfully',
   API_KEY_DELETED: 'API Key deleted successfully',
   API_KEY_ENABLED: 'API Key enabled successfully',

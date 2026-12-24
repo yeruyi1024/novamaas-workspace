@@ -170,6 +170,10 @@ func GetToken(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if token.SystemType != nil {
+		common.ApiError(c, model.ErrSystemToken)
+		return
+	}
 	common.ApiSuccess(c, buildMaskedTokenResponse(token))
 }
 
@@ -276,6 +280,21 @@ func GetTokenUsage(c *gin.Context) {
 	})
 }
 
+func validTokenQuota(c *gin.Context, token *model.Token) bool {
+	if !token.UnlimitedQuota {
+		if token.RemainQuota < 0 {
+			common.ApiErrorI18n(c, i18n.MsgTokenQuotaNegative)
+			return false
+		}
+		maxQuotaValue := maxTokenQuota()
+		if token.RemainQuota > maxQuotaValue {
+			common.ApiErrorI18n(c, i18n.MsgTokenQuotaExceedMax, map[string]any{"Max": maxQuotaValue})
+			return false
+		}
+	}
+	return true
+}
+
 func AddToken(c *gin.Context) {
 	request := tokenRequest{}
 	err := c.ShouldBindJSON(&request)
@@ -293,16 +312,8 @@ func AddToken(c *gin.Context) {
 		return
 	}
 	// 非无限额度时，检查额度值是否超出有效范围
-	if !token.UnlimitedQuota {
-		if token.RemainQuota < 0 {
-			common.ApiErrorI18n(c, i18n.MsgTokenQuotaNegative)
-			return
-		}
-		maxQuotaValue := maxTokenQuota()
-		if token.RemainQuota > maxQuotaValue {
-			common.ApiErrorI18n(c, i18n.MsgTokenQuotaExceedMax, map[string]any{"Max": maxQuotaValue})
-			return
-		}
+	if !validTokenQuota(c, &token) {
+		return
 	}
 	// 检查用户令牌数量是否已达上限
 	maxTokens := operation_setting.GetMaxUserTokens()
@@ -387,16 +398,8 @@ func UpdateToken(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgTokenNameTooLong)
 		return
 	}
-	if !token.UnlimitedQuota {
-		if token.RemainQuota < 0 {
-			common.ApiErrorI18n(c, i18n.MsgTokenQuotaNegative)
-			return
-		}
-		maxQuotaValue := maxTokenQuota()
-		if token.RemainQuota > maxQuotaValue {
-			common.ApiErrorI18n(c, i18n.MsgTokenQuotaExceedMax, map[string]any{"Max": maxQuotaValue})
-			return
-		}
+	if !validTokenQuota(c, &token) {
+		return
 	}
 	cleanToken, err := model.GetTokenByIds(token.Id, userId)
 	if err != nil {
@@ -404,8 +407,7 @@ func UpdateToken(c *gin.Context) {
 		return
 	}
 	renaming := token.Name != cleanToken.Name && (statusOnly == "" || token.Name != "")
-	protectedName := cleanToken.SystemType != nil || model.IsReservedTokenName(token.Name)
-	if token.SystemType != nil || (renaming && protectedName) {
+	if cleanToken.SystemType != nil || token.SystemType != nil || (renaming && model.IsReservedTokenName(token.Name)) {
 		common.ApiError(c, model.ErrSystemToken)
 		return
 	}

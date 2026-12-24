@@ -155,6 +155,7 @@ import {
   FIELD_PLACEHOLDERS,
   MODEL_FETCHABLE_TYPES,
   OPENAI_FIELD_PASSTHROUGH_TYPES,
+  outputTypes,
 } from '../../constants'
 import { useChannelMutateForm } from '../../hooks/use-channel-mutate-form'
 import {
@@ -2098,6 +2099,41 @@ export function ChannelMutateDrawer({
                             />
                           </fieldset>
 
+                          <FormField
+                            control={form.control}
+                            name='output_type'
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel>{t('Model output type')}</FormLabel>
+                                <FormControl>
+                                  <select
+                                    className='bg-background h-9 w-full rounded-md border px-3'
+                                    required
+                                    {...field}
+                                    value={field.value ?? ''}
+                                  >
+                                    <option value='' disabled>
+                                      {t('Model output type')}
+                                    </option>
+                                    {outputTypes
+                                      .filter(
+                                        (kind) => isEditing || kind !== 'auto'
+                                      )
+                                      .map((kind) => (
+                                        <option key={kind} value={kind}>
+                                          {t(`Channel output ${kind}`)}
+                                        </option>
+                                      ))}
+                                  </select>
+                                </FormControl>
+                                <FormDescription>
+                                  {t(
+                                    'Set the output type for all models in this channel. Auto detects each model’s output type from its pricing, supported endpoints, and name.'
+                                  )}
+                                </FormDescription>
+                              </FormItem>
+                            )}
+                          />
                           <FormField
                             control={form.control}
                             name='name'
@@ -4385,7 +4421,9 @@ export function ChannelMutateDrawer({
                                     <FormItem className='flex items-center justify-between gap-4 px-4 py-3'>
                                       <div className='space-y-0.5'>
                                         <FormLabel>
-                                          {t('Return task_id compatibility field')}
+                                          {t(
+                                            'Return task_id compatibility field'
+                                          )}
                                         </FormLabel>
                                         <FormDescription>
                                           {t(

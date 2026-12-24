@@ -21,9 +21,20 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+const RequestedOutputType = "requested_output_type"
+
+func ValidModelOutputType(kind string) bool {
+	switch kind {
+	case "text", "image", "video", "tts", "asr", "embedding", "rerank":
+		return true
+	}
+	return false
+}
+
 type Channel struct {
 	Availability *schedule.Weekly `json:"availability,omitempty" gorm:"type:text;serializer:json"`
 
+	OutputType         string  `json:"output_type" gorm:"type:varchar(16);default:auto"`
 	Id                 int     `json:"id"`
 	Type               int     `json:"type" gorm:"default:0"`
 	Key                string  `json:"key" gorm:"not null"`

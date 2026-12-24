@@ -4,6 +4,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay"
 	moonshotfacade "github.com/QuantumNous/new-api/relay/facade/moonshot"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -101,6 +102,42 @@ func SetRelayRouter(router *gin.Engine) {
 		playgroundRouter.POST("/audio/transcriptions", controller.ValidatePlaygroundAudio, middleware.Distribute(), controller.PlaygroundAudio)
 		playgroundRouter.POST("/audio/speech", controller.ValidatePlaygroundAudio, middleware.Distribute(), controller.PlaygroundAudio)
 	}
+	agent := router.Group("/api/proxy/v1", middleware.RouteTag("relay"), middleware.SystemPerformanceCheck(),
+		middleware.AgentAuth(), controller.PrepareAgentRelay, middleware.ModelRequestRateLimit(), middleware.Distribute())
+	agent.POST("/chat/completions", func(c *gin.Context) {
+		controller.Relay(c, types.RelayFormatOpenAI)
+	})
+	agent.POST("/messages", func(c *gin.Context) {
+		controller.Relay(c, types.RelayFormatClaude)
+	})
+
+	agentV1 := router.Group("/api/agent/v1", middleware.RouteTag("relay"), middleware.SystemPerformanceCheck(), middleware.AgentAuth())
+	agentV1.GET("/models", controller.AgentAvailableModels)
+	for _, op := range []struct {
+		path, kind string
+		format     types.RelayFormat
+	}{
+		{"/chat/completions", "text", types.RelayFormatOpenAI},
+		{"/completions", "text", types.RelayFormatOpenAI},
+		{"/messages", "text", types.RelayFormatClaude},
+		{"/responses", "text", types.RelayFormatOpenAIResponses},
+		{"/audio/speech", "tts", types.RelayFormatOpenAIAudio},
+		{"/audio/transcriptions", "asr", types.RelayFormatOpenAIAudio},
+		{"/audio/translations", "asr", types.RelayFormatOpenAIAudio},
+		{"/embeddings", "embedding", types.RelayFormatEmbedding},
+		{"/rerank", "rerank", types.RelayFormatRerank},
+	} {
+		agentV1.POST(op.path, func(c *gin.Context) { c.Set(model.RequestedOutputType, op.kind) }, controller.PrepareAgentRelay, middleware.ModelRequestRateLimit(), middleware.Distribute(), func(c *gin.Context) { controller.Relay(c, op.format) })
+	}
+	for _, path := range []string{"/images/generations", "/images/edits", "/videos"} {
+		agentV1.POST(path, controller.AgentMediaMode, controller.PrepareAgentRelay, middleware.ModelRequestRateLimit(), middleware.Distribute(), controller.AgentMediaSubmit)
+	}
+	for _, path := range []string{"/images/tasks/:task_id", "/videos/:task_id"} {
+		agentV1.GET(path, controller.AgentMediaRead)
+		agentV1.GET(path+"/content", controller.AgentMediaRead)
+		agentV1.POST(path+"/cancel", controller.AgentMediaRead)
+	}
+	agentV1.GET("/videos/:task_id/content-info", controller.AgentMediaRead)
 	relayV1Router := router.Group("/v1")
 	relayV1Router.Use(middleware.RouteTag("relay"))
 	relayV1Router.Use(middleware.SystemPerformanceCheck())

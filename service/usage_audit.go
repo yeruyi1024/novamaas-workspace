@@ -205,9 +205,9 @@ func buildUsageAuditRow(log *model.Log, currency BillingCurrency) (UsageAuditRow
 		WriteRatio5m: meta.WriteRatio5m, WriteRatio1h: meta.WriteRatio1h, Write5m: meta.Write5m, Write1h: meta.Write1h}
 	row.GroupRatio = meta.GroupRatio
 	switch meta.Path {
-	case "/v1/messages":
+	case "/v1/messages", "/api/proxy/v1/messages":
 		row.Protocol = "anthropic"
-	case "/v1/chat/completions", "/v1/responses":
+	case "/v1/chat/completions", "/v1/responses", "/api/proxy/v1/chat/completions":
 		row.Protocol = "openai"
 	default:
 		row.Protocol = "other"
@@ -222,61 +222,10 @@ func buildUsageAuditRow(log *model.Log, currency BillingCurrency) (UsageAuditRow
 		row.Issue = "unsupported_pricing"
 		return row, nil
 	}
-	if meta.CacheRead == nil || *meta.CacheRead < 0 || meta.CacheWrite < 0 || meta.Write5m < 0 || meta.Write1h < 0 ||
-		*meta.CacheRead > common.MaxQuota || meta.CacheWrite > common.MaxQuota || meta.Write5m > common.MaxQuota || meta.Write1h > common.MaxQuota ||
-		log.PromptTokens < 0 || log.CompletionTokens < 0 || log.PromptTokens > common.MaxQuota || log.CompletionTokens > common.MaxQuota {
-		row.Issue = "missing_usage_evidence"
-		return row, nil
-	}
-	write := meta.CacheWrite
-	if meta.WriteTotal != nil {
-		write = *meta.WriteTotal
-	}
-	if write == 0 {
-		write = meta.Write5m + meta.Write1h
-	}
-	if write < 0 || write > common.MaxQuota || meta.Write5m+meta.Write1h > write {
-		row.Issue = "invalid_usage_evidence"
-		return row, nil
-	}
-	semantic := meta.Semantic
-	if semantic == "" {
-		switch {
-		case strings.HasPrefix(meta.Admin.BillingPath, "billing-usage-anthropic"):
-			semantic = "anthropic"
-		case strings.HasPrefix(meta.Admin.BillingPath, "billing-usage-openai"):
-			semantic = "openai"
-		case strings.HasPrefix(meta.Admin.BillingPath, "billing-usage-gemini"):
-			semantic = "gemini"
-		case meta.Claude:
-			semantic = "anthropic"
-		case meta.Write5m > 0 || meta.Write1h > 0:
-			// Legacy Claude-derived OpenAI usage can retain uncached input.
-			// The conversion path alone cannot establish its token semantics.
-		case len(meta.Conversion) > 0 && strings.HasPrefix(meta.Conversion[len(meta.Conversion)-1], "OpenAI"):
-			semantic = "openai"
-		case *meta.CacheRead == 0 && write == 0:
-			semantic = "openai"
-		}
-	}
+	tokens, semantic, issue := normalizedUsageTokens(log, meta)
 	row.UsageSemantic = semantic
-	tokens := UsageAuditTokens{CacheRead: *meta.CacheRead, CacheWrite: write, Output: int64(log.CompletionTokens)}
-	switch {
-	case meta.InputTotal != nil:
-		tokens.TotalInput = *meta.InputTotal
-		tokens.Input = tokens.TotalInput - tokens.CacheRead - tokens.CacheWrite
-	case semantic == "anthropic":
-		tokens.Input = int64(log.PromptTokens)
-		tokens.TotalInput = tokens.Input + tokens.CacheRead + tokens.CacheWrite
-	case semantic == "openai", semantic == "gemini":
-		tokens.TotalInput = int64(log.PromptTokens)
-		tokens.Input = tokens.TotalInput - tokens.CacheRead - tokens.CacheWrite
-	default:
-		row.Issue = "missing_usage_evidence"
-		return row, nil
-	}
-	if tokens.Input < 0 || tokens.TotalInput < 0 || tokens.TotalInput > 3*int64(common.MaxQuota) {
-		row.Issue = "invalid_usage_evidence"
+	if issue != "" {
+		row.Issue = issue
 		return row, nil
 	}
 	row.Tokens = &tokens
@@ -617,4 +566,61 @@ func GetUsageAuditExportReport(ctx context.Context, input UsageAuditExportInput)
 		return nil, ErrUsageAuditChanged
 	}
 	return report, nil
+}
+
+func normalizedUsageTokens(log *model.Log, meta usageAuditMetadata) (UsageAuditTokens, string, string) {
+	var semantic string
+	if meta.CacheRead == nil || *meta.CacheRead < 0 || meta.CacheWrite < 0 || meta.Write5m < 0 || meta.Write1h < 0 ||
+		*meta.CacheRead > common.MaxQuota || meta.CacheWrite > common.MaxQuota || meta.Write5m > common.MaxQuota || meta.Write1h > common.MaxQuota ||
+		log.PromptTokens < 0 || log.CompletionTokens < 0 || log.PromptTokens > common.MaxQuota || log.CompletionTokens > common.MaxQuota {
+		return UsageAuditTokens{}, semantic, "missing_usage_evidence"
+	}
+	write := meta.CacheWrite
+	if meta.WriteTotal != nil {
+		write = *meta.WriteTotal
+	}
+	if write == 0 {
+		write = meta.Write5m + meta.Write1h
+	}
+	if write < 0 || write > common.MaxQuota || meta.Write5m+meta.Write1h > write {
+		return UsageAuditTokens{}, semantic, "invalid_usage_evidence"
+	}
+	semantic = meta.Semantic
+	if semantic == "" {
+		switch {
+		case strings.HasPrefix(meta.Admin.BillingPath, "billing-usage-anthropic"):
+			semantic = "anthropic"
+		case strings.HasPrefix(meta.Admin.BillingPath, "billing-usage-openai"):
+			semantic = "openai"
+		case strings.HasPrefix(meta.Admin.BillingPath, "billing-usage-gemini"):
+			semantic = "gemini"
+		case meta.Claude:
+			semantic = "anthropic"
+		case meta.Write5m > 0 || meta.Write1h > 0:
+			// Legacy Claude-derived OpenAI usage can retain uncached input.
+			// The conversion path alone cannot establish its token semantics.
+		case len(meta.Conversion) > 0 && strings.HasPrefix(meta.Conversion[len(meta.Conversion)-1], "OpenAI"):
+			semantic = "openai"
+		case *meta.CacheRead == 0 && write == 0:
+			semantic = "openai"
+		}
+	}
+	tokens := UsageAuditTokens{CacheRead: *meta.CacheRead, CacheWrite: write, Output: int64(log.CompletionTokens)}
+	switch {
+	case meta.InputTotal != nil:
+		tokens.TotalInput = *meta.InputTotal
+		tokens.Input = tokens.TotalInput - tokens.CacheRead - tokens.CacheWrite
+	case semantic == "anthropic":
+		tokens.Input = int64(log.PromptTokens)
+		tokens.TotalInput = tokens.Input + tokens.CacheRead + tokens.CacheWrite
+	case semantic == "openai", semantic == "gemini":
+		tokens.TotalInput = int64(log.PromptTokens)
+		tokens.Input = tokens.TotalInput - tokens.CacheRead - tokens.CacheWrite
+	default:
+		return UsageAuditTokens{}, semantic, "missing_usage_evidence"
+	}
+	if tokens.Input < 0 || tokens.TotalInput < 0 || tokens.TotalInput > 3*int64(common.MaxQuota) {
+		return UsageAuditTokens{}, semantic, "invalid_usage_evidence"
+	}
+	return tokens, semantic, ""
 }
