@@ -61,7 +61,9 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { ScheduleEditor } from '@/components/weekly-schedule'
 import { cn } from '@/lib/utils'
+import { scheduleError, type WeeklySchedule } from '@/lib/weekly-schedule'
 
 import {
   EMPTY_LANE_ENABLED,
@@ -84,7 +86,6 @@ import {
 } from './model-pricing-core'
 import { PriceInput, PriceLane } from './model-pricing-inputs'
 import { formatPricingNumber } from './pricing-format'
-import { TieredPricingEditor } from './tiered-pricing-editor'
 import { VideoPricingEditor } from './video-pricing-editor'
 
 export type { ModelRatioData } from './model-pricing-core'
@@ -163,7 +164,8 @@ export const ModelPricingEditorPanel = forwardRef<
     () => createInitialVideoPricingDraft(null)
   )
   const [videoPricingError, setVideoPricingError] = useState('')
-  const [editorReloadToken, setEditorReloadToken] = useState(0)
+  const [timePricing, setTimePricing] = useState<WeeklySchedule>()
+  const [showSchedule, setShowSchedule] = useState(false)
   const isEditMode = !!editData
 
   const form = useForm<ModelPricingFormValues>({
@@ -233,7 +235,8 @@ export const ModelPricingEditorPanel = forwardRef<
     setPromptPrice(nextLaneState.promptPrice)
     setLanePrices(nextLaneState.prices)
     setLaneEnabled(nextLaneState.enabled)
-    setEditorReloadToken((token) => token + 1)
+    setTimePricing(editData?.timePricing)
+    setShowSchedule(false)
   }, [editData, form])
 
   const setFormValue = (field: keyof ModelPricingFormValues, value: string) => {
@@ -349,12 +352,10 @@ export const ModelPricingEditorPanel = forwardRef<
   }
 
   const handleModeChange = (value: string) => {
-    const nextMode = value as PricingMode
-    setPricingMode(nextMode)
+    setShowSchedule(value === 'time')
+    if (value === 'time') return
+    setPricingMode(value as PricingMode)
     setVideoPricingError('')
-    if (nextMode === 'tiered_expr' && !billingExpr) {
-      setBillingExpr('tier("base", p * 0 + c * 0)')
-    }
   }
 
   const watchedValues = form.watch()
@@ -430,6 +431,11 @@ export const ModelPricingEditorPanel = forwardRef<
   }, [editData, laneEnabled, lanePrices, pricingMode, promptPrice, t])
 
   const validatePricingValues = useCallback(() => {
+    if (timePricing && scheduleError(timePricing, true)) {
+      setShowSchedule(true)
+      return false
+    }
+
     if (pricingMode === 'video_per_second') {
       const parsed = videoPricingDraftToConfig(
         videoPricingDraft,
@@ -437,7 +443,9 @@ export const ModelPricingEditorPanel = forwardRef<
       )
       if (!parsed.config) {
         setVideoPricingError(
-          t(parsed.errorKey || 'Invalid video per-second pricing configuration.')
+          t(
+            parsed.errorKey || 'Invalid video per-second pricing configuration.'
+          )
         )
         return false
       }
@@ -471,6 +479,7 @@ export const ModelPricingEditorPanel = forwardRef<
 
     return true
   }, [
+    timePricing,
     form,
     laneEnabled,
     lanePrices,
@@ -485,6 +494,7 @@ export const ModelPricingEditorPanel = forwardRef<
       const data: ModelRatioData = {
         name: values.name.trim(),
         billingMode: pricingMode,
+        timePricing,
         price: values.price || '',
         ratio: values.ratio || '',
         cacheRatio: values.cacheRatio || '',
@@ -505,7 +515,7 @@ export const ModelPricingEditorPanel = forwardRef<
 
       return data
     },
-    [billingExpr, pricingMode, requestRuleExpr, videoPricingDraft]
+    [billingExpr, pricingMode, requestRuleExpr, videoPricingDraft, timePricing]
   )
 
   useImperativeHandle(
@@ -585,20 +595,26 @@ export const ModelPricingEditorPanel = forwardRef<
                 />
 
                 <Tabs
-                  value={pricingMode}
+                  value={showSchedule ? 'time' : pricingMode}
                   onValueChange={handleModeChange}
                   className='gap-4'
                 >
-                  <TabsList className='grid w-full grid-cols-2 sm:grid-cols-4'>
+                  <TabsList className='flex h-auto w-full flex-wrap'>
                     <TabsTrigger value='per-token'>
                       {t('Per-token')}
                     </TabsTrigger>
                     <TabsTrigger value='per-request'>
                       {t('Per-request')}
                     </TabsTrigger>
-                    <TabsTrigger value='tiered_expr'>
-                      {t('Expression')}
+                    <TabsTrigger value='time'>
+                      {t('Time-based pricing')}
+                      {timePricing?.enabled ? ' ✓' : ''}
                     </TabsTrigger>
+                    {editData?.billingMode === 'tiered_expr' && (
+                      <TabsTrigger value='tiered_expr'>
+                        {t('Expression')}
+                      </TabsTrigger>
+                    )}
                     <TabsTrigger value='video_per_second'>
                       {t('Video per-second')}
                     </TabsTrigger>
@@ -687,19 +703,27 @@ export const ModelPricingEditorPanel = forwardRef<
                     </FieldGroup>
                   </TabsContent>
 
-                  <TabsContent value='tiered_expr' className='pt-0'>
-                    <FieldGroup className='gap-5'>
-                      <TieredPricingEditor
-                        key={editorReloadToken}
-                        modelName={watchedValues.name}
-                        billingExpr={billingExpr}
-                        requestRuleExpr={requestRuleExpr}
-                        onBillingExprChange={setBillingExpr}
-                        onRequestRuleExprChange={setRequestRuleExpr}
-                      />
-                    </FieldGroup>
+                  <TabsContent value='time'>
+                    {editData?.billingMode === 'tiered_expr' && (
+                      <p className='text-muted-foreground text-sm'>
+                        {t(
+                          'This multiplier also applies to expression discounts.'
+                        )}
+                      </p>
+                    )}
+                    <ScheduleEditor
+                      pricing
+                      value={timePricing}
+                      onChange={setTimePricing}
+                    />
                   </TabsContent>
-
+                  {editData?.billingMode === 'tiered_expr' && (
+                    <TabsContent value='tiered_expr'>
+                      <pre className='break-all whitespace-pre-wrap'>
+                        {billingExpr} {requestRuleExpr}
+                      </pre>
+                    </TabsContent>
+                  )}
                   <TabsContent value='video_per_second' className='pt-0'>
                     <VideoPricingEditor
                       modelName={watchedValues.name}

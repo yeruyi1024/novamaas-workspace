@@ -6463,6 +6463,7 @@
     "This model is not available in any group, or no group pricing information is configured.": "此模型在任何分组中均不可用，或未配置分组定价信息。",
     "This month": "本月获得",
     "This month is outside the formal accounting period. Historical usage is reference only.": "该月份不在正式记账范围内，历史消费仅供参考。",
+    "This multiplier also applies to expression discounts.": "该倍率会与表达式中的优惠叠加。",
     "This name is reserved for novapath.": "此名称已为 novapath 保留。",
     "This page has not been created yet.": "此页面尚未创建。",
     "This phone number is bound to another account.": "该手机号已绑定其他账号。",

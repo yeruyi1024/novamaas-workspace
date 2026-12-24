@@ -6463,6 +6463,7 @@
     "This model is not available in any group, or no group pricing information is configured.": "Ce modèle n'est disponible dans aucun groupe, ou aucune information de tarification de groupe n'est configurée.",
     "This month": "Ce mois-ci",
     "This month is outside the formal accounting period. Historical usage is reference only.": "Ce mois est hors période comptable officielle. L’historique est uniquement indicatif.",
+    "This multiplier also applies to expression discounts.": "Ce coefficient se cumule avec les remises de l’expression.",
     "This name is reserved for novapath.": "Ce nom est réservé à novapath.",
     "This page has not been created yet.": "Cette page n'a pas encore été créée.",
     "This phone number is bound to another account.": "Ce numéro est lié à un autre compte.",

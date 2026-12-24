@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+
 import * as z from 'zod'
 
 import { combineBillingExpr } from '@/features/pricing/lib/billing-expr'
@@ -28,6 +29,7 @@ import type {
   VideoPerSecondRate,
   VideoPricingConfig,
 } from '@/features/pricing/types'
+import type { WeeklySchedule } from '@/lib/weekly-schedule'
 
 import { formatPricingNumber } from './pricing-format'
 
@@ -89,6 +91,7 @@ export type ModelRatioData = {
   billingMode?: PricingMode
   billingExpr?: string
   requestRuleExpr?: string
+  timePricing?: WeeklySchedule
   videoPricing?: VideoPricingConfig
 }
 
@@ -428,10 +431,7 @@ export function videoPricingDraftToConfig(
       parsedDefault.rate.input_video_price_per_second
   }
 
-  if (
-    !config.resolutions &&
-    config.output_price_per_second === undefined
-  ) {
+  if (!config.resolutions && config.output_price_per_second === undefined) {
     return {
       errorKey: 'Enable at least one resolution tier or default video rate.',
     }

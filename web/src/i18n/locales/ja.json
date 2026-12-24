@@ -6463,6 +6463,7 @@
     "This model is not available in any group, or no group pricing information is configured.": "このモデルはどのグループでも利用できないか、グループの料金情報が設定されていません。",
     "This month": "今月",
     "This month is outside the formal accounting period. Historical usage is reference only.": "この月は正式記帳の対象外です。過去の利用額は参照用です。",
+    "This multiplier also applies to expression discounts.": "式の割引にもこの倍率が適用されます。",
     "This name is reserved for novapath.": "この名前は novapath 用に予約されています。",
     "This page has not been created yet.": "このページはまだ作成されていません。",
     "This phone number is bound to another account.": "この電話番号は別のアカウントに連携されています。",

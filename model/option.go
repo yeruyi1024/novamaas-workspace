@@ -244,6 +244,9 @@ func validateOptionValue(key string, value string) error {
 	if key == billing_setting.BillingModeOptionKey {
 		return billing_setting.ValidateBillingModeJSON(value)
 	}
+	if key == billing_setting.TimePricingOptionKey {
+		return billing_setting.ValidateTimePricingJSON(value)
+	}
 	if key == billing_setting.VideoPricingOptionKey {
 		return billing_setting.ValidateVideoPricingJSON(value)
 	}

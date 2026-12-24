@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+
 import { splitBillingExprAndRequestRules } from '@/features/pricing/lib/billing-expr'
 import {
   getPrimaryVideoPricingRow,
@@ -23,6 +24,7 @@ import {
   hasValidVideoPricingConfig,
 } from '@/features/pricing/lib/video-price'
 import type { VideoPricingConfig } from '@/features/pricing/types'
+import type { WeeklySchedule } from '@/lib/weekly-schedule'
 
 import { safeJsonParse } from '../utils/json-parser'
 import { formatPricingNumber } from './pricing-format'
@@ -38,6 +40,7 @@ export type ModelPricingSnapshotInput = {
   audioCompletionRatio: string
   billingMode: string
   billingExpr: string
+  timePricing?: string
   videoPricing: string
 }
 
@@ -54,6 +57,7 @@ export type ModelPricingSnapshot = {
   billingMode?: string
   billingExpr?: string
   requestRuleExpr?: string
+  timePricing?: WeeklySchedule
   videoPricing?: VideoPricingConfig
   hasConflict: boolean
 }
@@ -208,6 +212,7 @@ export const buildModelSnapshots = ({
   audioCompletionRatio,
   billingMode,
   billingExpr,
+  timePricing = '{}',
   videoPricing,
 }: ModelPricingSnapshotInput): ModelPricingSnapshot[] => {
   const priceMap = safeJsonParse<Record<string, number>>(modelPrice, {
@@ -250,6 +255,10 @@ export const buildModelSnapshots = ({
     fallback: {},
     context: 'billing expression',
   })
+  const timePricingMap = safeJsonParse<Record<string, WeeklySchedule>>(
+    timePricing,
+    { fallback: {}, context: 'time pricing' }
+  )
   const videoPricingMap = safeJsonParse<Record<string, VideoPricingConfig>>(
     videoPricing,
     {
@@ -270,6 +279,7 @@ export const buildModelSnapshots = ({
     ...Object.keys(billingModeMap),
     ...Object.keys(billingExprMap),
     ...Object.keys(videoPricingMap),
+    ...Object.keys(timePricingMap),
   ])
 
   return [...modelNames].map((name) => {
@@ -286,6 +296,7 @@ export const buildModelSnapshots = ({
     if (modeForModel === 'video_per_second') {
       return {
         name,
+        timePricing: timePricingMap[name],
         billingMode: 'video_per_second',
         videoPricing: videoPricingMap[name],
         price,
@@ -305,6 +316,7 @@ export const buildModelSnapshots = ({
         splitBillingExprAndRequestRules(fullExpr)
       return {
         name,
+        timePricing: timePricingMap[name],
         billingMode: 'tiered_expr',
         billingExpr: pureExpr,
         requestRuleExpr,
@@ -322,6 +334,7 @@ export const buildModelSnapshots = ({
 
     return {
       name,
+      timePricing: timePricingMap[name],
       price,
       ratio,
       cacheRatio: cache,
@@ -358,6 +371,7 @@ export const getSnapshotSignature = (snapshot?: ModelPricingSnapshot) => {
     billingMode: snapshot.billingMode || 'per-token',
     billingExpr: snapshot.billingExpr || '',
     requestRuleExpr: snapshot.requestRuleExpr || '',
+    timePricing: snapshot.timePricing ?? null,
     videoPricing: snapshot.videoPricing ?? null,
   })
 }

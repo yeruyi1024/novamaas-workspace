@@ -83,6 +83,9 @@ type TokenCountMeta struct {
 }
 
 type RelayInfo struct {
+	PricingTime time.Time
+	TimePrice   *billing_setting.TimePrice
+
 	TokenId           int
 	TokenKey          string
 	TokenGroup        string

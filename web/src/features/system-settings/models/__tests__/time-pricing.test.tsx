@@ -1,0 +1,33 @@
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { createRef } from 'react'
+import { expect, it } from 'vitest'
+
+import {
+  ModelPricingEditorPanel,
+  type ModelPricingEditorPanelHandle,
+} from '../model-pricing-sheet'
+
+it('edits a time multiplier without changing the fixed request price or billing mode', async () => {
+  const ref = createRef<ModelPricingEditorPanelHandle>()
+  render(
+    <ModelPricingEditorPanel
+      ref={ref}
+      editData={{ name: 'kimi', price: '2', billingMode: 'per-request' }}
+    />
+  )
+  expect(screen.queryByRole('tab', { name: 'Expression' })).toBeNull()
+  fireEvent.click(screen.getByRole('tab', { name: 'Time-based pricing' }))
+  fireEvent.click(
+    await screen.findByRole('switch', { name: 'Time-based pricing' })
+  )
+  fireEvent.change(screen.getByLabelText('Multiplier'), {
+    target: { value: '0.5' },
+  })
+  await act(async () => {
+    expect(await ref.current?.commitDraft()).toMatchObject({
+      billingMode: 'per-request',
+      price: '2',
+      timePricing: { enabled: true, rules: [{ multiplier: 0.5 }] },
+    })
+  })
+})

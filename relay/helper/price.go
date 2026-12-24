@@ -3,8 +3,10 @@ package helper
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
@@ -16,6 +18,7 @@ import (
 	hosttypes "github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 )
 
 func modelPriceNotConfiguredError(modelName string, userId int) error {
@@ -67,6 +70,24 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 		groupRatioInfo.GroupRatio = ratio_setting.GetGroupRatio(relayInfo.UsingGroup)
 	}
 
+	// Freeze the time window once, including an unmatched window. A retry
+	// may change the underlying group but must never compound the time rate.
+	if relayInfo.PricingTime.IsZero() {
+		at := common.GetContextKeyTime(ctx, constant.ContextKeyRequestReceivedTime)
+		if at.IsZero() {
+			at = relayInfo.StartTime
+		}
+		if at.IsZero() {
+			at = time.Now()
+		}
+		relayInfo.PricingTime = at
+		relayInfo.TimePrice = billing_setting.MatchTimePrice(relayInfo.OriginModelName, at)
+	}
+	if price := relayInfo.TimePrice; price != nil {
+		price.BaseGroupRatio = groupRatioInfo.GroupRatio
+		// All quota, audit and cost-basis paths consume the effective ratio.
+		groupRatioInfo.GroupRatio = decimal.NewFromFloat(price.BaseGroupRatio).Mul(decimal.NewFromFloat(price.Multiplier)).InexactFloat64()
+	}
 	return groupRatioInfo
 }
 
