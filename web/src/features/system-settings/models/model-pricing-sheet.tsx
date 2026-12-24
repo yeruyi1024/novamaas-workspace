@@ -65,6 +65,7 @@ import { ScheduleEditor } from '@/components/weekly-schedule'
 import { cn } from '@/lib/utils'
 import { scheduleError, type WeeklySchedule } from '@/lib/weekly-schedule'
 
+import { validBasePrice, type PriceCurrency } from './model-currency'
 import {
   EMPTY_LANE_ENABLED,
   EMPTY_LANE_PRICES,
@@ -84,7 +85,11 @@ import {
   type PricingMode,
   type VideoPricingDraft,
 } from './model-pricing-core'
-import { PriceInput, PriceLane } from './model-pricing-inputs'
+import {
+  ModelCurrencySelect,
+  PriceInput,
+  PriceLane,
+} from './model-pricing-inputs'
 import { formatPricingNumber } from './pricing-format'
 import { VideoPricingEditor } from './video-pricing-editor'
 
@@ -164,6 +169,8 @@ export const ModelPricingEditorPanel = forwardRef<
     () => createInitialVideoPricingDraft(null)
   )
   const [videoPricingError, setVideoPricingError] = useState('')
+  const [currency, setCurrency] = useState<PriceCurrency>('USD')
+  const [priceError, setPriceError] = useState(false)
   const [timePricing, setTimePricing] = useState<WeeklySchedule>()
   const [showSchedule, setShowSchedule] = useState(false)
   const isEditMode = !!editData
@@ -235,6 +242,8 @@ export const ModelPricingEditorPanel = forwardRef<
     setPromptPrice(nextLaneState.promptPrice)
     setLanePrices(nextLaneState.prices)
     setLaneEnabled(nextLaneState.enabled)
+    setCurrency(editData?.currency ?? 'USD')
+    setPriceError(false)
     setTimePricing(editData?.timePricing)
     setShowSchedule(false)
   }, [editData, form])
@@ -272,10 +281,7 @@ export const ModelPricingEditorPanel = forwardRef<
     nextLaneEnabled = laneEnabled
   ) => {
     const inputPrice = toNumberOrNull(nextPromptPrice)
-    setFormValue(
-      'ratio',
-      inputPrice !== null ? formatPricingNumber(inputPrice / 2) : ''
-    )
+    setFormValue('ratio', inputPrice !== null ? String(inputPrice / 2) : '')
 
     laneConfigs.forEach(({ key }) => {
       const ratioField = ratioFieldByLane[key]
@@ -370,7 +376,8 @@ export const ModelPricingEditorPanel = forwardRef<
         lanePrices,
         laneEnabled,
         t,
-        videoPricingDraft
+        videoPricingDraft,
+        currency
       ),
     [
       billingExpr,
@@ -382,6 +389,7 @@ export const ModelPricingEditorPanel = forwardRef<
       t,
       videoPricingDraft,
       watchedValues,
+      currency,
     ]
   )
 
@@ -436,6 +444,26 @@ export const ModelPricingEditorPanel = forwardRef<
       return false
     }
 
+    if (pricingMode === 'per-token' || pricingMode === 'per-request') {
+      const price =
+        pricingMode === 'per-token' ? promptPrice : form.getValues('price')
+      const invalid =
+        (currency === 'CNY' || editData?.currency === 'CNY') &&
+        (!validBasePrice(price) ||
+          (pricingMode === 'per-token' &&
+            laneConfigs.some(
+              ({ key }) =>
+                laneEnabled[key] &&
+                (!validBasePrice(lanePrices[key]) ||
+                  Number(promptPrice) === 0 ||
+                  (key === 'audioOutput' && !Number(lanePrices.audioInput)))
+            )))
+      setPriceError(invalid)
+      if (invalid) {
+        setShowSchedule(false)
+        return false
+      }
+    }
     if (pricingMode === 'video_per_second') {
       const parsed = videoPricingDraftToConfig(
         videoPricingDraft,
@@ -479,6 +507,8 @@ export const ModelPricingEditorPanel = forwardRef<
 
     return true
   }, [
+    currency,
+    editData?.currency,
     timePricing,
     form,
     laneEnabled,
@@ -495,7 +525,8 @@ export const ModelPricingEditorPanel = forwardRef<
         name: values.name.trim(),
         billingMode: pricingMode,
         timePricing,
-        price: values.price || '',
+        currency,
+        price: pricingMode === 'per-token' ? '' : values.price || '',
         ratio: values.ratio || '',
         cacheRatio: values.cacheRatio || '',
         createCacheRatio: values.createCacheRatio || '',
@@ -515,7 +546,14 @@ export const ModelPricingEditorPanel = forwardRef<
 
       return data
     },
-    [billingExpr, pricingMode, requestRuleExpr, videoPricingDraft, timePricing]
+    [
+      currency,
+      billingExpr,
+      pricingMode,
+      requestRuleExpr,
+      videoPricingDraft,
+      timePricing,
+    ]
   )
 
   useImperativeHandle(
@@ -620,17 +658,40 @@ export const ModelPricingEditorPanel = forwardRef<
                     </TabsTrigger>
                   </TabsList>
 
+                  {!showSchedule &&
+                    (pricingMode === 'per-token' ||
+                      pricingMode === 'per-request') && (
+                      <>
+                        <ModelCurrencySelect
+                          currency={currency}
+                          onChange={(next) => {
+                            setCurrency(next)
+                            setPriceError(false)
+                            setFormValue('price', '')
+                            setPromptPrice('')
+                            setLanePrices({ ...EMPTY_LANE_PRICES })
+                            syncLaneRatios('', EMPTY_LANE_PRICES)
+                          }}
+                        />
+                        {priceError && (
+                          <p role='alert' className='text-destructive text-sm'>
+                            {t('Enter valid prices in the selected currency.')}
+                          </p>
+                        )}
+                      </>
+                    )}
                   <TabsContent value='per-token' className='pt-0'>
                     <FieldGroup className='gap-5'>
                       <Field>
                         <FieldLabel>{t('Input price')}</FieldLabel>
                         <PriceInput
+                          currency={currency}
                           value={promptPrice}
                           placeholder='3'
                           onChange={handlePromptPriceChange}
                         />
                         <FieldDescription>
-                          {t('USD price per 1M input tokens.')}
+                          {t('{{currency}} per 1M tokens', { currency })}
                         </FieldDescription>
                       </Field>
 
@@ -642,6 +703,7 @@ export const ModelPricingEditorPanel = forwardRef<
                               !hasValue(lanePrices.audioInput))
                           return (
                             <PriceLane
+                              currency={currency}
                               key={lane.key}
                               title={t(lane.titleKey)}
                               description={t(lane.descriptionKey)}
@@ -673,7 +735,9 @@ export const ModelPricingEditorPanel = forwardRef<
                               <FieldLabel>{t('Fixed price')}</FieldLabel>
                               <FormControl>
                                 <InputGroup>
-                                  <InputGroupAddon>$</InputGroupAddon>
+                                  <InputGroupAddon>
+                                    {currency === 'CNY' ? '¥' : '$'}
+                                  </InputGroupAddon>
                                   <InputGroupInput
                                     inputMode='decimal'
                                     placeholder='0.01'
@@ -691,9 +755,7 @@ export const ModelPricingEditorPanel = forwardRef<
                                 </InputGroup>
                               </FormControl>
                               <FieldDescription>
-                                {t(
-                                  'Cost in USD per request, regardless of tokens used.'
-                                )}
+                                {t('{{currency}} per request', { currency })}
                               </FieldDescription>
                               <FormMessage />
                             </Field>

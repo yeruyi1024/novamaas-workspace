@@ -40,6 +40,7 @@ const defaultBillingSettings: BillingSettings = {
   DisplayInCurrencyEnabled: true,
   DisplayTokenStatEnabled: true,
   ModelPrice: '',
+  ModelCNYPrice: '',
   ModelRatio: '',
   CacheRatio: '',
   CreateCacheRatio: '',

@@ -29,8 +29,40 @@ import {
   SettingsControlGroup,
   SettingsSwitchField,
 } from '../components/settings-form-layout'
+import type { PriceCurrency } from './model-currency'
+
+export function ModelCurrencySelect(props: {
+  currency: PriceCurrency
+  onChange: (value: PriceCurrency) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className='space-y-1.5'>
+      <label className='flex items-center gap-3 text-sm font-medium'>
+        {t('Currency')}
+        <select
+          aria-label={t('Currency')}
+          className='bg-background rounded-md border px-2 py-1'
+          value={props.currency}
+          onChange={(e) =>
+            props.onChange(e.target.value === 'CNY' ? 'CNY' : 'USD')
+          }
+        >
+          <option value='USD'>USD ($)</option>
+          <option value='CNY'>CNY (¥)</option>
+        </select>
+      </label>
+      <p className='text-muted-foreground text-xs'>
+        {t(
+          'Changing currency clears draft prices. CNY prices use the platform exchange rate.'
+        )}
+      </p>
+    </div>
+  )
+}
 
 export function PriceInput(props: {
+  currency: PriceCurrency
   value: string
   placeholder?: string
   disabled?: boolean
@@ -38,7 +70,7 @@ export function PriceInput(props: {
 }) {
   return (
     <InputGroup>
-      <InputGroupAddon>$</InputGroupAddon>
+      <InputGroupAddon>{props.currency === 'CNY' ? '¥' : '$'}</InputGroupAddon>
       <InputGroupInput
         inputMode='decimal'
         value={props.value}
@@ -46,12 +78,13 @@ export function PriceInput(props: {
         disabled={props.disabled}
         onChange={(event) => props.onChange(event.target.value)}
       />
-      <InputGroupAddon align='inline-end'>$/1M</InputGroupAddon>
+      <InputGroupAddon align='inline-end'>/1M</InputGroupAddon>
     </InputGroup>
   )
 }
 
 export function PriceLane(props: {
+  currency: PriceCurrency
   title: string
   description: string
   placeholder: string
@@ -78,6 +111,7 @@ export function PriceLane(props: {
         aria-label={props.title}
       />
       <PriceInput
+        currency={props.currency}
         value={props.value}
         placeholder={props.placeholder}
         disabled={effectiveDisabled}
@@ -85,7 +119,7 @@ export function PriceLane(props: {
       />
       <p className='text-muted-foreground text-xs'>
         {props.enabled
-          ? t('USD price per 1M tokens.')
+          ? t('{{currency}} per 1M tokens', { currency: props.currency })
           : t('Disabled lanes are omitted on save.')}
       </p>
     </SettingsControlGroup>

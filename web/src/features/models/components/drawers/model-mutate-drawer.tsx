@@ -77,6 +77,12 @@ import {
   getOptionValue,
 } from '@/features/system-settings/hooks/use-system-options'
 import { useUpdateOption } from '@/features/system-settings/hooks/use-update-option'
+import {
+  validBasePrice,
+  type PriceCurrency,
+  type CNYPriceMap,
+} from '@/features/system-settings/models/model-currency'
+import { ModelCurrencySelect } from '@/features/system-settings/models/model-pricing-inputs'
 import { normalizeJsonString } from '@/features/system-settings/models/utils'
 import type { ModelSettings } from '@/features/system-settings/types'
 import { safeJsonParse } from '@/features/system-settings/utils/json-parser'
@@ -125,6 +131,7 @@ type PricingFields = Pick<
 
 // Form state describing the pricing currently configured for one model name.
 type PricingConfig = {
+  currency?: PriceCurrency
   mode: PricingMode
   fields: PricingFields
   promptPrice: string
@@ -170,8 +177,21 @@ function readPricingConfig(
 ): PricingConfig {
   if (!settings || !modelName) return EMPTY_PRICING_CONFIG
 
-  const price = lookupModelRatio(settings.ModelPrice, modelName)
-  const ratio = lookupModelRatio(settings.ModelRatio, modelName)
+  const cny = safeJsonParse<CNYPriceMap>(settings.ModelCNYPrice, {
+    fallback: {},
+    silent: true,
+  })[modelName]
+  const currency = cny ? 'CNY' : 'USD'
+  const price = cny
+    ? cny.per_request
+    : lookupModelRatio(settings.ModelPrice, modelName)
+  let ratio = lookupModelRatio(settings.ModelRatio, modelName)
+  if (cny) {
+    ratio =
+      cny.input_per_million === undefined
+        ? undefined
+        : cny.input_per_million / 2
+  }
   const cacheRatio = lookupModelRatio(settings.CacheRatio, modelName)
   const completionRatio = lookupModelRatio(settings.CompletionRatio, modelName)
   const imageRatio = lookupModelRatio(settings.ImageRatio, modelName)
@@ -188,6 +208,7 @@ function readPricingConfig(
     return {
       ...EMPTY_PRICING_CONFIG,
       mode: 'per-request',
+      currency,
       fields: { ...EMPTY_PRICING_FIELDS, price: price.toString() },
     }
   }
@@ -214,6 +235,7 @@ function readPricingConfig(
       audioCompletionRatio: audioCompletionRatio?.toString() || '',
     },
     promptPrice,
+    currency,
     completionPrice,
     // Configured is not the same as non-zero: a 0 ratio (free cache reads, for
     // instance) still has to be visible rather than hidden behind the collapse.
@@ -242,6 +264,7 @@ export function ModelMutateDrawer({
   const currentModelId = currentRow?.id
   const isEditing = Boolean(currentModelId)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [currency, setCurrency] = useState<PriceCurrency>('USD')
   const [pricingMode, setPricingMode] = useState<PricingMode>('per-token')
   const [pricingSubMode, setPricingSubMode] = useState<PricingSubMode>('ratio')
   const [advancedOpen, setAdvancedOpen] = useState(false)
@@ -305,6 +328,7 @@ export function ModelMutateDrawer({
       'claude.thinking_adapter_enabled': true,
       'claude.thinking_adapter_budget_tokens_percentage': 0.8,
       ModelPrice: '',
+      ModelCNYPrice: '',
       ModelRatio: '',
       CacheRatio: '',
       CompletionRatio: '',
@@ -426,6 +450,8 @@ export function ModelMutateDrawer({
         model.model_name
       )
       setLoadedPricingName(model.model_name)
+      setCurrency(pricing.currency ?? 'USD')
+      setPricingSubMode(pricing.currency === 'CNY' ? 'price' : 'ratio')
       setPricingMode(pricing.mode)
       setPromptPrice(pricing.promptPrice)
       setCompletionPrice(pricing.completionPrice)
@@ -451,7 +477,8 @@ export function ModelMutateDrawer({
       const pricing = readPricingConfig(modelSettingsRef.current, modelName)
       setOldModelName('')
       setLoadedPricingName(modelName)
-      setPricingSubMode('ratio')
+      setCurrency(pricing.currency ?? 'USD')
+      setPricingSubMode(pricing.currency === 'CNY' ? 'price' : 'ratio')
       setPricingMode(pricing.mode)
       setPromptPrice(pricing.promptPrice)
       setCompletionPrice(pricing.completionPrice)
@@ -473,6 +500,23 @@ export function ModelMutateDrawer({
 
   const onSubmit = useCallback(
     async (values: ExtendedModelFormValues): Promise<void> => {
+      if (currency === 'CNY') {
+        const base = pricingMode === 'per-request' ? values.price : promptPrice
+        if (
+          !validBasePrice(base) ||
+          (pricingMode === 'per-token' &&
+            completionPrice &&
+            (!validBasePrice(completionPrice) || !Number(base)))
+        ) {
+          toast.error(t('Enter valid prices in the selected currency.'))
+          return
+        }
+        if (pricingMode === 'per-token' && completionPrice) {
+          values.completionRatio = String(
+            Number(completionPrice) / Number(promptPrice)
+          )
+        }
+      }
       setIsSubmitting(true)
       try {
         const submitData = {
@@ -519,6 +563,10 @@ export function ModelMutateDrawer({
           // This ensures we can remove stale entries even when clearing all pricing fields
           if (modelSettings) {
             // Read existing configurations
+            const cnyMap = safeJsonParse<CNYPriceMap>(
+              modelSettings.ModelCNYPrice,
+              { fallback: {}, silent: true }
+            )
             const priceMap = safeJsonParse<Record<string, number>>(
               modelSettings.ModelPrice,
               { fallback: {}, silent: true }
@@ -550,6 +598,7 @@ export function ModelMutateDrawer({
 
             // Remove old model name entries if model name changed (always, even if no new config)
             if (isEditing && oldModelName && oldModelName !== finalModelName) {
+              delete cnyMap[oldModelName]
               delete priceMap[oldModelName]
               delete ratioMap[oldModelName]
               delete cacheMap[oldModelName]
@@ -569,6 +618,7 @@ export function ModelMutateDrawer({
             // wipe it -- that covers creating a model over an existing name,
             // and renaming onto one.
             if (hasRatioConfig || finalModelName === loadedPricingName) {
+              delete cnyMap[finalModelName]
               delete priceMap[finalModelName]
               delete ratioMap[finalModelName]
               delete cacheMap[finalModelName]
@@ -585,10 +635,20 @@ export function ModelMutateDrawer({
                 values.price &&
                 values.price !== ''
               ) {
-                priceMap[finalModelName] = Number.parseFloat(values.price)
+                if (currency === 'CNY') {
+                  cnyMap[finalModelName] = { per_request: Number(values.price) }
+                } else {
+                  priceMap[finalModelName] = Number.parseFloat(values.price)
+                }
               } else if (pricingMode === 'per-token') {
                 if (values.ratio && values.ratio !== '') {
-                  ratioMap[finalModelName] = Number.parseFloat(values.ratio)
+                  if (currency === 'CNY') {
+                    cnyMap[finalModelName] = {
+                      input_per_million: Number(promptPrice),
+                    }
+                  } else {
+                    ratioMap[finalModelName] = Number.parseFloat(values.ratio)
+                  }
                 }
                 if (values.cacheRatio && values.cacheRatio !== '') {
                   cacheMap[finalModelName] = Number.parseFloat(
@@ -685,6 +745,12 @@ export function ModelMutateDrawer({
               })
             }
 
+            const newCNY = normalizeJsonString(JSON.stringify(cnyMap))
+            if (newCNY !== normalizeJsonString(modelSettings.ModelCNYPrice)) {
+              const update = { key: 'ModelCNYPrice', value: newCNY }
+              if (currency === 'CNY') updates.unshift(update)
+              else updates.push(update)
+            }
             // Apply all updates (including deletions when clearing fields)
             for (const update of updates) {
               await updateOption.mutateAsync(update)
@@ -714,6 +780,10 @@ export function ModelMutateDrawer({
       queryClient,
       onOpenChange,
       pricingMode,
+      currency,
+      promptPrice,
+      completionPrice,
+      t,
       oldModelName,
       loadedPricingName,
       modelSettings,
@@ -1012,13 +1082,27 @@ export function ModelMutateDrawer({
                 </RadioGroup>
               </div>
 
+              <ModelCurrencySelect
+                currency={currency}
+                onChange={(next) => {
+                  setCurrency(next)
+                  setPricingSubMode('price')
+                  setPromptPrice('')
+                  setCompletionPrice('')
+                  form.setValue('price', '')
+                  form.setValue('ratio', '')
+                  form.setValue('completionRatio', '')
+                }}
+              />
               {pricingMode === 'per-request' ? (
                 <FormField
                   control={form.control}
                   name='price'
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>{t('Fixed price (USD)')}</FormLabel>
+                      <FormLabel>
+                        {t('Fixed price')} ({currency})
+                      </FormLabel>
                       <FormControl>
                         <Input
                           type='text'
@@ -1033,9 +1117,7 @@ export function ModelMutateDrawer({
                         />
                       </FormControl>
                       <FormDescription>
-                        {t(
-                          'Cost in USD per request, regardless of tokens used.'
-                        )}
+                        {t('{{currency}} per request', { currency })}
                       </FormDescription>
                       <FormMessage />
                     </FormItem>
@@ -1043,28 +1125,30 @@ export function ModelMutateDrawer({
                 />
               ) : (
                 <>
-                  <div className='space-y-4'>
-                    <Label>{t('Input mode')}</Label>
-                    <RadioGroup
-                      value={pricingSubMode}
-                      onValueChange={(value) =>
-                        setPricingSubMode(value as PricingSubMode)
-                      }
-                    >
-                      <div className='flex items-center space-x-2'>
-                        <RadioGroupItem value='ratio' id='ratio' />
-                        <Label htmlFor='ratio' className='font-normal'>
-                          {t('Ratio mode')}
-                        </Label>
-                      </div>
-                      <div className='flex items-center space-x-2'>
-                        <RadioGroupItem value='price' id='price' />
-                        <Label htmlFor='price' className='font-normal'>
-                          {t('Price mode (USD per 1M tokens)')}
-                        </Label>
-                      </div>
-                    </RadioGroup>
-                  </div>
+                  {currency === 'USD' && (
+                    <div className='space-y-4'>
+                      <Label>{t('Input mode')}</Label>
+                      <RadioGroup
+                        value={pricingSubMode}
+                        onValueChange={(value) =>
+                          setPricingSubMode(value as PricingSubMode)
+                        }
+                      >
+                        <div className='flex items-center space-x-2'>
+                          <RadioGroupItem value='ratio' id='ratio' />
+                          <Label htmlFor='ratio' className='font-normal'>
+                            {t('Ratio mode')}
+                          </Label>
+                        </div>
+                        <div className='flex items-center space-x-2'>
+                          <RadioGroupItem value='price' id='price' />
+                          <Label htmlFor='price' className='font-normal'>
+                            {t('Price mode (USD per 1M tokens)')}
+                          </Label>
+                        </div>
+                      </RadioGroup>
+                    </div>
+                  )}
 
                   {pricingSubMode === 'ratio' ? (
                     <>
@@ -1152,7 +1236,10 @@ export function ModelMutateDrawer({
                   ) : (
                     <div className='space-y-4'>
                       <div className='space-y-2'>
-                        <Label>{t('Prompt price ($/1M tokens)')}</Label>
+                        <Label>
+                          {t('Input price')} (
+                          {t('{{currency}} per 1M tokens', { currency })})
+                        </Label>
                         <Input
                           type='text'
                           placeholder='2.0'
@@ -1161,16 +1248,21 @@ export function ModelMutateDrawer({
                             handlePromptPriceChange(e.target.value)
                           }
                         />
-                        <p className='text-muted-foreground text-sm'>
-                          {promptPrice &&
-                          !Number.isNaN(Number.parseFloat(promptPrice))
-                            ? `Calculated ratio: ${(Number.parseFloat(promptPrice) / 2).toFixed(4)}`
-                            : t('Enter Input price to calculate ratio')}
-                        </p>
+                        {currency === 'USD' && (
+                          <p className='text-muted-foreground text-sm'>
+                            {promptPrice &&
+                            !Number.isNaN(Number.parseFloat(promptPrice))
+                              ? `Calculated ratio: ${(Number.parseFloat(promptPrice) / 2).toFixed(4)}`
+                              : t('Enter Input price to calculate ratio')}
+                          </p>
+                        )}
                       </div>
 
                       <div className='space-y-2'>
-                        <Label>{t('Completion price ($/1M tokens)')}</Label>
+                        <Label>
+                          {t('Completion price')} (
+                          {t('{{currency}} per 1M tokens', { currency })})
+                        </Label>
                         <Input
                           type='text'
                           placeholder='4.0'
