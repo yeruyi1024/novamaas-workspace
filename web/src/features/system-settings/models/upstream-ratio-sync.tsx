@@ -68,6 +68,7 @@ import { UpstreamRatioSyncTable } from './upstream-ratio-sync-table'
 
 type UpstreamRatioSyncProps = {
   modelRatios: {
+    ModelCNYPrice: string
     ModelPrice: string
     ModelRatio: string
     CompletionRatio: string
@@ -300,6 +301,10 @@ export function UpstreamRatioSync({ modelRatios }: UpstreamRatioSyncProps) {
       AudioCompletionRatio: parseJsonRecord<number>(
         modelRatios.AudioCompletionRatio
       ),
+      ModelCNYPrice: parseJsonRecord<{
+        per_request?: number
+        input_per_million?: number
+      }>(modelRatios.ModelCNYPrice),
       ModelPrice: parseJsonRecord<number>(modelRatios.ModelPrice),
       'billing_setting.billing_mode': parseJsonRecord<string>(
         modelRatios['billing_setting.billing_mode']
@@ -333,6 +338,7 @@ export function UpstreamRatioSync({ modelRatios }: UpstreamRatioSyncProps) {
 
   const performSync = useCallback(
     async (currentRatios: ParsedRatios): Promise<boolean> => {
+      const cnyPrices = { ...currentRatios.ModelCNYPrice }
       const finalRatios: Record<string, Record<string, number | string>> = {
         ModelRatio: { ...currentRatios.ModelRatio },
         CompletionRatio: { ...currentRatios.CompletionRatio },
@@ -357,6 +363,9 @@ export function UpstreamRatioSync({ modelRatios }: UpstreamRatioSyncProps) {
           RATIO_SYNC_FIELDS.includes(rt as RatioType)
         )
 
+        if (hasPrice || selectedTypes.includes('model_ratio')) {
+          delete cnyPrices[model]
+        }
         if (hasPrice) {
           delete finalRatios.ModelRatio[model]
           delete finalRatios.CompletionRatio[model]
@@ -383,6 +392,12 @@ export function UpstreamRatioSync({ modelRatios }: UpstreamRatioSyncProps) {
         value: JSON.stringify(value, null, 2),
       }))
 
+      if (
+        Object.keys(cnyPrices).length !==
+        Object.keys(currentRatios.ModelCNYPrice).length
+      ) {
+        updates.push({ key: 'ModelCNYPrice', value: JSON.stringify(cnyPrices) })
+      }
       return new Promise<boolean>((resolve) => {
         syncMutate(updates, {
           onSuccess: () => resolve(true),
@@ -424,12 +439,24 @@ export function UpstreamRatioSync({ modelRatios }: UpstreamRatioSyncProps) {
         newCat = 'tiered'
       }
 
-      if (localCat && newCat !== 'tiered' && localCat !== newCat) {
-        const currentDesc =
+      const cny = currentRatios.ModelCNYPrice[model]
+      const replacesCNY =
+        cny && ('model_price' in ratios || 'model_ratio' in ratios)
+      if (
+        replacesCNY ||
+        (localCat && newCat !== 'tiered' && localCat !== newCat)
+      ) {
+        let currentDesc =
           localCat === 'price'
             ? `${fixedPriceLabel}: ${currentRatios.ModelPrice[model]}`
             : `${modelRatioLabel}: ${currentRatios.ModelRatio[model] ?? '-'}\n${completionRatioLabel}: ${currentRatios.CompletionRatio[model] ?? '-'}`
 
+        if (replacesCNY) {
+          currentDesc =
+            cny.per_request !== undefined
+              ? `${fixedPriceLabel}: ¥${cny.per_request}`
+              : `${t('Input price')}: ¥${cny.input_per_million}/1M`
+        }
         const newDesc =
           newCat === 'price'
             ? `${fixedPriceLabel}: ${ratios.model_price}`

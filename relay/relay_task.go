@@ -111,6 +111,8 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 		common.SetContextKey(c, constant.ContextKeyChannelType, ch.Type)
 		common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, ch.GetBaseURL())
 		common.SetContextKey(c, constant.ContextKeyChannelId, originTask.ChannelId)
+		common.SetContextKey(c, constant.ContextKeyChannelCostDiscount, ch.CostDiscount)
+		common.SetContextKey(c, constant.ContextKeyChannelAvailability, ch.Availability)
 
 		info.ChannelBaseUrl = ch.GetBaseURL()
 		info.ChannelId = originTask.ChannelId
@@ -477,6 +479,7 @@ func prepareVideoPerSecondBilling(
 // BuildTaskBillingContext snapshots the billing context from RelayInfo onto a Task.
 func BuildTaskBillingContext(info *relaycommon.RelayInfo) *model.TaskBillingContext {
 	bc := &model.TaskBillingContext{
+		CNYQuote:        info.CNYQuote,
 		ModelPrice:      info.PriceData.ModelPrice,
 		GroupRatio:      info.PriceData.GroupRatioInfo.GroupRatio,
 		ModelRatio:      info.PriceData.ModelRatio,
@@ -484,6 +487,9 @@ func BuildTaskBillingContext(info *relaycommon.RelayInfo) *model.TaskBillingCont
 		OriginModelName: info.OriginModelName,
 		PerCallBilling:  common.StringsContains(constant.TaskPricePatches, info.OriginModelName) || info.PriceData.UsePrice,
 		CostDiscount:    info.CostDiscount,
+	}
+	if info.TimePrice != nil {
+		bc.TimeMultiplier = info.TimePrice.Multiplier
 	}
 	if vb := info.VideoPerSecondBilling; vb != nil && vb.PricingSnapshot != nil && vb.Estimate != nil {
 		rates := make(map[string]billing_setting.VideoPerSecondRate, len(vb.PricingSnapshot.Rates))

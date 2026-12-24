@@ -129,6 +129,9 @@ func AgentMediaSubmit(c *gin.Context) {
 		s.TaskID = "img_" + model.GenerateTaskID()
 		s.Payload = body
 		task = &model.Task{TaskID: s.TaskID, Platform: model.AgentImagePlatform, UserId: s.UserID, ChannelId: common.GetContextKeyInt(c, constant.ContextKeyChannelId), Group: common.GetContextKeyString(c, constant.ContextKeyUsingGroup), Status: model.TaskStatusQueued, Action: s.Path, Progress: "0%", SubmitTime: common.GetTimestamp()}
+		if received := common.GetContextKeyTime(c, constant.ContextKeyRequestReceivedTime); !received.IsZero() {
+			task.SubmitTime = received.Unix()
+		}
 		task.Properties.RequestID = s.RequestID
 		task.Properties.OriginModelName = common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
 		task.PrivateData.TokenId = c.GetInt("token_id")

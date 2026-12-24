@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
@@ -49,7 +50,7 @@ func buildAgentPrices(public []model.Pricing, vendors map[int]string) agentPrice
 		kind := agentModelKind(p)
 		switch kind {
 		case "text":
-			if p.QuotaType == 0 && p.BillingMode == "" {
+			if p.QuotaType == 0 && p.BillingMode == "" && billing_setting.TimePricingFor(p.ModelName) == nil {
 				if _, ok := ratios[ratio_setting.FormatMatchingModelName(p.ModelName)]; ok {
 					row.CostMultiplier = &p.ModelRatio
 				}
@@ -83,8 +84,17 @@ func agentMediaPrice(p model.Pricing) agentPrice {
 		usd = &p.ModelPrice
 		row.BillingUnit = "call"
 	}
-	if usd != nil && operation_setting.USDExchangeRate > 0 {
-		yuan := *usd * operation_setting.USDExchangeRate
+	if usd == nil || billing_setting.TimePricingFor(p.ModelName) != nil {
+		return row
+	}
+	if row.BillingUnit == "call" {
+		if quote, err := ratio_setting.QuoteCNY(p.ModelName); err == nil && quote != nil {
+			row.UnitPriceYuan = quote.PerRequest
+			return row
+		}
+	}
+	if rate := operation_setting.ModelExchangeRate(); rate > 0 {
+		yuan := *usd * rate
 		row.UnitPriceYuan = &yuan
 	}
 	return row

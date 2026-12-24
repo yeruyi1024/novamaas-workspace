@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 )
 
 // LogTaskConsumption 记录任务消费日志和统计信息（仅记录，不涉及实际扣费）。
@@ -399,46 +400,58 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		return
 	}
 
-	modelName := taskModelName(task)
-
-	// 获取模型价格和倍率
-	modelRatio, hasRatioSetting, _ := ratio_setting.GetModelRatio(modelName)
-	// 只有配置了倍率(非固定价格)时才按 token 重新计费
-	if !hasRatioSetting || modelRatio <= 0 {
-		return
-	}
-
-	// 获取用户和组的倍率信息
-	group := task.Group
-	if group == "" {
-		user, err := model.GetUserById(task.UserId, false)
-		if err == nil {
+	bc := task.PrivateData.BillingContext
+	frozen := bc != nil && (bc.TimeMultiplier > 0 || bc.CNYQuote != nil)
+	var modelRatio, groupRatio float64
+	if frozen {
+		modelRatio, groupRatio = bc.ModelRatio, bc.GroupRatio
+	} else {
+		var ok bool
+		modelRatio, ok, _ = ratio_setting.GetModelRatio(taskModelName(task))
+		if !ok {
+			return
+		}
+		group := task.Group
+		if group == "" {
+			user, err := model.GetUserById(task.UserId, false)
+			if err != nil || user.Group == "" {
+				return
+			}
 			group = user.Group
 		}
+		groupRatio, ok = ratio_setting.GetGroupGroupRatio(group, group)
+		if !ok {
+			groupRatio = ratio_setting.GetGroupRatio(group)
+		}
 	}
-	if group == "" {
+	if modelRatio <= 0 || groupRatio <= 0 {
 		return
 	}
 
-	groupRatio := ratio_setting.GetGroupRatio(group)
-	userGroupRatio, hasUserGroupRatio := ratio_setting.GetGroupGroupRatio(group, group)
-
-	var finalGroupRatio float64
-	if hasUserGroupRatio {
-		finalGroupRatio = userGroupRatio
+	data := taskBillingContextPriceData(bc)
+	var quota int
+	var clamp *common.QuotaClamp
+	if bc != nil && bc.CNYQuote != nil {
+		if !bc.CNYQuote.Valid() || bc.CNYQuote.InputPerMillion == nil {
+			logger.LogError(ctx, "invalid CNY token quote for task "+task.TaskID)
+			return
+		}
+		units := decimal.NewFromInt(int64(totalTokens))
+		if data != nil {
+			units = data.ApplyOtherRatiosToDecimal(units)
+		}
+		quota, clamp = common.QuotaFromDecimalChecked(bc.CNYQuote.WholeQuota(units, groupRatio))
 	} else {
-		finalGroupRatio = groupRatio
+		amount := float64(totalTokens) * modelRatio * groupRatio
+		if data != nil {
+			amount = data.ApplyOtherRatiosToFloat(amount)
+		}
+		quota, clamp = common.QuotaFromFloatChecked(amount)
 	}
-
-	// 计算 OtherRatios 乘积（视频折扣、时长等）
-	otherMultiplier := 1.0
-	if priceData := taskBillingContextPriceData(task.PrivateData.BillingContext); priceData != nil {
-		otherMultiplier = priceData.OtherRatioMultiplier()
+	// A known usage charge below one unit releases the frozen reservation.
+	if quota == 0 && (!frozen || clamp != nil) {
+		return
 	}
-
-	// 计算实际应扣费额度: totalTokens * modelRatio * groupRatio * otherMultiplier（饱和转换，防止溢出成负数）
-	actualQuota, clamp := common.QuotaFromFloatChecked(float64(totalTokens) * modelRatio * finalGroupRatio * otherMultiplier)
-
-	reason := fmt.Sprintf("token重算：tokens=%d, modelRatio=%.2f, groupRatio=%.2f, otherMultiplier=%.4f", totalTokens, modelRatio, finalGroupRatio, otherMultiplier)
-	RecalculateTaskQuota(ctx, task, actualQuota, reason, clamp)
+	reason := fmt.Sprintf("token重算：tokens=%d, modelRatio=%g, groupRatio=%g", totalTokens, modelRatio, groupRatio)
+	_ = recalculateTaskQuota(ctx, task, quota, reason, clamp)
 }

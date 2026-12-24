@@ -237,6 +237,7 @@ export type ModelSettings = {
   'grok.violation_deduction_enabled': boolean
   'grok.violation_deduction_amount': number
   ModelPrice: string
+  ModelCNYPrice: string
   ModelRatio: string
   CacheRatio: string
   CreateCacheRatio: string
@@ -248,6 +249,7 @@ export type ModelSettings = {
   'billing_setting.billing_mode': string
   'billing_setting.billing_expr': string
   'billing_setting.video_pricing': string
+  'billing_setting.time_pricing': string
   'tool_price_setting.prices': string
   TopupGroupRatio: string
   GroupRatio: string
@@ -297,6 +299,7 @@ export type BillingSettings = {
   DisplayInCurrencyEnabled: boolean
   DisplayTokenStatEnabled: boolean
   ModelPrice: string
+  ModelCNYPrice: string
   ModelRatio: string
   CacheRatio: string
   CreateCacheRatio: string
@@ -308,6 +311,7 @@ export type BillingSettings = {
   'billing_setting.billing_mode': string
   'billing_setting.billing_expr': string
   'billing_setting.video_pricing': string
+  'billing_setting.time_pricing': string
   'tool_price_setting.prices': string
   TopupGroupRatio: string
   GroupRatio: string

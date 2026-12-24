@@ -497,6 +497,9 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		return fmt.Errorf("channel cannot be empty")
 	}
 
+	if err := channel.Availability.Validate(false); err != nil {
+		return err
+	}
 	if v := channel.OutputType; v != "" && v != "auto" && !model.ValidModelOutputType(v) {
 		return fmt.Errorf("invalid output_type")
 	}

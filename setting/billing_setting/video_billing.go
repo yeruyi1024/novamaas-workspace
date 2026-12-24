@@ -277,7 +277,7 @@ func ResolveVideoPricingSnapshot(originModel string) (*VideoPricingSnapshot, boo
 		return nil, false
 	}
 	// Tiers can originate from aliases priced in different currencies.
-	fx := operation_setting.USDExchangeRate
+	fx := operation_setting.ModelExchangeRate()
 	for tier, rate := range snapshot.Rates {
 		if rate.Currency == "CNY" {
 			if !validVideoFX(fx) {
@@ -507,7 +507,7 @@ func USDVideoPricing(model string) (VideoPricingConfig, bool) {
 	if !ok || cfg.Currency != "CNY" {
 		return cfg, ok
 	}
-	fx := operation_setting.USDExchangeRate
+	fx := operation_setting.ModelExchangeRate()
 	if !validVideoFX(fx) {
 		return VideoPricingConfig{}, false
 	}

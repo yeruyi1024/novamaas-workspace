@@ -16,7 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+
 import { z } from 'zod'
+
+import { weeklySchema } from '@/lib/weekly-schedule'
 
 // ============================================================================
 // Channel Schema & Types
@@ -64,6 +67,7 @@ export const channelSchema = z.object({
   param_override: z.string().nullish(),
   header_override: z.string().nullish(),
   remark: z.string().default(''),
+  availability: weeklySchema.optional(),
   cost_discount: z.string().optional(),
   max_input_tokens: z.number().default(0),
   channel_info: channelInfoSchema.default({

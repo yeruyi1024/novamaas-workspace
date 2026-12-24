@@ -5,10 +5,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/schedule"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
@@ -126,4 +128,37 @@ func TestCacheGetRandomSatisfiedChannelUsesTokenAutoGroupsWhenGlobalAutoIsEmpty(
 	assert.Equal(t, 2102, second.Id)
 	assert.Equal(t, "default", selectedGroup)
 	assert.Equal(t, "default", common.GetContextKeyString(ctx, constant.ContextKeyAutoGroup))
+}
+
+func TestWindowChangeDoesNotExtendAutoGroupRetryBudget(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	common.RetryTimes = 1
+	const name = "scheduled-auto"
+	createChannelSelectAutoGroupsChannel(t, db, 2101, "vip", name)
+	createChannelSelectAutoGroupsChannel(t, db, 2102, "default", name)
+	createChannelSelectAutoGroupsChannel(t, db, 2103, "vip", name)
+	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", 2103).Update("priority", 10).Error)
+	model.InitChannelCache()
+
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	common.SetContextKey(ctx, constant.ContextKeyUserGroup, "default")
+	common.SetContextKey(ctx, constant.ContextKeyTokenAutoGroups, []string{"vip", "default"})
+	common.SetContextKey(ctx, constant.ContextKeyTokenCrossGroupRetry, true)
+	closedDay := (time.Now().UTC().Weekday() + 2) % 7
+	common.SetContextKey(ctx, constant.ContextKeyChannelAvailability, &schedule.Weekly{
+		Enabled: true, Timezone: "UTC",
+		Rules: []schedule.Rule{{Weekdays: []time.Weekday{closedDay}, Start: "00:00", End: "24:00"}},
+	})
+	param := &RetryParam{Ctx: ctx, TokenGroup: "auto", ModelName: name, Retry: common.GetPointer(1)}
+	ch, group, err := CacheGetRandomSatisfiedChannel(param)
+	require.NoError(t, err)
+	require.NotNil(t, ch)
+	assert.Equal(t, "vip", group)
+	assert.Equal(t, 2103, ch.Id)
+	param.IncreaseRetry()
+	ch, group, err = CacheGetRandomSatisfiedChannel(param)
+	require.NoError(t, err)
+	require.NotNil(t, ch)
+	assert.Equal(t, "default", group)
+	assert.Equal(t, 2102, ch.Id)
 }

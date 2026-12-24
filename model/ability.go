@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -60,100 +61,42 @@ func GetAllEnableAbilities() []Ability {
 	return abilities
 }
 
-func getPriority(group string, model string, retry int) (int, error) {
-
-	var priorities []int
-	err := DB.Model(&Ability{}).
-		Select("DISTINCT(priority)").
-		Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, model, true).
-		Order("priority DESC").              // 按优先级降序排序
-		Pluck("priority", &priorities).Error // Pluck用于将查询的结果直接扫描到一个切片中
-
-	if err != nil {
-		// 处理错误
-		return 0, err
-	}
-
-	if len(priorities) == 0 {
-		// 如果没有查询到优先级，则返回错误
-		return 0, errors.New("数据库一致性被破坏")
-	}
-
-	// 确定要使用的优先级
-	var priorityToUse int
-	if retry >= len(priorities) {
-		// 如果重试次数大于优先级数，则使用最小的优先级
-		priorityToUse = priorities[len(priorities)-1]
-	} else {
-		priorityToUse = priorities[retry]
-	}
-	return priorityToUse, nil
-}
-
-func getChannelQuery(group string, model string, retry int) (*gorm.DB, error) {
-	maxPrioritySubQuery := DB.Model(&Ability{}).Select("MAX(priority)").Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, model, true)
-	channelQuery := DB.Where(commonGroupCol+" = ? and model = ? and enabled = ? and priority = (?)", group, model, true, maxPrioritySubQuery)
-	if retry != 0 {
-		priority, err := getPriority(group, model, retry)
-		if err != nil {
-			return nil, err
-		} else {
-			channelQuery = DB.Where(commonGroupCol+" = ? and model = ? and enabled = ? and priority = ?", group, model, true, priority)
-		}
-	}
-
-	return channelQuery, nil
-}
-
-func GetChannel(group string, model string, retry int, requestPath string) (*Channel, error) {
-	var abilities []Ability
-
-	var err error = nil
-	channelQuery, err := getChannelQuery(group, model, retry)
-	if err != nil {
-		return nil, err
-	}
-	if common.UsingMainDatabase(common.DatabaseTypeSQLite) || common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		err = channelQuery.Order("weight DESC").Find(&abilities).Error
-	} else {
-		err = channelQuery.Order("weight DESC").Find(&abilities).Error
-	}
-	if err != nil {
-		return nil, err
-	}
-	abilities = filterAbilitiesByRequestPathAndModel(abilities, requestPath, model)
-	return chooseAbility(abilities)
+func GetChannel(group, name string, retry int, path string) (*Channel, error) {
+	return getChannelForAbilities(DB, group, name, retry, path)
 }
 
 func GetAgentChannel(ids []int, group, name string, retry int, path string) (*Channel, error) {
-	var rows []Ability
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	err := DB.Where(commonGroupCol+" = ? AND model = ? AND enabled = ? AND channel_id IN ?", group, name, true, ids).Order("priority DESC, weight DESC").Find(&rows).Error
+	return getChannelForAbilities(DB.Where("channel_id IN ?", ids), group, name, retry, path)
+}
+
+// Restrict the authorized channels by path and time before selecting a priority.
+func getChannelForAbilities(scope *gorm.DB, group, name string, retry int, path string) (*Channel, error) {
+	var abilities []Ability
+	err := scope.Where(commonGroupCol+" = ? AND model = ? AND enabled = ?", group, name, true).
+		Order("COALESCE(priority, 0) DESC, weight DESC").Find(&abilities).Error
 	if err != nil {
 		return nil, err
 	}
-	rows = filterAbilitiesByRequestPathAndModel(rows, path, name)
-	if len(rows) == 0 {
-		return nil, nil
+	abilities, err = filterAbilitiesByRequestPathAndModel(abilities, path, name)
+	if err != nil {
+		return nil, err
 	}
 	start := 0
-	for i := 1; i <= len(rows); i++ {
-		if i < len(rows) && rows[i].Priority != nil && rows[start].Priority != nil && *rows[i].Priority == *rows[start].Priority {
+	for i := 1; i < len(abilities); i++ {
+		if lo.FromPtr(abilities[i].Priority) == lo.FromPtr(abilities[start].Priority) {
 			continue
 		}
-		if retry <= 0 || i == len(rows) {
-			return chooseAbility(rows[start:i])
+		if retry <= 0 {
+			abilities = abilities[:i]
+			break
 		}
-		retry--
 		start = i
+		retry--
 	}
-	return nil, nil
-}
-
-func chooseAbility(abilities []Ability) (*Channel, error) {
-	var err error
+	abilities = abilities[start:]
 	channel := Channel{}
 	if len(abilities) > 0 {
 		// Randomly choose one
@@ -182,10 +125,10 @@ func chooseAbility(abilities []Ability) (*Channel, error) {
 // model for the DB (non-memory-cache) selection path. Only Advanced Custom
 // (type 58) channels are checked against their configured routes. Volc Native
 // routes and channels are isolated from compatible channel types. When
-// requestPath is empty, filtering is skipped.
-func filterAbilitiesByRequestPathAndModel(abilities []Ability, requestPath string, model string) []Ability {
-	if requestPath == "" || len(abilities) == 0 {
-		return abilities
+// requestPath is empty, only availability is checked.
+func filterAbilitiesByRequestPathAndModel(abilities []Ability, requestPath string, model string) ([]Ability, error) {
+	if len(abilities) == 0 {
+		return abilities, nil
 	}
 
 	channelIds := make([]int, 0, len(abilities))
@@ -199,14 +142,16 @@ func filterAbilitiesByRequestPathAndModel(abilities []Ability, requestPath strin
 	}
 
 	var channels []*Channel
-	if err := DB.Where("id IN ?", channelIds).Find(&channels).Error; err != nil {
-		// On error, fall back to unfiltered candidates to avoid blocking selection
-		return abilities
+	if err := DB.Select("id", "type", "settings", "availability").Where("id IN ?", channelIds).Find(&channels).Error; err != nil {
+		return nil, err
 	}
-
+	now := time.Now()
 	advancedConfigs := make(map[int]*dto.AdvancedCustomConfig)
 	channelTypes := make(map[int]int)
 	for _, channel := range channels {
+		if !channel.Availability.Available(now) {
+			continue
+		}
 		if channel.Type == constant.ChannelTypeAdvancedCustom {
 			advancedConfigs[channel.Id] = channel.GetOtherSettings().AdvancedCustom
 		}
@@ -215,6 +160,13 @@ func filterAbilitiesByRequestPathAndModel(abilities []Ability, requestPath strin
 
 	filtered := make([]Ability, 0, len(abilities))
 	for _, ability := range abilities {
+		if _, ok := channelTypes[ability.ChannelId]; !ok {
+			continue
+		}
+		if requestPath == "" {
+			filtered = append(filtered, ability)
+			continue
+		}
 		if !constant.VolcNativeChannelMatchesPath(channelTypes[ability.ChannelId], requestPath) {
 			continue
 		}
@@ -231,7 +183,7 @@ func filterAbilitiesByRequestPathAndModel(abilities []Ability, requestPath strin
 			filtered = append(filtered, ability)
 		}
 	}
-	return filtered
+	return filtered, nil
 }
 
 func (channel *Channel) AddAbilities(tx *gorm.DB) error {

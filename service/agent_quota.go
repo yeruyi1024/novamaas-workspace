@@ -38,7 +38,7 @@ func agentDisplayAmount(quota decimal.Decimal) float64 {
 	if !operation_setting.IsCurrencyDisplay() {
 		return quota.InexactFloat64()
 	}
-	rate := operation_setting.GetUsdToCurrencyRate(operation_setting.USDExchangeRate)
+	rate := operation_setting.GetUsdToCurrencyRate(operation_setting.ModelExchangeRate())
 	return quota.Mul(decimal.NewFromFloat(rate)).Div(decimal.NewFromFloat(common.QuotaPerUnit)).InexactFloat64()
 }
 

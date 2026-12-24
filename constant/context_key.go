@@ -40,6 +40,7 @@ const (
 	ContextKeyChannelModels            ContextKey = "channel_models"
 	ContextKeyChannelModelMapped       ContextKey = "channel_model_mapped"
 	ContextKeyChannelStatusCodeMapping ContextKey = "status_code_mapping"
+	ContextKeyChannelAvailability      ContextKey = "channel_availability"
 	ContextKeyChannelCostDiscount      ContextKey = "channel_cost_discount"
 	ContextKeyChannelIsMultiKey        ContextKey = "channel_is_multi_key"
 	ContextKeyChannelMultiKeyIndex     ContextKey = "channel_multi_key_index"

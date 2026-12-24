@@ -148,7 +148,7 @@ func agentModels(c *gin.Context, token *model.Token, requested string) ([]AgentM
 		}
 		names = []string{requested}
 	}
-	routes, err := model.GetAgentModelRoutes(names, groups)
+	routes, err := model.GetAgentModelRoutes(names, groups, requested != "")
 	if err != nil {
 		return nil, err
 	}

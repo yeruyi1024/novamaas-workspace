@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+
 import { splitBillingExprAndRequestRules } from '@/features/pricing/lib/billing-expr'
 import {
   getPrimaryVideoPricingRow,
@@ -23,12 +24,15 @@ import {
   hasValidVideoPricingConfig,
 } from '@/features/pricing/lib/video-price'
 import type { VideoPricingConfig } from '@/features/pricing/types'
+import type { WeeklySchedule } from '@/lib/weekly-schedule'
 
 import { safeJsonParse } from '../utils/json-parser'
+import type { CNYPriceMap, PriceCurrency } from './model-currency'
 import { formatPricingNumber } from './pricing-format'
 
 export type ModelPricingSnapshotInput = {
   modelPrice: string
+  modelCNYPrice?: string
   modelRatio: string
   cacheRatio: string
   createCacheRatio: string
@@ -38,11 +42,13 @@ export type ModelPricingSnapshotInput = {
   audioCompletionRatio: string
   billingMode: string
   billingExpr: string
+  timePricing?: string
   videoPricing: string
 }
 
 export type ModelPricingSnapshot = {
   name: string
+  currency?: PriceCurrency
   price?: string
   ratio?: string
   cacheRatio?: string
@@ -54,6 +60,7 @@ export type ModelPricingSnapshot = {
   billingMode?: string
   billingExpr?: string
   requestRuleExpr?: string
+  timePricing?: WeeklySchedule
   videoPricing?: VideoPricingConfig
   hasConflict: boolean
 }
@@ -133,8 +140,11 @@ export const getPriceSummary = (
   if (row.billingMode === 'tiered_expr') {
     return getExpressionSummary(row, t)
   }
+  const unit = row.currency === 'CNY' ? '¥' : '$'
   if (row.billingMode === 'per-request') {
-    return row.price ? `$${row.price} / ${t('request')}` : t('Unset price')
+    return row.price
+      ? `${unit}${row.price} / ${t('request')}`
+      : t('Unset price')
   }
 
   const inputPrice = ratioToPrice(row.ratio)
@@ -150,8 +160,8 @@ export const getPriceSummary = (
   ].filter(hasPricingValue).length
 
   return extraCount > 0
-    ? `${t('Input')} $${inputPrice} · ${extraCount} ${t('extras')}`
-    : `${t('Input')} $${inputPrice}`
+    ? `${t('Input')} ${unit}${inputPrice} · ${extraCount} ${t('extras')}`
+    : `${t('Input')} ${unit}${inputPrice}`
 }
 
 export const getPriceDetail = (
@@ -176,6 +186,7 @@ export const getPriceDetail = (
       ? t('Includes request rules')
       : t('Expression based')
   }
+  const unit = row.currency === 'CNY' ? '¥' : '$'
   if (row.billingMode === 'per-request') {
     return t('Fixed request price')
   }
@@ -185,11 +196,11 @@ export const getPriceDetail = (
 
   const details = [
     row.completionRatio &&
-      `${t('Output')} $${ratioToPrice(row.completionRatio, inputPrice)}`,
+      `${t('Output')} ${unit}${ratioToPrice(row.completionRatio, inputPrice)}`,
     row.cacheRatio &&
-      `${t('Cache')} $${ratioToPrice(row.cacheRatio, inputPrice)}`,
+      `${t('Cache')} ${unit}${ratioToPrice(row.cacheRatio, inputPrice)}`,
     row.createCacheRatio &&
-      `${t('Cache write')} $${ratioToPrice(row.createCacheRatio, inputPrice)}`,
+      `${t('Cache write')} ${unit}${ratioToPrice(row.createCacheRatio, inputPrice)}`,
   ]
     .filter(Boolean)
     .slice(0, 2)
@@ -199,6 +210,7 @@ export const getPriceDetail = (
 
 export const buildModelSnapshots = ({
   modelPrice,
+  modelCNYPrice = '{}',
   modelRatio,
   cacheRatio,
   createCacheRatio,
@@ -208,8 +220,13 @@ export const buildModelSnapshots = ({
   audioCompletionRatio,
   billingMode,
   billingExpr,
+  timePricing = '{}',
   videoPricing,
 }: ModelPricingSnapshotInput): ModelPricingSnapshot[] => {
+  const cnyMap = safeJsonParse<CNYPriceMap>(modelCNYPrice, {
+    fallback: {},
+    context: 'CNY pricing',
+  })
   const priceMap = safeJsonParse<Record<string, number>>(modelPrice, {
     fallback: {},
     context: 'model prices',
@@ -250,6 +267,10 @@ export const buildModelSnapshots = ({
     fallback: {},
     context: 'billing expression',
   })
+  const timePricingMap = safeJsonParse<Record<string, WeeklySchedule>>(
+    timePricing,
+    { fallback: {}, context: 'time pricing' }
+  )
   const videoPricingMap = safeJsonParse<Record<string, VideoPricingConfig>>(
     videoPricing,
     {
@@ -260,6 +281,7 @@ export const buildModelSnapshots = ({
 
   const modelNames = new Set([
     ...Object.keys(priceMap),
+    ...Object.keys(cnyMap),
     ...Object.keys(ratioMap),
     ...Object.keys(cacheMap),
     ...Object.keys(createCacheMap),
@@ -270,11 +292,20 @@ export const buildModelSnapshots = ({
     ...Object.keys(billingModeMap),
     ...Object.keys(billingExprMap),
     ...Object.keys(videoPricingMap),
+    ...Object.keys(timePricingMap),
   ])
 
   return [...modelNames].map((name) => {
-    const price = priceMap[name]?.toString() || ''
-    const ratio = ratioMap[name]?.toString() || ''
+    const cny = cnyMap[name]
+    let price = priceMap[name]?.toString() ?? ''
+    let ratio = ratioMap[name]?.toString() ?? ''
+    if (cny) {
+      price = cny.per_request?.toString() ?? ''
+      ratio =
+        cny.input_per_million === undefined
+          ? ''
+          : String(cny.input_per_million / 2)
+    }
     const cache = cacheMap[name]?.toString() || ''
     const createCache = createCacheMap[name]?.toString() || ''
     const completion = completionMap[name]?.toString() || ''
@@ -286,6 +317,7 @@ export const buildModelSnapshots = ({
     if (modeForModel === 'video_per_second') {
       return {
         name,
+        timePricing: timePricingMap[name],
         billingMode: 'video_per_second',
         videoPricing: videoPricingMap[name],
         price,
@@ -305,6 +337,7 @@ export const buildModelSnapshots = ({
         splitBillingExprAndRequestRules(fullExpr)
       return {
         name,
+        timePricing: timePricingMap[name],
         billingMode: 'tiered_expr',
         billingExpr: pureExpr,
         requestRuleExpr,
@@ -322,6 +355,8 @@ export const buildModelSnapshots = ({
 
     return {
       name,
+      currency: cny ? 'CNY' : 'USD',
+      timePricing: timePricingMap[name],
       price,
       ratio,
       cacheRatio: cache,
@@ -347,6 +382,7 @@ export const buildModelSnapshots = ({
 export const getSnapshotSignature = (snapshot?: ModelPricingSnapshot) => {
   if (!snapshot) return ''
   return JSON.stringify({
+    currency: snapshot.currency ?? 'USD',
     price: snapshot.price || '',
     ratio: snapshot.ratio || '',
     cacheRatio: snapshot.cacheRatio || '',
@@ -358,6 +394,7 @@ export const getSnapshotSignature = (snapshot?: ModelPricingSnapshot) => {
     billingMode: snapshot.billingMode || 'per-token',
     billingExpr: snapshot.billingExpr || '',
     requestRuleExpr: snapshot.requestRuleExpr || '',
+    timePricing: snapshot.timePricing ?? null,
     videoPricing: snapshot.videoPricing ?? null,
   })
 }

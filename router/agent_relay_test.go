@@ -2,10 +2,12 @@ package router
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -13,7 +15,10 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -175,6 +180,22 @@ data: {"type":"message_stop"}
 }
 func TestAgentImageLifecycle(t *testing.T) {
 	setupRelayRouterTestDB(t)
+	// Reproduce a request received in a cheaper window, processed after it ends.
+	received := time.Now().UTC().AddDate(0, 0, -2)
+	original := config.GlobalConfig.ExportAllConfigs()
+	oldFX, oldUnit := operation_setting.ModelExchangeRate(), common.QuotaPerUnit
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(original))
+		require.NoError(t, ratio_setting.UpdateCNYPrices("{}"))
+		operation_setting.SetModelExchangeRate(oldFX)
+		common.QuotaPerUnit = oldUnit
+	})
+	operation_setting.SetModelExchangeRate(7)
+	common.QuotaPerUnit = 500000
+	require.NoError(t, ratio_setting.UpdateCNYPrices(`{"dall-e-3":{"per_request":0.28}}`))
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		billing_setting.TimePricingOptionKey: fmt.Sprintf(`{"dall-e-3":{"enabled":true,"timezone":"UTC","rules":[{"weekdays":[%d],"start":"00:00","end":"24:00","multiplier":0.5}]}}`, received.Weekday()),
+	}))
 	db := model.DB
 	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.AgentSubmission{}, &model.AgentRequest{}, &model.AgentSession{}, &model.UserSession{}, &model.Channel{}, &model.Model{}, &model.Vendor{}, &model.Log{}, &model.UserSubscription{}, &model.BillingAccount{}, &model.BillingAccountEvent{}, &model.BillingOperation{}, &model.BillingEntry{}, &model.BillingHour{}, &model.CostAccountingSnapshot{}))
 	oldLog := common.LogConsumeEnabled
@@ -212,7 +233,9 @@ func TestAgentImageLifecycle(t *testing.T) {
 	}
 	model.InvalidatePricingCache()
 	engine := gin.New()
-	engine.Use(middleware.RequestId())
+	engine.Use(middleware.RequestId(), func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyRequestReceivedTime, received)
+	})
 	SetRelayRouter(engine)
 	call := func(method, path, prompt, key string, status int) string {
 		req := httptest.NewRequest(method, "/api/agent/v1/"+path, strings.NewReader(`{"model":"dall-e-3","prompt":"`+prompt+`","n":1,"size":"1024x1024"}`))
@@ -227,6 +250,7 @@ func TestAgentImageLifecycle(t *testing.T) {
 	all := call("GET", "models?type=all", "", "", 200)
 	assert.Contains(t, all, `"outputType":"image"`)
 	assert.Contains(t, all, `"outputType":"text"`)
+	assert.NotContains(t, all, `"unitPriceYuan"`, "dynamic prices have no fixed unit price")
 	assert.NotContains(t, call("GET", "models", "", "", 200), `"outputType":"image"`)
 	path := "images/generations"
 	call("POST", path, "a", "", 400)
@@ -244,6 +268,9 @@ func TestAgentImageLifecycle(t *testing.T) {
 	controller.RunAgentImage(reply.ID)
 	controller.RunAgentImage(reply.ID)
 	assert.Contains(t, call("GET", query, "", "", 200), `"status":"completed"`)
+	completed, err := model.AgentMediaTask(user.Id, reply.ID, "image")
+	require.NoError(t, err)
+	assert.Equal(t, 10000, completed.Quota, "¥0.28 / 7 × 500000 × 0.5")
 	assert.True(t, strings.HasPrefix(call("GET", query+"/content", "", "", 200), "\x89PNG"))
 	require.Equal(t, 1, calls)
 	assert.Contains(t, call("POST", path+"?sync=true", "b", "", 200), "b64_json")

@@ -29,6 +29,7 @@ import { CostAccountingSection } from './cost-accounting-section'
 
 const getModelDefaults = (settings: BillingSettings) => ({
   ModelPrice: settings.ModelPrice,
+  ModelCNYPrice: settings.ModelCNYPrice,
   ModelRatio: settings.ModelRatio,
   CacheRatio: settings.CacheRatio,
   CreateCacheRatio: settings.CreateCacheRatio,
@@ -40,6 +41,7 @@ const getModelDefaults = (settings: BillingSettings) => ({
   BillingMode: settings['billing_setting.billing_mode'],
   BillingExpr: settings['billing_setting.billing_expr'],
   VideoPricing: settings['billing_setting.video_pricing'],
+  TimePricing: settings['billing_setting.time_pricing'],
 })
 
 const getGroupDefaults = (settings: BillingSettings) => ({

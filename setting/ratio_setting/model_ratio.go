@@ -350,7 +350,7 @@ func InitRatioSettings() {
 }
 
 func GetModelPriceMap() map[string]float64 {
-	return modelPriceMap.ReadAll()
+	return GetModelPriceCopy()
 }
 
 func ModelPrice2JSONString() string {
@@ -365,6 +365,14 @@ func UpdateModelPriceByJSONString(jsonStr string) error {
 func GetModelPrice(name string, printErr bool) (float64, bool) {
 	name = FormatMatchingModelName(name)
 
+	if quote, err := QuoteCNY(name); err != nil {
+		return -1, false
+	} else if quote != nil {
+		if quote.PerRequest == nil {
+			return -1, false
+		}
+		return quote.ModelPrice(), true
+	}
 	if price, ok := modelPriceMap.Get(name); ok {
 		return price, true
 	}
@@ -390,6 +398,14 @@ func handleThinkingBudgetModel(name, prefix, wildcard string) string {
 func GetModelRatio(name string) (float64, bool, string) {
 	name = FormatMatchingModelName(name)
 
+	if quote, err := QuoteCNY(name); err != nil {
+		return 0, false, name
+	} else if quote != nil {
+		if quote.InputPerMillion == nil {
+			return 0, false, name
+		}
+		return quote.ModelRatio(), true, name
+	}
 	ratio, ok := modelRatioMap.Get(name)
 	if !ok {
 		// Saved pre-2.5 option maps replace all defaults. Keep the new models
@@ -434,7 +450,7 @@ func UpdateCompletionRatioByJSONString(jsonStr string) error {
 func GetCompletionRatio(name string) float64 {
 	name = FormatMatchingModelName(name)
 
-	if strings.Contains(name, "/") {
+	if price := configuredCNYPrices()[name]; price.InputPerMillion != nil || strings.Contains(name, "/") {
 		if ratio, ok := completionRatioMap.Get(name); ok {
 			return ratio
 		}
@@ -457,7 +473,7 @@ type CompletionRatioInfo struct {
 func GetCompletionRatioInfo(name string) CompletionRatioInfo {
 	name = FormatMatchingModelName(name)
 
-	if strings.Contains(name, "/") {
+	if price := configuredCNYPrices()[name]; price.InputPerMillion != nil || strings.Contains(name, "/") {
 		if ratio, ok := completionRatioMap.Get(name); ok {
 			return CompletionRatioInfo{
 				Ratio:  ratio,
@@ -696,11 +712,26 @@ func GetModelRatioCopy() map[string]float64 {
 			ratios[name], _, _ = GetModelRatio(name)
 		}
 	}
+	for name := range configuredCNYPrices() {
+		if ratio, ok, _ := GetModelRatio(name); ok {
+			ratios[name] = ratio
+		} else {
+			delete(ratios, name)
+		}
+	}
 	return ratios
 }
 
 func GetModelPriceCopy() map[string]float64 {
-	return modelPriceMap.ReadAll()
+	prices := modelPriceMap.ReadAll()
+	for name := range configuredCNYPrices() {
+		if price, ok := GetModelPrice(name, false); ok {
+			prices[name] = price
+		} else {
+			delete(prices, name)
+		}
+	}
+	return prices
 }
 
 func GetCompletionRatioCopy() map[string]float64 {

@@ -17,10 +17,12 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
+	"github.com/shopspring/decimal"
 	"github.com/tidwall/gjson"
 )
 
@@ -83,6 +85,12 @@ type TokenCountMeta struct {
 }
 
 type RelayInfo struct {
+	CNYQuote      *ratio_setting.CNYQuote
+	CNYFixedUnits decimal.Decimal `json:"-"`
+
+	PricingTime time.Time
+	TimePrice   *billing_setting.TimePrice
+
 	TokenId           int
 	TokenKey          string
 	TokenGroup        string

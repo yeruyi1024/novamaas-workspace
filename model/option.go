@@ -150,6 +150,7 @@ func InitOptionMap() {
 	common.OptionMap["ModelRequestRateLimitSuccessCount"] = strconv.Itoa(setting.ModelRequestRateLimitSuccessCount)
 	common.OptionMap["ModelRequestRateLimitGroup"] = setting.ModelRequestRateLimitGroup2JSONString()
 	common.OptionMap["ModelRatio"] = ratio_setting.ModelRatio2JSONString()
+	common.OptionMap[ratio_setting.ModelCNYPriceOption] = "{}"
 	common.OptionMap["ModelPrice"] = ratio_setting.ModelPrice2JSONString()
 	common.OptionMap["CacheRatio"] = ratio_setting.CacheRatio2JSONString()
 	common.OptionMap["CreateCacheRatio"] = ratio_setting.CreateCacheRatio2JSONString()
@@ -243,6 +244,24 @@ func validateOptionValue(key string, value string) error {
 	}
 	if key == billing_setting.BillingModeOptionKey {
 		return billing_setting.ValidateBillingModeJSON(value)
+	}
+	if key == ratio_setting.ModelCNYPriceOption {
+		prices, err := ratio_setting.ParseCNYPrices(value)
+		if err != nil {
+			return err
+		}
+		if len(prices) > 0 && !operation_setting.ValidModelExchangeRate(operation_setting.ModelExchangeRate()) {
+			return errors.New("configure a positive USDExchangeRate first")
+		}
+	}
+	if key == "USDExchangeRate" {
+		rate, err := strconv.ParseFloat(value, 64)
+		if err != nil || !operation_setting.ValidModelExchangeRate(rate) {
+			return errors.New("USDExchangeRate must be positive and finite")
+		}
+	}
+	if key == billing_setting.TimePricingOptionKey {
+		return billing_setting.ValidateTimePricingJSON(value)
 	}
 	if key == billing_setting.VideoPricingOptionKey {
 		return billing_setting.ValidateVideoPricingJSON(value)
@@ -487,7 +506,15 @@ func updateOptionMap(key string, value string) (err error) {
 	case "Price":
 		operation_setting.Price, _ = strconv.ParseFloat(value, 64)
 	case "USDExchangeRate":
-		operation_setting.USDExchangeRate, _ = strconv.ParseFloat(value, 64)
+		rate, parseErr := strconv.ParseFloat(value, 64)
+		if parseErr != nil || !operation_setting.ValidModelExchangeRate(rate) {
+			return errors.New("invalid USDExchangeRate")
+		}
+		if rate != operation_setting.ModelExchangeRate() {
+			operation_setting.SetModelExchangeRate(rate)
+			InvalidatePricingCache()
+			ratio_setting.InvalidateExposedDataCache()
+		}
 	case "MinTopUp":
 		operation_setting.MinTopUp, _ = strconv.Atoi(value)
 	case "StripeApiSecret":
@@ -614,6 +641,9 @@ func updateOptionMap(key string, value string) (err error) {
 		common.DataExportInterval, _ = strconv.Atoi(value)
 	case "DataExportDefaultTime":
 		common.DataExportDefaultTime = value
+	case ratio_setting.ModelCNYPriceOption:
+		err = ratio_setting.UpdateCNYPrices(value)
+		InvalidatePricingCache()
 	case "ModelRatio":
 		err = ratio_setting.UpdateModelRatioByJSONString(value)
 	case "GroupRatio":

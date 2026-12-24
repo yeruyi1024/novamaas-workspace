@@ -49,6 +49,7 @@ import {
 
 type ModelFormValues = {
   ModelPrice: string
+  ModelCNYPrice: string
   ModelRatio: string
   CacheRatio: string
   CreateCacheRatio: string
@@ -60,6 +61,7 @@ type ModelFormValues = {
   BillingMode: string
   BillingExpr: string
   VideoPricing: string
+  TimePricing: string
 }
 
 type ModelRatioFormProps = {
@@ -281,6 +283,7 @@ export const ModelRatioForm = memo(function ModelRatioForm({
             <ModelRatioVisualEditor
               ref={visualEditorRef}
               savedModelPrice={savedValues.ModelPrice}
+              savedModelCNYPrice={savedValues.ModelCNYPrice}
               savedModelRatio={savedValues.ModelRatio}
               savedCacheRatio={savedValues.CacheRatio}
               savedCreateCacheRatio={savedValues.CreateCacheRatio}
@@ -291,7 +294,9 @@ export const ModelRatioForm = memo(function ModelRatioForm({
               savedBillingMode={savedValues.BillingMode}
               savedBillingExpr={savedValues.BillingExpr}
               savedVideoPricing={savedValues.VideoPricing}
+              savedTimePricing={savedValues.TimePricing}
               modelPrice={form.watch('ModelPrice')}
+              modelCNYPrice={form.watch('ModelCNYPrice')}
               modelRatio={form.watch('ModelRatio')}
               cacheRatio={form.watch('CacheRatio')}
               createCacheRatio={form.watch('CreateCacheRatio')}
@@ -302,6 +307,7 @@ export const ModelRatioForm = memo(function ModelRatioForm({
               billingMode={form.watch('BillingMode')}
               billingExpr={form.watch('BillingExpr')}
               videoPricing={form.watch('VideoPricing')}
+              timePricing={form.watch('TimePricing')}
               candidateModelNames={
                 isUnsetVariant ? enabledModelsQuery.data?.data : undefined
               }
@@ -316,6 +322,7 @@ export const ModelRatioForm = memo(function ModelRatioForm({
                   'billing_setting.billing_mode': 'BillingMode',
                   'billing_setting.billing_expr': 'BillingExpr',
                   'billing_setting.video_pricing': 'VideoPricing',
+                  'billing_setting.time_pricing': 'TimePricing',
                 }
                 const formField =
                   fieldMap[field] || (field as keyof ModelFormValues)

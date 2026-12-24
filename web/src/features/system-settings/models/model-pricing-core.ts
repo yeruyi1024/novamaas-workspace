@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+
 import * as z from 'zod'
 
 import { combineBillingExpr } from '@/features/pricing/lib/billing-expr'
@@ -28,7 +29,9 @@ import type {
   VideoPerSecondRate,
   VideoPricingConfig,
 } from '@/features/pricing/types'
+import type { WeeklySchedule } from '@/lib/weekly-schedule'
 
+import type { PriceCurrency } from './model-currency'
 import { formatPricingNumber } from './pricing-format'
 
 export const createModelPricingSchema = (t: (key: string) => string) =>
@@ -77,6 +80,7 @@ export type LaneKey =
   | 'audioOutput'
 
 export type ModelRatioData = {
+  currency?: PriceCurrency
   name: string
   price?: string
   ratio?: string
@@ -89,6 +93,7 @@ export type ModelRatioData = {
   billingMode?: PricingMode
   billingExpr?: string
   requestRuleExpr?: string
+  timePricing?: WeeklySchedule
   videoPricing?: VideoPricingConfig
 }
 
@@ -428,10 +433,7 @@ export function videoPricingDraftToConfig(
       parsedDefault.rate.input_video_price_per_second
   }
 
-  if (
-    !config.resolutions &&
-    config.output_price_per_second === undefined
-  ) {
+  if (!config.resolutions && config.output_price_per_second === undefined) {
     return {
       errorKey: 'Enable at least one resolution tier or default video rate.',
     }
@@ -449,7 +451,8 @@ export function buildPreviewRows(
   lanePrices: Record<LaneKey, string>,
   laneEnabled: Record<LaneKey, boolean>,
   t: (key: string) => string,
-  videoPricingDraft?: VideoPricingDraft
+  videoPricingDraft?: VideoPricingDraft,
+  currency: PriceCurrency = 'USD'
 ): PreviewRow[] {
   if (mode === 'video_per_second') {
     const rows: PreviewRow[] = [
@@ -530,12 +533,13 @@ export function buildPreviewRows(
     ]
   }
 
+  const unit = currency === 'CNY' ? '¥' : '$'
   if (mode === 'per-request') {
     return [
       {
         key: 'price',
-        label: 'ModelPrice',
-        value: values.price || t('Empty'),
+        label: t('Fixed price'),
+        value: values.price ? unit + values.price : t('Empty'),
       },
     ]
   }
@@ -544,14 +548,14 @@ export function buildPreviewRows(
     {
       key: 'inputPrice',
       label: t('Input price'),
-      value: promptPrice ? `$${promptPrice}` : t('Empty'),
+      value: promptPrice ? `${unit}${promptPrice}` : t('Empty'),
     },
     {
       key: 'completion',
       label: t('Completion price'),
       value:
         laneEnabled.completion && lanePrices.completion
-          ? `$${lanePrices.completion}`
+          ? `${unit}${lanePrices.completion}`
           : t('Empty'),
     },
     {
@@ -559,7 +563,7 @@ export function buildPreviewRows(
       label: t('Cache read price'),
       value:
         laneEnabled.cache && lanePrices.cache
-          ? `$${lanePrices.cache}`
+          ? `${unit}${lanePrices.cache}`
           : t('Empty'),
     },
     {
@@ -567,7 +571,7 @@ export function buildPreviewRows(
       label: t('Cache write price'),
       value:
         laneEnabled.createCache && lanePrices.createCache
-          ? `$${lanePrices.createCache}`
+          ? `${unit}${lanePrices.createCache}`
           : t('Empty'),
     },
     {
@@ -575,7 +579,7 @@ export function buildPreviewRows(
       label: t('Image input price'),
       value:
         laneEnabled.image && lanePrices.image
-          ? `$${lanePrices.image}`
+          ? `${unit}${lanePrices.image}`
           : t('Empty'),
     },
     {
@@ -583,7 +587,7 @@ export function buildPreviewRows(
       label: t('Audio input price'),
       value:
         laneEnabled.audioInput && lanePrices.audioInput
-          ? `$${lanePrices.audioInput}`
+          ? `${unit}${lanePrices.audioInput}`
           : t('Empty'),
     },
     {
@@ -591,7 +595,7 @@ export function buildPreviewRows(
       label: t('Audio output price'),
       value:
         laneEnabled.audioOutput && lanePrices.audioOutput
-          ? `$${lanePrices.audioOutput}`
+          ? `${unit}${lanePrices.audioOutput}`
           : t('Empty'),
     },
   ]

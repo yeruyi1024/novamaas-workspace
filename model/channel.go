@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/schedule"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 
@@ -31,6 +32,8 @@ func ValidModelOutputType(kind string) bool {
 }
 
 type Channel struct {
+	Availability *schedule.Weekly `json:"availability,omitempty" gorm:"type:text;serializer:json"`
+
 	OutputType         string  `json:"output_type" gorm:"type:varchar(16);default:auto"`
 	Id                 int     `json:"id"`
 	Type               int     `json:"type" gorm:"default:0"`

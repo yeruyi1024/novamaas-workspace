@@ -110,6 +110,10 @@ func RunAgentImage(id string) {
 		user.WriteContext(c)
 		c.Set("id", job.UserID)
 		c.Set(common.RequestIdKey, job.RequestID)
+		// Price at submission, but select a channel that is open at dispatch.
+		if task.SubmitTime > 0 {
+			common.SetContextKey(c, constant.ContextKeyRequestReceivedTime, time.Unix(task.SubmitTime, 0))
+		}
 		c.Set(model.RequestedOutputType, "image")
 		c.Set("agent_session_id", "background")
 		token, e := model.GetAgentToken(job.UserID)
@@ -129,8 +133,8 @@ func RunAgentImage(id string) {
 		}
 		common.SetContextKey(c, constant.ContextKeyUsingGroup, group)
 	}, middleware.Distribute(), func(c *gin.Context) {
-		task.ChannelId = common.GetContextKeyInt(c, constant.ContextKeyChannelId)
 		Relay(c, types.RelayFormatOpenAIImage)
+		task.ChannelId = common.GetContextKeyInt(c, constant.ContextKeyChannelId)
 	})
 	engine.ServeHTTP(writer, req)
 	var result agentImageResult
