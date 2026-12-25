@@ -16,17 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import {
-  AlertTriangle,
-  ChevronDown,
-  ChevronUp,
-  Plus,
-  Trash2,
-} from 'lucide-react'
-import { useCallback, useMemo, useState } from 'react'
+import { CheckCircle2, ChevronDown, MinusCircle, Search } from 'lucide-react'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -35,416 +28,471 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '@/components/ui/collapsible'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+  NativeSelect,
+  NativeSelectOptGroup,
+  NativeSelectOption,
+} from '@/components/ui/native-select'
 
-const sectionCardClassName =
-  'relative shadow-sm ring-0 before:pointer-events-none before:absolute before:inset-0 before:rounded-xl before:border before:border-border/90'
-const sectionHeaderClassName = 'border-b bg-muted/20'
-
-type Rule = {
-  _id: string
-  userGroup: string
-  visible: boolean
-  targetGroup: string
-  description: string
+type Rules<T> = Record<string, Record<string, T>>
+type UserGroupAccessProps = {
+  groupNames: string[]
+  ratios: Record<string, number>
+  topups: Record<string, number>
+  publicGroups: Record<string, string>
+  prices: Rules<number>
+  access: Rules<string>
+  onChange: (field: string, value: string) => void
 }
 
-let _idCounter = 0
-function uid() {
-  return `gsu_${++_idCounter}`
-}
-
-// Raw keys use +: (add), -: (remove), or no prefix (also add).
-// The UI collapses this to visible/hidden and serializes visible rules
-// with the +: prefix, which the backend treats identically to no prefix.
-function parseRawKey(rawKey: string): { visible: boolean; groupName: string } {
-  if (rawKey.startsWith('-:')) {
-    return { visible: false, groupName: rawKey.slice(2) }
-  }
-  if (rawKey.startsWith('+:')) {
-    return { visible: true, groupName: rawKey.slice(2) }
-  }
-  return { visible: true, groupName: rawKey }
-}
-
-function toRawKey(visible: boolean, groupName: string): string {
-  return visible ? `+:${groupName}` : `-:${groupName}`
-}
-
-function safeParseJson(str: string): Record<string, Record<string, string>> {
-  if (!str || !str.trim()) return {}
-  try {
-    return JSON.parse(str) as Record<string, Record<string, string>>
-  } catch {
-    return {}
-  }
-}
-
-function flattenRules(nested: Record<string, Record<string, string>>): Rule[] {
-  const rules: Rule[] = []
-  for (const [userGroup, inner] of Object.entries(nested)) {
-    if (typeof inner !== 'object' || inner === null) continue
-    for (const [rawKey, desc] of Object.entries(inner)) {
-      const { visible, groupName } = parseRawKey(rawKey)
-      let description = ''
-      if (!visible) {
-        description = 'remove'
-      } else if (typeof desc === 'string') {
-        description = desc
-      }
-      rules.push({
-        _id: uid(),
-        userGroup,
-        visible,
-        targetGroup: groupName,
-        description,
-      })
-    }
-  }
-  return rules
-}
-
-function serializeRules(rules: Rule[]): string {
-  const result: Record<string, Record<string, string>> = {}
-  for (const { userGroup, visible, targetGroup, description } of rules) {
-    if (!userGroup || !targetGroup) continue
-    if (!result[userGroup]) result[userGroup] = {}
-    result[userGroup][toRawKey(visible, targetGroup)] = description
-  }
-  return Object.keys(result).length === 0
-    ? '{}'
-    : JSON.stringify(result, null, 2)
-}
-
-type GroupSelectProps = {
-  options: string[]
-  value: string
-  placeholder: string
-  onValueChange: (value: string) => void
-  className?: string
-}
-
-function GroupSelect(props: GroupSelectProps) {
-  const knownOptions = useMemo(() => {
-    if (props.value && !props.options.includes(props.value)) {
-      return [props.value, ...props.options]
-    }
-    return props.options
-  }, [props.options, props.value])
-
-  return (
-    <Select
-      value={props.value === '' ? null : props.value}
-      onValueChange={(v) => {
-        if (typeof v === 'string' && v !== '') props.onValueChange(v)
-      }}
-    >
-      <SelectTrigger className={props.className}>
-        <SelectValue placeholder={props.placeholder} />
-      </SelectTrigger>
-      <SelectContent alignItemWithTrigger={false}>
-        <SelectGroup>
-          {knownOptions.map((name) => (
-            <SelectItem key={name} value={name}>
-              {name}
-            </SelectItem>
-          ))}
-        </SelectGroup>
-      </SelectContent>
-    </Select>
-  )
-}
-
-type GroupSpecialUsableRulesEditorProps = {
-  value: string
-  groupOptions: string[]
-  onChange: (value: string) => void
-}
-
-type GroupSectionProps = {
-  groupName: string
-  items: Rule[]
-  groupOptions: string[]
-  onUpdate: (id: string, field: keyof Rule, val: string | boolean) => void
-  onRemove: (id: string) => void
-  onAdd: (groupName: string) => void
-  onRemoveGroup: (groupName: string) => void
-}
-
-function GroupSection(props: GroupSectionProps) {
+export function RatioText(props: { value: number }) {
   const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
-  const isKnownGroup = props.groupOptions.includes(props.groupName)
-
+  const value = props.value
   return (
-    <Collapsible open={open} onOpenChange={setOpen}>
-      <div className='rounded-lg border'>
-        <div className='flex items-center justify-between p-3'>
-          <div className='flex items-center gap-2'>
-            <CollapsibleTrigger
-              render={
-                <Button variant='ghost' size='sm' className='h-6 w-6 p-0' />
-              }
-            >
-              {open ? (
-                <ChevronUp className='h-4 w-4' />
-              ) : (
-                <ChevronDown className='h-4 w-4' />
-              )}
-            </CollapsibleTrigger>
-            <span className='font-semibold'>{props.groupName}</span>
-            {!isKnownGroup && (
-              <StatusBadge variant='danger' copyable={false}>
-                <AlertTriangle className='mr-1 h-3 w-3' />
-                {t('Not in pricing table')}
-              </StatusBadge>
-            )}
-            <StatusBadge variant='neutral' copyable={false}>
-              {props.items.length} {t('rules')}
-            </StatusBadge>
-          </div>
-          <div className='flex items-center gap-1'>
-            <Button
-              variant='ghost'
-              size='sm'
-              className='h-7 w-7 p-0'
-              onClick={() => props.onAdd(props.groupName)}
-            >
-              <Plus className='h-4 w-4' />
-            </Button>
-            <Button
-              variant='ghost'
-              size='sm'
-              className='text-destructive h-7 w-7 p-0'
-              onClick={() => props.onRemoveGroup(props.groupName)}
-            >
-              <Trash2 className='h-4 w-4' />
-            </Button>
-          </div>
-        </div>
-        <CollapsibleContent>
-          <div className='space-y-2 border-t p-3'>
-            {props.items.map((rule) => (
-              <div key={rule._id} className='flex items-center gap-2'>
-                <Select
-                  value={rule.visible ? 'visible' : 'hidden'}
-                  onValueChange={(v) =>
-                    v !== null &&
-                    props.onUpdate(rule._id, 'visible', v === 'visible')
-                  }
-                >
-                  <SelectTrigger className='w-[130px]'>
-                    <SelectValue>
-                      <StatusBadge
-                        label={rule.visible ? t('Extra visible') : t('Hidden')}
-                        variant={rule.visible ? 'info' : 'danger'}
-                        copyable={false}
-                      />
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectContent alignItemWithTrigger={false}>
-                    <SelectGroup>
-                      <SelectItem value='visible'>
-                        <StatusBadge
-                          label={t('Extra visible')}
-                          variant='info'
-                          copyable={false}
-                        />
-                      </SelectItem>
-                      <SelectItem value='hidden'>
-                        <StatusBadge
-                          label={t('Hidden')}
-                          variant='danger'
-                          copyable={false}
-                        />
-                      </SelectItem>
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-                <div className='flex flex-1 items-center gap-1.5'>
-                  <GroupSelect
-                    className='flex-1'
-                    options={props.groupOptions}
-                    value={rule.targetGroup}
-                    placeholder={t('Group name')}
-                    onValueChange={(v) =>
-                      props.onUpdate(rule._id, 'targetGroup', v)
-                    }
-                  />
-                  {rule.targetGroup &&
-                    !props.groupOptions.includes(rule.targetGroup) && (
-                      <AlertTriangle
-                        className='text-destructive h-4 w-4 shrink-0'
-                        aria-label={t('Not in pricing table')}
-                      />
-                    )}
-                </div>
-                {rule.visible ? (
-                  <Input
-                    className='flex-1'
-                    value={rule.description}
-                    placeholder={t('Description')}
-                    onChange={(e) =>
-                      props.onUpdate(rule._id, 'description', e.target.value)
-                    }
-                  />
-                ) : (
-                  <div className='text-muted-foreground flex-1 px-3 text-sm'>
-                    -
-                  </div>
-                )}
-                <Button
-                  variant='ghost'
-                  size='sm'
-                  className='text-destructive h-8 w-8 p-0'
-                  onClick={() => props.onRemove(rule._id)}
-                >
-                  <Trash2 className='h-4 w-4' />
-                </Button>
-              </div>
-            ))}
-          </div>
-        </CollapsibleContent>
-      </div>
-    </Collapsible>
+    <span className='inline-flex flex-wrap items-baseline gap-x-2 whitespace-nowrap tabular-nums'>
+      <span className='font-medium'>{value}×</span>
+      {value > 0 && value < 1 && (
+        <span className='text-xs font-medium text-emerald-700 dark:text-emerald-400'>
+          {t('{{percent}}% off', {
+            percent: Number(((1 - value) * 100).toFixed(8)),
+            tenths: Number((value * 10).toFixed(9)),
+          })}
+        </span>
+      )}
+    </span>
   )
 }
 
-export function GroupSpecialUsableRulesEditor(
-  props: GroupSpecialUsableRulesEditorProps
+function readRules<T>(map: Rules<T>, name: string) {
+  return Object.hasOwn(map, name) ? map[name] : {}
+}
+
+function updateRules<T>(
+  rules: Rules<T>,
+  group: string,
+  items: Record<string, T>
 ) {
-  const { t } = useTranslation()
-  const [rules, setRules] = useState<Rule[]>(() =>
-    flattenRules(safeParseJson(props.value))
-  )
+  const next = { ...rules, [group]: items }
+  if (!Object.keys(items).length) delete next[group]
+  return JSON.stringify(next, null, 2)
+}
 
-  const { onChange } = props
-  const emitChange = useCallback(
-    (newRules: Rule[]) => {
-      setRules(newRules)
-      onChange(serializeRules(newRules))
-    },
-    [onChange]
-  )
-
-  const updateRule = useCallback(
-    (id: string, field: keyof Rule, val: string | boolean) => {
-      emitChange(
-        rules.map((r) => {
-          if (r._id !== id) return r
-          const updated = { ...r, [field]: val }
-          if (field === 'visible' && val === false) {
-            updated.description = 'remove'
-          } else if (field === 'visible' && val === true && !r.visible) {
-            if (updated.description === 'remove') updated.description = ''
-          }
-          return updated
-        })
-      )
-    },
-    [rules, emitChange]
-  )
-
-  const removeRule = useCallback(
-    (id: string) => emitChange(rules.filter((r) => r._id !== id)),
-    [rules, emitChange]
-  )
-
-  const removeGroup = useCallback(
-    (groupName: string) =>
-      emitChange(rules.filter((r) => r.userGroup !== groupName)),
-    [rules, emitChange]
-  )
-
-  const addRuleToGroup = useCallback(
-    (groupName: string) => {
-      emitChange([
-        ...rules,
-        {
-          _id: uid(),
-          userGroup: groupName,
-          visible: true,
-          targetGroup: '',
-          description: '',
-        },
-      ])
-    },
-    [rules, emitChange]
-  )
-
-  const grouped = useMemo(() => {
-    const map: Record<string, Rule[]> = {}
-    const order: string[] = []
-    for (const r of rules) {
-      if (!r.userGroup) continue
-      if (!map[r.userGroup]) {
-        map[r.userGroup] = []
-        order.push(r.userGroup)
-      }
-      map[r.userGroup].push(r)
-    }
-    return order.map((name) => ({ name, items: map[name] }))
-  }, [rules])
-
-  const newGroupCandidates = useMemo(() => {
-    const used = new Set(grouped.map((g) => g.name))
-    return props.groupOptions.filter((name) => !used.has(name))
-  }, [grouped, props.groupOptions])
-
+function ratioInput(
+  value: number | undefined,
+  change: (value: number | undefined) => void,
+  label: string,
+  placeholder: string
+) {
   return (
-    <Card className={sectionCardClassName}>
-      <CardHeader className={sectionHeaderClassName}>
-        <CardTitle>{t('Special usable group rules')}</CardTitle>
+    <Input
+      type='number'
+      min={0}
+      step='any'
+      className='tabular-nums'
+      value={value ?? ''}
+      placeholder={placeholder}
+      aria-label={label}
+      onChange={(event) => {
+        const field = event.currentTarget
+        if (!field.validity.valid) return
+        change(field.value === '' ? undefined : field.valueAsNumber)
+      }}
+    />
+  )
+}
+
+export function AccessGuide() {
+  const { t } = useTranslation()
+  const rules = [
+    [
+      t('Use public settings'),
+      t('Public resources are selectable. Private ones stay hidden.'),
+    ],
+    [
+      t('Allow for this group'),
+      t('This group can select the resource even when it is private.'),
+    ],
+    [
+      t('Hide from this group'),
+      t('Even public resources are hidden from this group.'),
+    ],
+  ]
+  return (
+    <dl className='grid gap-2 text-xs leading-5 @3xl:grid-cols-3 @3xl:gap-5'>
+      {rules.map(([label, help]) => (
+        <div key={label} className='flex gap-2 @3xl:block'>
+          <dt className='text-foreground shrink-0 font-medium'>{label}</dt>
+          <dd className='text-muted-foreground'>{help}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+export function TopUpSummary(props: { ratio?: number }) {
+  const { t } = useTranslation()
+  if (props.ratio === undefined || props.ratio === 1 || props.ratio === 0) {
+    return <>{t('Standard top-up')}</>
+  }
+  return (
+    <span className='text-amber-700 dark:text-amber-300'>
+      {t('Top-up')} · {props.ratio}×
+    </span>
+  )
+}
+
+export function UserGroupAccess(props: UserGroupAccessProps) {
+  const { t } = useTranslation()
+  const [topupOpen, setTopupOpen] = useState(false)
+  const topupId = useId()
+  const [showOwnGroup, setShowOwnGroup] = useState(false)
+  const [onlyAvailable, setOnlyAvailable] = useState(false)
+  const [search, setSearch] = useState('')
+  // A name can be used both ways. Keep orphaned rule sources editable.
+  const users = [
+    ...new Set([
+      ...Object.keys(props.prices),
+      ...Object.keys(props.access),
+      ...props.groupNames,
+    ]),
+  ].filter((name) => name !== 'auto')
+  const [selection, setSelection] = useState(users[0])
+  const configured = users.filter(
+    (name) =>
+      Object.hasOwn(props.prices, name) || Object.hasOwn(props.access, name)
+  )
+  const other = users.filter(
+    (name) =>
+      !Object.hasOwn(props.prices, name) && !Object.hasOwn(props.access, name)
+  )
+  const user = users.includes(selection) ? selection : users[0]
+  const topup = Object.hasOwn(props.topups, user)
+    ? props.topups[user]
+    : undefined
+  const prices = readRules(props.prices, user)
+  const grants = readRules(props.access, user)
+  const names = new Set([...props.groupNames, ...Object.keys(prices)])
+  const rules = new Map<string, string[]>()
+  for (const key of Object.keys(grants)) {
+    const target = key.replace(/^[+-]:/, '')
+    names.add(target)
+    rules.set(target, [...(rules.get(target) ?? []), key])
+  }
+  const query = search.trim().toLowerCase()
+  function resource(name: string) {
+    const keys = rules.get(name) ?? []
+    const key = keys[0]
+    const conflict = keys.length > 1
+    const own = user === name
+    const isPublic = Object.hasOwn(props.publicGroups, name)
+    const priced = Object.hasOwn(props.ratios, name)
+    const auto = name === 'auto'
+    let mode = 'inherit'
+    if (key) mode = key.startsWith('-:') ? 'deny' : 'allow'
+    const allowed = own || mode === 'allow' || (mode === 'inherit' && isPublic)
+    const available = (auto || priced) && allowed && !conflict
+    let status = available ? t('Selectable') : t('Not selectable')
+    if (own) status = t('Own group')
+    if (!priced && !auto) status = t('Not in pricing table')
+    if (conflict) status = t('Conflict')
+    return {
+      name,
+      key,
+      conflict,
+      own,
+      auto,
+      mode,
+      available,
+      status,
+      base: priced && !auto ? props.ratios[name] : undefined,
+    }
+  }
+  // Filter the management view only. The server still grants the user's own group.
+  const resources = [...names]
+    .filter((name) => showOwnGroup || name !== user)
+    .map(resource)
+  const availableCount = resources.filter((r) => r.available).length
+  const visible = resources.filter(
+    (r) =>
+      (!onlyAvailable || r.available) && r.name.toLowerCase().includes(query)
+  )
+  const updateGrant = (target: string, mode: string, desc: string) => {
+    const next = { ...grants }
+    for (const key of rules.get(target) ?? []) delete next[key]
+    if (mode === 'deny') next[`-:${target}`] = 'remove'
+    if (mode === 'allow') next[`+:${target}`] = desc
+    props.onChange(
+      'GroupSpecialUsableGroup',
+      updateRules(props.access, user, next)
+    )
+  }
+  const updatePrice = (target: string, value?: number) => {
+    const next = { ...prices, [target]: value ?? 0 }
+    if (value === undefined) delete next[target]
+    props.onChange('GroupGroupRatio', updateRules(props.prices, user, next))
+  }
+  const updateTopup = (value?: number) => {
+    const next = { ...props.topups, [user]: value ?? 0 }
+    if (value === undefined) delete next[user]
+    props.onChange('TopupGroupRatio', JSON.stringify(next, null, 2))
+  }
+  const columns =
+    'grid grid-cols-2 items-center gap-3 @3xl:grid-cols-[minmax(0,1.3fr)_minmax(11rem,1fr)_minmax(6rem,0.8fr)_minmax(7rem,0.8fr)_minmax(8rem,1fr)]'
+  return (
+    <Card className='@container min-w-0 shadow-sm'>
+      <CardHeader className='bg-muted/20 border-b'>
+        <CardTitle>
+          {t('Resource access')} · {t('Custom pricing')}
+        </CardTitle>
         <CardDescription>
           {t(
-            'Make extra groups visible to, or hide default groups from, users of a specific group.'
+            'Choose an account group to manage API key choices. Setting a rate does not grant access.'
           )}
         </CardDescription>
+        {user && (
+          <>
+            <div className='my-2 grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-end gap-3 @3xl:grid-cols-[minmax(9rem,1fr)_auto_minmax(0,auto)_minmax(9rem,15rem)]'>
+              <label className='grid min-w-0 grid-cols-1 gap-1.5 text-sm font-medium'>
+                {t('User group')}
+                <NativeSelect
+                  className='w-full min-w-0'
+                  aria-label={t('User group')}
+                  value={user}
+                  onChange={(e) => {
+                    setTopupOpen(false)
+                    setSelection(e.target.value)
+                    setSearch('')
+                  }}
+                >
+                  {configured.length > 0 && (
+                    <NativeSelectOptGroup
+                      label={t('Groups with access or pricing rules')}
+                    >
+                      {configured.map((name) => (
+                        <NativeSelectOption key={name} value={name}>
+                          {name}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelectOptGroup>
+                  )}
+                  {other.length > 0 && (
+                    <NativeSelectOptGroup label={t('Other group names')}>
+                      {other.map((name) => (
+                        <NativeSelectOption key={name} value={name}>
+                          {name}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelectOptGroup>
+                  )}
+                </NativeSelect>
+              </label>
+              <Button
+                variant='outline'
+                size='sm'
+                type='button'
+                aria-expanded={topupOpen}
+                aria-controls={topupId}
+                onClick={() => setTopupOpen((prev) => !prev)}
+              >
+                <TopUpSummary ratio={topup} />
+                <ChevronDown className={topupOpen ? 'rotate-180' : ''} />
+              </Button>
+              <div className='col-span-2 flex flex-wrap gap-x-4 gap-y-1 @3xl:col-span-1'>
+                <label className='flex min-h-8 items-center gap-2 text-sm'>
+                  <Checkbox
+                    checked={onlyAvailable}
+                    onCheckedChange={(v) => setOnlyAvailable(v === true)}
+                  />
+                  {t('Only selectable')} ({availableCount})
+                </label>
+                {names.has(user) && (
+                  <label className='flex min-h-8 items-center gap-2 text-sm'>
+                    <Checkbox
+                      checked={showOwnGroup}
+                      onCheckedChange={(v) => setShowOwnGroup(v === true)}
+                    />
+                    {t('Show own group')}
+                  </label>
+                )}
+              </div>
+              <div className='relative col-span-2 row-start-2 min-w-0 @3xl:col-span-1 @3xl:row-auto'>
+                <Search className='text-muted-foreground absolute start-2.5 top-2 size-4' />
+                <Input
+                  className='ps-8'
+                  type='search'
+                  aria-label={t('Search groups')}
+                  placeholder={t('Search groups')}
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+            </div>
+            <div id={topupId} hidden={!topupOpen}>
+              {topupOpen && (
+                <div className='bg-background/50 flex flex-wrap items-center gap-3 rounded-lg border p-3'>
+                  <label className='flex items-center gap-2 text-sm font-medium'>
+                    {t('Top-up ratio')}
+                    <span className='w-24'>
+                      {ratioInput(topup, updateTopup, t('Top-up ratio'), '1')}
+                    </span>
+                  </label>
+                  <p className='text-muted-foreground min-w-[12rem] flex-1 text-xs leading-5'>
+                    {t(
+                      'Leave blank or enter 1 for standard top-ups. Other values may change the payment or credit amount, depending on the payment method. Model usage prices do not change.'
+                    )}
+                  </p>
+                </div>
+              )}
+            </div>
+            <AccessGuide />
+          </>
+        )}
       </CardHeader>
       <CardContent>
-        <div className='space-y-3'>
-          {grouped.length === 0 ? (
-            <p className='text-muted-foreground py-4 text-center text-sm'>
-              {t('No rules yet. Add a group below to get started.')}
-            </p>
-          ) : (
-            grouped.map((group) => (
-              <GroupSection
-                key={group.name}
-                groupName={group.name}
-                items={group.items}
-                groupOptions={props.groupOptions}
-                onUpdate={updateRule}
-                onRemove={removeRule}
-                onAdd={addRuleToGroup}
-                onRemoveGroup={removeGroup}
-              />
-            ))
-          )}
-
-          <div className='flex items-center justify-center pt-2'>
-            <GroupSelect
-              className='w-[240px]'
-              options={newGroupCandidates}
-              value=''
-              placeholder={t('Add rules for a user group')}
-              onValueChange={addRuleToGroup}
-            />
+        {!user && <p>{t('No groups yet. Add a group to get started.')}</p>}
+        {user && (
+          <div className='divide-y rounded-lg border'>
+            <div
+              className={`${
+                columns
+              } bg-muted/30 text-muted-foreground hidden px-4 py-3 text-xs font-medium @3xl:grid`}
+              aria-hidden='true'
+            >
+              <span>{t('Resource group')}</span>
+              <span>{t('Resource access')}</span>
+              <span>{t('Base multiplier')}</span>
+              <span>{t('Custom pricing')}</span>
+              <span>{t('Group rate')}</span>
+            </div>
+            {visible.length === 0 && (
+              <p className='text-muted-foreground p-4 text-sm'>
+                {t('No results found')}
+              </p>
+            )}
+            {visible.map(
+              ({
+                name,
+                key,
+                conflict,
+                own,
+                auto,
+                mode,
+                available,
+                status,
+                base,
+              }) => {
+                const custom = Object.hasOwn(prices, name)
+                  ? prices[name]
+                  : undefined
+                let effective = <span className='text-muted-foreground'>—</span>
+                if (available && auto) effective = <span>{t('Auto')}</span>
+                if (available && base !== undefined) {
+                  effective = <RatioText value={custom ?? base} />
+                }
+                const description = key && mode === 'allow' ? grants[key] : ''
+                return (
+                  <div
+                    role='group'
+                    aria-label={name}
+                    key={name}
+                    className={`${columns} hover:bg-muted/15 px-4 py-3 text-sm`}
+                  >
+                    <div className='min-w-0'>
+                      <div className='font-medium break-all'>{name}</div>
+                      <div className='text-muted-foreground mt-1 flex items-center gap-1 text-xs'>
+                        {available ? (
+                          <CheckCircle2 className='size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400' />
+                        ) : (
+                          <MinusCircle className='size-3.5 shrink-0' />
+                        )}
+                        {status}
+                      </div>
+                    </div>
+                    <div className='min-w-0 space-y-1.5'>
+                      <NativeSelect
+                        className='w-full'
+                        aria-label={`${t('Resource access')} · ${name}`}
+                        value={conflict ? 'conflict' : mode}
+                        onChange={(e) =>
+                          updateGrant(name, e.target.value, description)
+                        }
+                      >
+                        {conflict && (
+                          <NativeSelectOption disabled value='conflict'>
+                            {t('Conflict')}
+                          </NativeSelectOption>
+                        )}
+                        <NativeSelectOption value='inherit'>
+                          {own
+                            ? t('Own group is always selectable')
+                            : t('Use public settings')}
+                        </NativeSelectOption>
+                        <NativeSelectOption value='allow'>
+                          {t('Allow for this group')}
+                        </NativeSelectOption>
+                        <NativeSelectOption value='deny' disabled={own}>
+                          {t('Hide from this group')}
+                        </NativeSelectOption>
+                      </NativeSelect>
+                      {mode === 'allow' && !conflict && (
+                        <Input
+                          value={description}
+                          aria-label={`${t('Description')} · ${name}`}
+                          placeholder={t('Description')}
+                          onChange={(e) =>
+                            props.onChange(
+                              'GroupSpecialUsableGroup',
+                              updateRules(props.access, user, {
+                                ...grants,
+                                [key]: e.target.value,
+                              })
+                            )
+                          }
+                        />
+                      )}
+                    </div>
+                    <div className='text-muted-foreground tabular-nums'>
+                      <span className='block text-xs @3xl:hidden'>
+                        {t('Base multiplier')}
+                      </span>
+                      {base === undefined ? '—' : `${base}×`}
+                    </div>
+                    <div>
+                      <span className='text-muted-foreground block text-xs @3xl:hidden'>
+                        {t('Custom pricing')}
+                      </span>
+                      {auto && custom === undefined
+                        ? '—'
+                        : ratioInput(
+                            custom,
+                            (value) => updatePrice(name, value),
+                            `${t('Custom pricing')} · ${name}`,
+                            t('No custom rate')
+                          )}
+                    </div>
+                    <div
+                      role='group'
+                      aria-label={t('Group rate')}
+                      className='col-span-2 flex justify-between gap-2 @3xl:col-span-1'
+                    >
+                      <span className='text-muted-foreground @3xl:hidden'>
+                        {t('Group rate')}
+                      </span>
+                      {effective}
+                    </div>
+                  </div>
+                )
+              }
+            )}
           </div>
-        </div>
+        )}
+        <p className='text-muted-foreground mt-3 text-xs leading-5'>
+          {t(
+            'An empty rate inherits pricing. The group rate excludes channel and time-based adjustments.'
+          )}
+        </p>
       </CardContent>
     </Card>
   )
