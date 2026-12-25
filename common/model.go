@@ -2,6 +2,9 @@ package common
 
 import "strings"
 
+const HyImageModel = "hy-image-v3.5"
+const HyImageMaxTokens = 30000
+
 var (
 	// OpenAIResponseOnlyModels is a list of models that are only available for OpenAI responses.
 	OpenAIResponseOnlyModels = []string{
@@ -36,6 +39,9 @@ func IsOpenAIResponseOnlyModel(modelName string) bool {
 }
 
 func IsImageGenerationModel(modelName string) bool {
+	if modelName == HyImageModel {
+		return true
+	}
 	modelName = strings.ToLower(modelName)
 	for _, m := range ImageGenerationModels {
 		if strings.Contains(modelName, m) {

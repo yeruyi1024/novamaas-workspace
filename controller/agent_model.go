@@ -169,6 +169,9 @@ func agentModels(c *gin.Context, token *model.Token, requested string) ([]AgentM
 		byKind := map[string]*AgentModel{}
 		for _, route := range routes[p.ModelName] {
 			kind := route.OutputType
+			if p.ModelName == common.HyImageModel && (route.ChannelType != constant.ChannelTypeTencent || (kind != "" && kind != "auto" && kind != "image")) {
+				continue
+			}
 			if kind == "" || kind == "auto" {
 				kind = agentModelKind(p)
 			}

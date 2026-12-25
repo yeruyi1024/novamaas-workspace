@@ -280,39 +280,43 @@ func FinishBillingOperation(id string, userID int, actual int64, refund bool) er
 		return errors.New("invalid billing charge")
 	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		var user User
-		if err := lockForUpdate(tx).First(&user, userID).Error; err != nil {
-			return err
-		}
-		var op BillingOperation
-		if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", id, userID).First(&op).Error; err != nil {
-			return err
-		}
-		state := "settled"
-		if refund {
-			state, actual = "refunded", 0
-		}
-		if op.State == state && op.Actual == actual {
-			return nil
-		}
-		if op.State != "reserved" {
-			return ErrBillingConflict
-		}
-		if err := changeBillingWallet(tx, &user, op.Reserved-actual); err != nil {
-			return err
-		}
-		if !refund {
-			entry := BillingEntry{EventKey: billingSettleKeyPrefix + op.ID, Kind: "usage", Quota: actual, WalletDelta: -actual, RequestID: op.RequestID, ModelName: op.ModelName, TokenID: op.TokenID}
-			if err := appendBillingEntry(tx, &user, &entry); err != nil {
-				return err
-			}
-		}
-		return tx.Model(&op).Updates(map[string]interface{}{"state": state, "actual": actual, "updated_at": common.GetTimestamp()}).Error
+		return finishBillingOperationTx(tx, id, userID, actual, refund)
 	})
 	if err == nil {
 		_ = invalidateUserCache(userID)
 	}
 	return err
+}
+
+func finishBillingOperationTx(tx *gorm.DB, id string, userID int, actual int64, refund bool) error {
+	var user User
+	if err := lockForUpdate(tx).First(&user, userID).Error; err != nil {
+		return err
+	}
+	var op BillingOperation
+	if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", id, userID).First(&op).Error; err != nil {
+		return err
+	}
+	state := "settled"
+	if refund {
+		state, actual = "refunded", 0
+	}
+	if op.State == state && op.Actual == actual {
+		return nil
+	}
+	if op.State != "reserved" {
+		return ErrBillingConflict
+	}
+	if err := changeBillingWallet(tx, &user, op.Reserved-actual); err != nil {
+		return err
+	}
+	if !refund {
+		entry := BillingEntry{EventKey: billingSettleKeyPrefix + op.ID, Kind: "usage", Quota: actual, WalletDelta: -actual, RequestID: op.RequestID, ModelName: op.ModelName, TokenID: op.TokenID}
+		if err := appendBillingEntry(tx, &user, &entry); err != nil {
+			return err
+		}
+	}
+	return tx.Model(&op).Updates(map[string]interface{}{"state": state, "actual": actual, "updated_at": common.GetTimestamp()}).Error
 }
 
 // EventKey must be server-owned. Admin funding never counts as consumption.

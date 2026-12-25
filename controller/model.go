@@ -264,7 +264,7 @@ func availableModelNames(c *gin.Context) ([]string, []string, error) {
 				continue
 			}
 		}
-		if !acceptUnsetRatioModel && !helper.HasModelBillingConfig(modelName) {
+		if (!acceptUnsetRatioModel || modelName == common.HyImageModel) && !helper.HasModelBillingConfig(modelName) {
 			continue
 		}
 		userModelNames = append(userModelNames, modelName)

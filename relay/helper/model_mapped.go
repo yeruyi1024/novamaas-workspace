@@ -58,6 +58,9 @@ func ModelMappedHelper(c *gin.Context, info *relaycommon.RelayInfo, request dto.
 				break
 			}
 		}
+		if info.IsModelMapped && (currentModel == common.HyImageModel || info.OriginModelName == common.HyImageModel) {
+			return errors.New("hy-image-v3.5 does not support model aliases")
+		}
 		if info.IsModelMapped {
 			info.UpstreamModelName = currentModel
 		}

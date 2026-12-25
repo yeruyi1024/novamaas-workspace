@@ -180,6 +180,9 @@ func GetAndValidateResponsesCompactionRequest(c *gin.Context) (*dto.OpenAIRespon
 }
 
 func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageRequest, error) {
+	if c.GetString("original_model") == common.HyImageModel {
+		return parseHyImageRequest(c, relayMode)
+	}
 	imageRequest := &dto.ImageRequest{}
 
 	switch relayMode {
@@ -237,6 +240,9 @@ func GetAndValidOpenAIImageRequest(c *gin.Context, relayMode int) (*dto.ImageReq
 			return nil, err
 		}
 
+		if imageRequest.Model == common.HyImageModel {
+			return parseHyImageRequest(c, relayMode)
+		}
 		if imageRequest.Model == "" {
 			//imageRequest.Model = "dall-e-3"
 			return nil, errors.New("model is required")

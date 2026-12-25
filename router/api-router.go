@@ -135,6 +135,8 @@ func SetApiRouter(router *gin.Engine) {
 			billingRoute.GET("/statements/:statement_id/files/:kind/:ordinal", controller.DownloadBillingArtifact)
 			billingAdmin := billingRoute.Group("/admin", middleware.AdminAuth())
 			billingAdmin.GET("/accounts", controller.SearchBillingAccounts)
+			billingAdmin.GET("/hy-images", middleware.RequirePermission(authz.FinancialAccountingView), controller.ListHyImageOrders)
+			billingAdmin.POST("/hy-images/:request_id/:action", middleware.RequirePermission(authz.FinancialAccountingView), middleware.RootAuth(), middleware.CriticalRateLimit(), controller.ReviewHyImageOrder)
 			billingAdmin.GET("/usage-audit/keys", middleware.RequirePermission(authz.FinancialAccountingView), controller.SearchUsageAuditKeys)
 			billingAdmin.POST("/usage-audit", middleware.RequirePermission(authz.FinancialAccountingView), middleware.CriticalRateLimit(), controller.QueryUsageAudit)
 			billingAdmin.POST("/usage-audit/pdf", middleware.RequirePermission(authz.FinancialAccountingView), middleware.CriticalRateLimit(), controller.DownloadUsageAuditPDF)

@@ -150,7 +150,14 @@ func RunAgentImage(id string) {
 			}
 		}
 		task.Data, _ = common.Marshal(result)
-		if logs, err := model.AgentEffectiveLogs(ctx, task.UserId, []string{job.RequestID}); err == nil {
+		if task.Properties.OriginModelName == common.HyImageModel {
+			var order model.HyImageOrder
+			if err := model.DB.Where("request_id = ? AND user_id = ? AND stage = ?", job.RequestID, task.UserId, "complete").First(&order).Error; err != nil {
+				common.SysError("agent image settlement unavailable: " + job.RequestID)
+				return
+			}
+			task.Quota = order.Actual
+		} else if logs, err := model.AgentEffectiveLogs(ctx, task.UserId, []string{job.RequestID}); err == nil {
 			for _, log := range logs {
 				if log.Type == model.LogTypeConsume {
 					task.Quota = log.Quota

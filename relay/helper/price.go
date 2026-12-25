@@ -140,6 +140,9 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 }
 
 func ModelPriceWithRatio(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta, groupRatioInfo hosttypes.GroupRatioInfo) (hosttypes.PriceData, error) {
+	if info.OriginModelName == common.HyImageModel {
+		return hyImagePrice(info, groupRatioInfo)
+	}
 
 	// Check if this model uses tiered_expr billing
 	if billing_setting.GetBillingMode(info.OriginModelName) == billing_setting.BillingModeTieredExpr {
@@ -306,6 +309,10 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 }
 
 func HasModelBillingConfig(modelName string) bool {
+	if modelName == common.HyImageModel {
+		_, err := hyImagePrice(&relaycommon.RelayInfo{OriginModelName: modelName}, hosttypes.GroupRatioInfo{GroupRatio: 1})
+		return err == nil
+	}
 	if billing_setting.HasValidVideoPricing(modelName) {
 		return true
 	}

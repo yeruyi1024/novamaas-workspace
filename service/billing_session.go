@@ -24,6 +24,7 @@ import (
 // BillingSession 封装单次请求的预扣费/结算/退款生命周期。
 // 实现 relaycommon.BillingSettler 接口。
 type BillingSession struct {
+	hyImage          *model.HyImageOrder
 	relayInfo        *relaycommon.RelayInfo
 	funding          FundingSource
 	preConsumedQuota int  // 实际预扣额度（信任用户可能为 0）
@@ -43,6 +44,16 @@ func (s *BillingSession) Settle(actualQuota int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.settled {
+		return nil
+	}
+	if s.hyImage != nil {
+		if actualQuota != s.hyImage.Actual || s.refunded {
+			return model.ErrBillingConflict
+		}
+		if err := s.hyImage.Settle(0); err != nil {
+			return err
+		}
+		s.settled, s.fundingSettled = true, true
 		return nil
 	}
 	delta := actualQuota - s.preConsumedQuota
@@ -96,6 +107,10 @@ func (s *BillingSession) Refund(c *gin.Context) {
 	tokenKey := s.relayInfo.TokenKey
 	isPlayground := s.relayInfo.IsPlayground
 	tokenConsumed := s.tokenConsumed
+	restoreToken := model.IncreaseTokenQuota
+	if s.hyImage != nil {
+		restoreToken = model.RestoreDurableTokenQuota
+	}
 	extraReserved := s.extraReserved
 	subscriptionId := s.relayInfo.SubscriptionId
 	funding := s.funding
@@ -112,7 +127,7 @@ func (s *BillingSession) Refund(c *gin.Context) {
 		}
 		// 2) 退还令牌额度
 		if tokenConsumed > 0 && !isPlayground {
-			if err := model.IncreaseTokenQuota(tokenId, tokenKey, tokenConsumed); err != nil {
+			if err := restoreToken(tokenId, tokenKey, tokenConsumed); err != nil {
 				common.SysLog("error refunding token quota: " + err.Error())
 			}
 		}
@@ -211,7 +226,14 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 	if err := s.funding.PreConsume(effectiveQuota); err != nil {
 		// 预扣费失败，回滚令牌额度
 		if s.tokenConsumed > 0 && !s.relayInfo.IsPlayground {
-			if rollbackErr := model.IncreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, s.tokenConsumed); rollbackErr != nil {
+			restoreToken := model.IncreaseTokenQuota
+			if s.relayInfo.OriginModelName == common.HyImageModel {
+				restoreToken = model.RestoreDurableTokenQuota
+			}
+			if rollbackErr := restoreToken(s.relayInfo.TokenId, s.relayInfo.TokenKey, s.tokenConsumed); rollbackErr != nil {
+				if s.relayInfo.OriginModelName == common.HyImageModel {
+					return types.NewError(errors.New("token reservation requires reconciliation"), types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+				}
 				common.SysLog(fmt.Sprintf("error rolling back token quota (userId=%d, tokenId=%d, amount=%d, fundingErr=%s): %s",
 					s.relayInfo.UserId, s.relayInfo.TokenId, s.tokenConsumed, err.Error(), rollbackErr.Error()))
 			}

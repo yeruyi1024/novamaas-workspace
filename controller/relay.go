@@ -141,12 +141,17 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 	}()
 
+	hyImage := c.GetString("original_model") == common.HyImageModel
+	if hyImage && relayFormat != types.RelayFormatOpenAIImage {
+		newAPIError = types.NewErrorWithStatusCode(errors.New("hy-image-v3.5 requires /v1/images/generations"), types.ErrorCodeInvalidRequest, 400, types.ErrOptionWithSkipRetry())
+		return
+	}
 	request, err := helper.GetAndValidateRequest(c, relayFormat)
 	if err != nil {
 		// Map "request body too large" to 413 so clients can handle it correctly
 		if common.IsRequestBodyTooLargeError(err) || errors.Is(err, common.ErrRequestBodyTooLarge) {
 			newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusRequestEntityTooLarge, types.ErrOptionWithSkipRetry())
-		} else if c.GetString("agent_session_id") != "" {
+		} else if hyImage || c.GetString("agent_session_id") != "" {
 			newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		} else {
 			newAPIError = types.NewError(err, types.ErrorCodeInvalidRequest)
@@ -197,6 +202,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		relayInfo.ForcePreConsume = true
 	}
 	defer func() {
+		// A dispatched Hy image may still be billable after a timeout. Its
+		// order owns settlement and release, including provider rejection.
+		if hyImage {
+			return
+		}
 		// Only return quota if downstream failed and quota was actually pre-consumed
 		if newAPIError != nil {
 			newAPIError = service.NormalizeViolationFeeError(newAPIError)
@@ -242,7 +252,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				break
 			}
 			newAPIError = nil
-			if !price.FreeModel && (relayInfo.Billing == nil || relayInfo.ChannelPricing) {
+			// Hy validates the image channel before reserving through its order.
+			if !hyImage && !price.FreeModel && (relayInfo.Billing == nil || relayInfo.ChannelPricing) {
 				newAPIError = service.ReserveAttempt(c, relayInfo, price.QuotaToPreConsume)
 			}
 		}
@@ -295,6 +306,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			return
 		}
 
+		if hyImage {
+			// Retrying after dispatch could generate and charge for a second image.
+			return
+		}
 		newAPIError = service.NormalizeViolationFeeError(newAPIError)
 		relayInfo.LastError = newAPIError
 

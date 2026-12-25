@@ -104,6 +104,15 @@ func FinishAgentImage(t *Task) error {
 		if err := tx.Model(&AgentRequest{}).Where("user_id = ? AND request_id = ?", t.UserId, receipt.RequestID).Update("status", status).Error; err != nil {
 			return err
 		}
+		if t.Properties.OriginModelName == common.HyImageModel {
+			delivery := "task_failed"
+			if t.Status == TaskStatusSuccess {
+				delivery = "delivered"
+			}
+			if err := tx.Model(&HyImageOrder{}).Where("request_id = ? AND user_id = ?", receipt.RequestID, t.UserId).Update("delivery", delivery).Error; err != nil {
+				return err
+			}
+		}
 		return tx.Model(&receipt).Update("payload", nil).Error
 	})
 }

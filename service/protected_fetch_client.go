@@ -239,3 +239,9 @@ func networkAllowsIP(network string, ip net.IP) bool {
 		return true
 	}
 }
+
+// PublicImageClient always pins DNS answers at dial time. A proxy or a
+// permissive global fetch policy must not bypass the public-IP requirement.
+var PublicImageClient = newProtectedFetchHTTPClientWithProxy(nil, nil, func() (*common.SSRFProtection, bool, error) {
+	return &common.SSRFProtection{ApplyIPFilterForDomain: true, AllowedPorts: []int{443}}, true, nil
+}, func(*http.Request) (*url.URL, error) { return nil, nil })
