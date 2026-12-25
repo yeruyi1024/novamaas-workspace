@@ -382,6 +382,16 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		"record consume log: userId=%d, channelId=%d, model=%s, quota=%d",
 		userId, params.ChannelId, params.ModelName, params.Quota,
 	))
+	log := BuildConsumeLog(c, userId, params)
+	if err := createLog(log); err != nil {
+		logger.LogError(c, "failed to record log: "+err.Error())
+	} else if err := RecordCostAccountingSnapshot(log, params.CostAccounting); err != nil {
+		logger.LogError(c, "failed to record cost accounting snapshot: "+err.Error())
+	}
+	ExportConsumeLog(log)
+}
+
+func BuildConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) *Log {
 	username := c.GetString("username")
 	requestId := c.GetString(common.RequestIdKey)
 	upstreamRequestId := c.GetString(common.UpstreamRequestIdKey)
@@ -394,7 +404,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	} else if settingMap, err := GetUserSetting(userId, false); err == nil {
 		needRecordIp = settingMap.RecordIpLog
 	}
-	log := &Log{
+	return &Log{
 		UserId:           userId,
 		Username:         username,
 		CreatedAt:        createdAt,
@@ -420,22 +430,20 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		UpstreamRequestId: upstreamRequestId,
 		Other:             otherStr,
 	}
-	if err := createLog(log); err != nil {
-		logger.LogError(c, "failed to record log: "+err.Error())
-	} else if err := RecordCostAccountingSnapshot(log, params.CostAccounting); err != nil {
-		logger.LogError(c, "failed to record cost accounting snapshot: "+err.Error())
-	}
+}
+
+func ExportConsumeLog(log *Log) {
 	if common.DataExportEnabled {
 		LogQuotaData(QuotaDataLogParams{
-			UserID:    userId,
-			Username:  username,
-			ModelName: params.ModelName,
-			Quota:     params.Quota,
-			CreatedAt: createdAt,
-			TokenUsed: params.PromptTokens + params.CompletionTokens,
-			UseGroup:  params.Group,
-			TokenID:   params.TokenId,
-			ChannelID: params.ChannelId,
+			UserID:    log.UserId,
+			Username:  log.Username,
+			ModelName: log.ModelName,
+			Quota:     log.Quota,
+			CreatedAt: log.CreatedAt,
+			TokenUsed: log.PromptTokens + log.CompletionTokens,
+			UseGroup:  log.Group,
+			TokenID:   log.TokenId,
+			ChannelID: log.ChannelId,
 			NodeName:  common.NodeName,
 		})
 	}

@@ -51,7 +51,7 @@ func TestMain(m *testing.M) {
 		&TwoFA{},
 		&TwoFABackupCode{},
 		&Log{},
-		&Channel{},
+		&Channel{}, &GroupChannelRatio{},
 		&QuotaData{},
 		&Ability{},
 		&TopUp{},

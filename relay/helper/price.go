@@ -45,31 +45,46 @@ const claudeCacheCreation1hMultiplier = 6 / 3.75
 // the pre-consumed quota still reflects a plausible output cost in paid groups.
 const defaultTieredPreConsumeMaxTokens = 8192
 
-// HandleGroupRatio checks for "auto_group" in the context and updates the group ratio and relayInfo.UsingGroup if present
-func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hosttypes.GroupRatioInfo {
-	groupRatioInfo := hosttypes.GroupRatioInfo{
-		GroupRatio:        1.0, // default ratio
-		GroupSpecialRatio: -1,
+// ResolveSaleRatio takes the selected channel explicitly. ChannelMeta can
+// still describe the previous attempt until the adaptor initializes.
+func ResolveSaleRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, channelID int) (hosttypes.GroupRatioInfo, error) {
+	if group := common.GetContextKeyString(ctx, constant.ContextKeyAutoGroup); group != "" {
+		relayInfo.UsingGroup = group
 	}
-
-	// check auto group
-	autoGroup, exists := ctx.Get("auto_group")
-	if exists {
-		logger.LogDebug(ctx, "final group: %s", autoGroup)
-		relayInfo.UsingGroup = autoGroup.(string)
+	group := relayInfo.UsingGroup
+	var channel model.ChannelSalePrice
+	// Health probes can test a channel outside the operator's resource group.
+	if channelID > 0 && !relayInfo.IsChannelTest {
+		if group == "auto" || group == "" || !ratio_setting.ContainsGroupRatio(group) {
+			return hosttypes.GroupRatioInfo{}, fmt.Errorf("missing resolved group")
+		}
+		price, configured, err := model.LookupChannelSalePrice(group, channelID)
+		if err != nil {
+			logger.LogError(ctx, fmt.Sprintf("cannot verify sale price group=%q channel=%d: %v", group, channelID, err))
+			return hosttypes.GroupRatioInfo{}, fmt.Errorf("channel pricing unavailable")
+		}
+		channel = price
+		if configured {
+			relayInfo.ChannelPricing = true
+			relayInfo.ForcePreConsume = true
+		}
 	}
-
-	// check user group special ratio
-	userGroupRatio, ok := ratio_setting.GetGroupGroupRatio(relayInfo.UserGroup, relayInfo.UsingGroup)
-	if ok {
-		// user group special ratio
-		groupRatioInfo.GroupSpecialRatio = userGroupRatio
-		groupRatioInfo.GroupRatio = userGroupRatio
+	groupRatioInfo := hosttypes.GroupRatioInfo{GroupSpecialRatio: -1}
+	groupRatioInfo.SaleSnapshotVersion = 1
+	if special, ok := ratio_setting.GetGroupGroupRatio(relayInfo.UserGroup, group); ok {
+		groupRatioInfo.GroupSpecialRatio = special
+		groupRatioInfo.GroupRatio = special
 		groupRatioInfo.HasSpecialRatio = true
+		groupRatioInfo.SaleRatioSource = "customer"
+	} else if channel.Ratio != nil {
+		groupRatioInfo.GroupRatio = *channel.Ratio
+		groupRatioInfo.SaleRatioSource = "channel"
+		groupRatioInfo.SaleRuleVersion = channel.Version
 	} else {
-		// normal group ratio
-		groupRatioInfo.GroupRatio = ratio_setting.GetGroupRatio(relayInfo.UsingGroup)
+		groupRatioInfo.GroupRatio = ratio_setting.GetGroupRatio(group)
+		groupRatioInfo.SaleRatioSource = "group"
 	}
+	groupRatioInfo.SaleBaseRatio = common.GetPointer(groupRatioInfo.GroupRatio)
 
 	// Freeze the time window once, including an unmatched window. A retry
 	// may change the underlying group but must never compound the time rate.
@@ -89,7 +104,10 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 		// All quota, audit and cost-basis paths consume the effective ratio.
 		groupRatioInfo.GroupRatio = decimal.NewFromFloat(price.BaseGroupRatio).Mul(decimal.NewFromFloat(price.Multiplier)).InexactFloat64()
 	}
-	return groupRatioInfo
+	if math.IsInf(groupRatioInfo.GroupRatio, 0) || math.IsNaN(groupRatioInfo.GroupRatio) || groupRatioInfo.GroupRatio < 0 {
+		return hosttypes.GroupRatioInfo{}, fmt.Errorf("invalid sale ratio")
+	}
+	return groupRatioInfo, nil
 }
 
 // resolveModelPrice freezes the CNY quote independently of the selected
@@ -114,7 +132,17 @@ func resolveModelPrice(info *relaycommon.RelayInfo, printErr bool) (float64, boo
 
 func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta) (hosttypes.PriceData, error) {
 
-	groupRatioInfo := HandleGroupRatio(c, info)
+	ratio, err := ResolveSaleRatio(c, info, info.GetChannelID())
+	if err != nil {
+		return hosttypes.PriceData{}, err
+	}
+	return ModelPriceWithRatio(c, info, promptTokens, meta, ratio)
+}
+
+func ModelPriceWithRatio(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta, groupRatioInfo hosttypes.GroupRatioInfo) (hosttypes.PriceData, error) {
+	if info.OriginModelName == common.HyImageModel {
+		return hyImagePrice(info, groupRatioInfo)
+	}
 
 	// Check if this model uses tiered_expr billing
 	if billing_setting.GetBillingMode(info.OriginModelName) == billing_setting.BillingModeTieredExpr {
@@ -225,7 +253,10 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 
 // ModelPriceHelperPerCall 按次/按量计费的 PriceHelper (MJ、Task)
 func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hosttypes.PriceData, error) {
-	groupRatioInfo := HandleGroupRatio(c, info)
+	groupRatioInfo, err := ResolveSaleRatio(c, info, info.GetChannelID())
+	if err != nil {
+		return hosttypes.PriceData{}, err
+	}
 
 	modelPrice, usePrice, err := resolveModelPrice(info, true)
 	if err != nil {
@@ -273,10 +304,15 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 		Quota:          quota,
 		GroupRatioInfo: groupRatioInfo,
 	}
+	info.PriceData = priceData
 	return priceData, nil
 }
 
 func HasModelBillingConfig(modelName string) bool {
+	if modelName == common.HyImageModel {
+		_, err := hyImagePrice(&relaycommon.RelayInfo{OriginModelName: modelName}, hosttypes.GroupRatioInfo{GroupRatio: 1})
+		return err == nil
+	}
 	if billing_setting.HasValidVideoPricing(modelName) {
 		return true
 	}

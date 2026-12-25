@@ -16,6 +16,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const agentImageBillingTask = "agent_image_billing_task"
+
 var imageWake = make(chan struct{}, 1)
 
 // The database queue survives server restarts. Never replay an already
@@ -133,8 +135,8 @@ func RunAgentImage(id string) {
 		}
 		common.SetContextKey(c, constant.ContextKeyUsingGroup, group)
 	}, middleware.Distribute(), func(c *gin.Context) {
+		c.Set(agentImageBillingTask, task)
 		Relay(c, types.RelayFormatOpenAIImage)
-		task.ChannelId = common.GetContextKeyInt(c, constant.ContextKeyChannelId)
 	})
 	engine.ServeHTTP(writer, req)
 	var result agentImageResult
@@ -148,7 +150,14 @@ func RunAgentImage(id string) {
 			}
 		}
 		task.Data, _ = common.Marshal(result)
-		if logs, err := model.AgentEffectiveLogs(ctx, task.UserId, []string{job.RequestID}); err == nil {
+		if task.Properties.OriginModelName == common.HyImageModel {
+			var order model.HyImageOrder
+			if err := model.DB.Where("request_id = ? AND user_id = ? AND stage = ?", job.RequestID, task.UserId, "complete").First(&order).Error; err != nil {
+				common.SysError("agent image settlement unavailable: " + job.RequestID)
+				return
+			}
+			task.Quota = order.Actual
+		} else if logs, err := model.AgentEffectiveLogs(ctx, task.UserId, []string{job.RequestID}); err == nil {
 			for _, log := range logs {
 				if log.Type == model.LogTypeConsume {
 					task.Quota = log.Quota

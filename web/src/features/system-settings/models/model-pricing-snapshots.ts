@@ -27,8 +27,13 @@ import type { VideoPricingConfig } from '@/features/pricing/types'
 import type { WeeklySchedule } from '@/lib/weekly-schedule'
 
 import { safeJsonParse } from '../utils/json-parser'
-import type { CNYPriceMap, PriceCurrency } from './model-currency'
-import { formatPricingNumber } from './pricing-format'
+import {
+  displayPrice,
+  type PriceView,
+  type CNYPriceMap,
+  type PriceCurrency,
+} from './model-currency'
+import { formatPricingNumber, multiplyPrice } from './pricing-format'
 
 export type ModelPricingSnapshotInput = {
   modelPrice: string
@@ -95,7 +100,7 @@ const ratioToPrice = (ratio?: string, denominator?: string) => {
   const ratioNumber = toNumberOrNull(ratio)
   const denominatorNumber = denominator ? toNumberOrNull(denominator) : 2
   if (ratioNumber === null || denominatorNumber === null) return ''
-  return formatPricingNumber(ratioNumber * denominatorNumber)
+  return multiplyPrice(ratioNumber, denominatorNumber)
 }
 
 export const getModeLabel = (mode?: string) => {
@@ -125,25 +130,37 @@ const getExpressionSummary = (
   return t('Expression pricing')
 }
 
+function priceDisplay(row: ModelPricingSnapshot, view?: PriceView) {
+  const source =
+    (row.billingMode === 'video_per_second'
+      ? row.videoPricing?.currency
+      : row.currency) ?? 'USD'
+  return {
+    unit: (view?.currency ?? source) === 'CNY' ? '¥' : '$',
+    amount: (value: number | string) =>
+      displayPrice(formatPricingNumber(value), source, view),
+  }
+}
+
 export const getPriceSummary = (
   row: ModelPricingSnapshot,
-  t: (key: string) => string
+  t: (key: string) => string,
+  view?: PriceView
 ) => {
+  const { unit, amount } = priceDisplay(row, view)
   if (row.billingMode === 'video_per_second') {
-    const symbol = row.videoPricing?.currency === 'CNY' ? '¥' : '$'
     const primary = getPrimaryVideoPricingRow(row.videoPricing, row.name)
     if (!primary) return t('Unset price')
-    const outPrice = formatPricingNumber(primary.outputPricePerSecond)
-    const inPrice = formatPricingNumber(primary.inputVideoPricePerSecond)
-    return `${primary.isDefault ? t('Default') : primary.resolution}: ${symbol}${outPrice}/s · ${t('Input video')} ${symbol}${inPrice}/s`
+    const outPrice = amount(primary.outputPricePerSecond)
+    const inPrice = amount(primary.inputVideoPricePerSecond)
+    return `${primary.isDefault ? t('Default') : primary.resolution}: ${unit}${outPrice}/s · ${t('Input video')} ${unit}${inPrice}/s`
   }
   if (row.billingMode === 'tiered_expr') {
     return getExpressionSummary(row, t)
   }
-  const unit = row.currency === 'CNY' ? '¥' : '$'
   if (row.billingMode === 'per-request') {
     return row.price
-      ? `${unit}${row.price} / ${t('request')}`
+      ? `${unit}${amount(row.price)} / ${t('request')}`
       : t('Unset price')
   }
 
@@ -160,16 +177,17 @@ export const getPriceSummary = (
   ].filter(hasPricingValue).length
 
   return extraCount > 0
-    ? `${t('Input')} ${unit}${inputPrice} · ${extraCount} ${t('extras')}`
-    : `${t('Input')} ${unit}${inputPrice}`
+    ? `${t('Input')} ${unit}${amount(inputPrice)} · ${extraCount} ${t('extras')}`
+    : `${t('Input')} ${unit}${amount(inputPrice)}`
 }
 
 export const getPriceDetail = (
   row: ModelPricingSnapshot,
-  t: (key: string) => string
+  t: (key: string) => string,
+  view?: PriceView
 ) => {
+  const { unit, amount } = priceDisplay(row, view)
   if (row.billingMode === 'video_per_second') {
-    const symbol = row.videoPricing?.currency === 'CNY' ? '¥' : '$'
     const videoRows = getVideoPricingRows(row.videoPricing, row.name)
     if (videoRows.length === 0) {
       return t('No video per-second rates configured')
@@ -177,7 +195,7 @@ export const getPriceDetail = (
     return videoRows
       .map(
         (item) =>
-          `${item.isDefault ? t('Default') : item.resolution} ${symbol}${formatPricingNumber(item.outputPricePerSecond)}/${symbol}${formatPricingNumber(item.inputVideoPricePerSecond)}`
+          `${item.isDefault ? t('Default') : item.resolution} ${unit}${amount(item.outputPricePerSecond)}/${unit}${amount(item.inputVideoPricePerSecond)}`
       )
       .join(' · ')
   }
@@ -186,7 +204,6 @@ export const getPriceDetail = (
       ? t('Includes request rules')
       : t('Expression based')
   }
-  const unit = row.currency === 'CNY' ? '¥' : '$'
   if (row.billingMode === 'per-request') {
     return t('Fixed request price')
   }
@@ -196,11 +213,11 @@ export const getPriceDetail = (
 
   const details = [
     row.completionRatio &&
-      `${t('Output')} ${unit}${ratioToPrice(row.completionRatio, inputPrice)}`,
+      `${t('Output')} ${unit}${amount(ratioToPrice(row.completionRatio, inputPrice))}`,
     row.cacheRatio &&
-      `${t('Cache')} ${unit}${ratioToPrice(row.cacheRatio, inputPrice)}`,
+      `${t('Cache')} ${unit}${amount(ratioToPrice(row.cacheRatio, inputPrice))}`,
     row.createCacheRatio &&
-      `${t('Cache write')} ${unit}${ratioToPrice(row.createCacheRatio, inputPrice)}`,
+      `${t('Cache write')} ${unit}${amount(ratioToPrice(row.createCacheRatio, inputPrice))}`,
   ]
     .filter(Boolean)
     .slice(0, 2)
@@ -297,10 +314,10 @@ export const buildModelSnapshots = ({
 
   return [...modelNames].map((name) => {
     const cny = cnyMap[name]
-    let price = priceMap[name]?.toString() ?? ''
+    let price = formatPricingNumber(priceMap[name])
     let ratio = ratioMap[name]?.toString() ?? ''
     if (cny) {
-      price = cny.per_request?.toString() ?? ''
+      price = formatPricingNumber(cny.per_request)
       ratio =
         cny.input_per_million === undefined
           ? ''

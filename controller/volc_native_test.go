@@ -83,13 +83,14 @@ func setupVolcNativeControllerTest(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.AssetWebhookEndpoint{}, &model.AssetWebhookDelivery{}, &model.Channel{}, &model.User{}, &model.Token{}, &model.Log{}, &model.BillingAccount{}, &model.BillingAccountEvent{}, &model.BillingEntry{}, &model.BillingHour{}, &model.BillingOperation{}, &model.BillingStatement{}, &model.StorageObject{}))
+	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.AssetWebhookEndpoint{}, &model.AssetWebhookDelivery{}, &model.Channel{}, &model.GroupChannelRatio{}, &model.User{}, &model.Token{}, &model.Log{}, &model.BillingAccount{}, &model.BillingAccountEvent{}, &model.BillingEntry{}, &model.BillingHour{}, &model.BillingOperation{}, &model.BillingStatement{}, &model.StorageObject{}))
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	previousDB, previousLogDB := model.DB, model.LOG_DB
 	previousCache, previousRedis, previousBatch := common.MemoryCacheEnabled, common.RedisEnabled, common.BatchUpdateEnabled
 	previousLog := common.LogConsumeEnabled
 	previousDBType := common.MainDatabaseType()
+	initModelListColumnNames(t)
 	model.DB, model.LOG_DB = db, db
 	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
 	common.MemoryCacheEnabled, common.RedisEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled = false, false, false, false

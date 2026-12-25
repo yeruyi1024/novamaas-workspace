@@ -20,6 +20,9 @@ func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 	channelRoute := apiRouter.Group("/channel")
 	channelRoute.Use(middleware.AdminAuth())
 
+	channelRoute.GET("/group-ratios", middleware.RootAuth(), middleware.RequirePermission(authz.ChannelRead), controller.GetChannelGroupRatios)
+	channelRoute.PUT("/:id/group-ratio", middleware.RootAuth(), middleware.RequirePermission(authz.ChannelWrite), controller.PutChannelGroupRatio)
+
 	channelRoute.POST("/:id/key",
 		middleware.RootAuth(),
 		middleware.CriticalRateLimit(),

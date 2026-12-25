@@ -86,7 +86,7 @@ func ClaimAgentImage(id string) (*Task, *AgentSubmission, error) {
 
 func FinishAgentImage(t *Task) error {
 	return DB.Transaction(func(tx *gorm.DB) error {
-		r := tx.Model(&Task{}).Where("id = ? AND status = ?", t.ID, TaskStatusInProgress).Updates(map[string]any{"status": t.Status, "finish_time": common.GetTimestamp(), "progress": "100%", "fail_reason": t.FailReason, "data": t.Data, "quota": t.Quota, "channel_id": t.ChannelId})
+		r := tx.Model(&Task{}).Where("id = ? AND status = ?", t.ID, TaskStatusInProgress).Updates(map[string]any{"status": t.Status, "finish_time": common.GetTimestamp(), "progress": "100%", "fail_reason": t.FailReason, "data": t.Data, "quota": t.Quota, "channel_id": t.ChannelId, "group": t.Group, "private_data": t.PrivateData})
 		if r.Error != nil {
 			return r.Error
 		}
@@ -103,6 +103,15 @@ func FinishAgentImage(t *Task) error {
 		}
 		if err := tx.Model(&AgentRequest{}).Where("user_id = ? AND request_id = ?", t.UserId, receipt.RequestID).Update("status", status).Error; err != nil {
 			return err
+		}
+		if t.Properties.OriginModelName == common.HyImageModel {
+			delivery := "task_failed"
+			if t.Status == TaskStatusSuccess {
+				delivery = "delivered"
+			}
+			if err := tx.Model(&HyImageOrder{}).Where("request_id = ? AND user_id = ?", receipt.RequestID, t.UserId).Update("delivery", delivery).Error; err != nil {
+				return err
+			}
 		}
 		return tx.Model(&receipt).Update("payload", nil).Error
 	})

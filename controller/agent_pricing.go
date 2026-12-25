@@ -36,11 +36,21 @@ func AgentPricingCatalog(c *gin.Context) {
 		agentSuccess(c, agentPrices{Text: []agentPrice{}, Image: []agentPrice{}, Video: []agentPrice{}})
 		return
 	}
-	public := filterPricingByUsableGroups(model.GetPricing(), service.GetUserUsableGroups(""))
-	agentSuccess(c, buildAgentPrices(public, agentVendors()))
+	usable := service.GetUserUsableGroups("")
+	public := filterPricingByUsableGroups(model.GetPricing(), usable)
+	groups := make([]string, 0, len(usable))
+	for g := range usable {
+		groups = append(groups, g)
+	}
+	dynamic, err := model.ChannelPricedModels(groups)
+	if err != nil {
+		agentFailure(c, 500, 50000, "读取模型价格失败")
+		return
+	}
+	agentSuccess(c, buildAgentPrices(public, agentVendors(), dynamic))
 }
 
-func buildAgentPrices(public []model.Pricing, vendors map[int]string) agentPrices {
+func buildAgentPrices(public []model.Pricing, vendors map[int]string, dynamic map[string]bool) agentPrices {
 	result := agentPrices{Text: []agentPrice{}, Image: []agentPrice{}, Video: []agentPrice{}}
 	ratios := ratio_setting.GetModelRatioCopy()
 	prices := slices.Clone(public)
@@ -60,7 +70,9 @@ func buildAgentPrices(public []model.Pricing, vendors map[int]string) agentPrice
 			row.MediaType = kind
 			price := agentMediaPrice(p)
 			row.BillingUnit = price.BillingUnit
-			row.UnitPriceYuan = price.UnitPriceYuan
+			if !dynamic[p.ModelName] {
+				row.UnitPriceYuan = price.UnitPriceYuan
+			}
 			if kind == "image" {
 				result.Image = append(result.Image, row)
 			} else {

@@ -152,6 +152,13 @@ func agentModels(c *gin.Context, token *model.Token, requested string) ([]AgentM
 	if err != nil {
 		return nil, err
 	}
+	var dynamic map[string]bool
+	if requested == "" {
+		dynamic, err = model.ChannelPricedModels(groups)
+		if err != nil {
+			return nil, err
+		}
+	}
 	pricing := model.GetPricing()
 	vendors := agentVendors()
 	wanted := c.GetString(model.RequestedOutputType)
@@ -162,6 +169,9 @@ func agentModels(c *gin.Context, token *model.Token, requested string) ([]AgentM
 		byKind := map[string]*AgentModel{}
 		for _, route := range routes[p.ModelName] {
 			kind := route.OutputType
+			if p.ModelName == common.HyImageModel && (route.ChannelType != constant.ChannelTypeTencent || (kind != "" && kind != "auto" && kind != "image")) {
+				continue
+			}
 			if kind == "" || kind == "auto" {
 				kind = agentModelKind(p)
 			}
@@ -191,7 +201,9 @@ func agentModels(c *gin.Context, token *model.Token, requested string) ([]AgentM
 				if kind == "image" || kind == "video" {
 					price := agentMediaPrice(p)
 					m.BillingUnit = price.BillingUnit
-					m.UnitPriceYuan = price.UnitPriceYuan
+					if !dynamic[p.ModelName] {
+						m.UnitPriceYuan = price.UnitPriceYuan
+					}
 				}
 				byKind[kind] = m
 			}

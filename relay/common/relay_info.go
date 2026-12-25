@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -88,8 +89,10 @@ type RelayInfo struct {
 	CNYQuote      *ratio_setting.CNYQuote
 	CNYFixedUnits decimal.Decimal `json:"-"`
 
-	PricingTime time.Time
-	TimePrice   *billing_setting.TimePrice
+	ChannelPricing bool
+	VideoQuote     *billing_setting.VideoPricingSnapshot
+	PricingTime    time.Time
+	TimePrice      *billing_setting.TimePrice
 
 	TokenId           int
 	TokenKey          string
@@ -160,6 +163,8 @@ type RelayInfo struct {
 	ParamOverrideAudit                    []string
 
 	PriceData hosttypes.PriceData
+	// Tencent reports a separate billable total, independent of prompt/completion usage.
+	HyImageTokens int
 
 	// QuotaClamp is set (non-nil) when a quota conversion saturated at the
 	// supported single-request bound (or NaN fallback) while computing this request's charge.
@@ -1158,4 +1163,27 @@ func RemoveGeminiDisabledFields(jsonData []byte) ([]byte, error) {
 		return jsonData, nil
 	}
 	return jsonDataAfter, nil
+}
+
+// HyImageQuota uses the same one-step rounding for reservation and settlement.
+func (info *RelayInfo) HyImageQuota(tokens int) (int, error) {
+	ratio, group := info.PriceData.ModelRatio, info.PriceData.GroupRatioInfo.GroupRatio
+	if tokens < 1 || tokens > common.HyImageMaxTokens || ratio < 0 || group < 0 || math.IsNaN(ratio*group) || math.IsInf(ratio*group, 0) {
+		return 0, errors.New("invalid hy-image-v3.5 usage or rate")
+	}
+	units := decimal.NewFromInt(int64(tokens))
+	multiplier := decimal.NewFromFloat(group)
+	sale := units.Mul(decimal.NewFromFloat(ratio)).Mul(multiplier)
+	if info.CNYQuote != nil {
+		sale = info.CNYQuote.RoundedQuota(units, multiplier, decimal.Zero)
+	}
+	quota, clamp := common.QuotaFromDecimalChecked(sale)
+	if clamp != nil {
+		info.QuotaClamp = clamp
+		return 0, clamp
+	}
+	if quota == 0 && ratio > 0 && group > 0 {
+		return 1, nil
+	}
+	return quota, nil
 }

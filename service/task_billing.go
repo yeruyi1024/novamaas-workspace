@@ -102,6 +102,10 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 		other["model_ratio"] = info.PriceData.ModelRatio
 	}
 	other["group_ratio"] = info.PriceData.GroupRatioInfo.GroupRatio
+	appendSaleInfo(other, info.PriceData.GroupRatioInfo.SaleSnapshot, info.FinalPreConsumedQuota)
+	if info.TimePrice != nil {
+		other["time_multiplier"] = info.TimePrice.Multiplier
+	}
 	if info.PriceData.GroupRatioInfo.HasSpecialRatio {
 		other["user_group_ratio"] = info.PriceData.GroupRatioInfo.GroupSpecialRatio
 	}
@@ -149,13 +153,14 @@ func taskIsSubscription(task *model.Task) bool {
 	return task.PrivateData.BillingSource == BillingSourceSubscription && task.PrivateData.SubscriptionId > 0
 }
 
-// taskAdjustFunding 调整任务的资金来源（钱包或订阅），delta > 0 表示扣费，delta < 0 表示退还。
-func taskAdjustFunding(task *model.Task, delta int) error {
-	if taskIsSubscription(task) {
-		return model.PostConsumeUserSubscriptionDelta(task.PrivateData.SubscriptionId, int64(delta))
+// Persisted tasks commit the funding adjustment and the new target
+// together. Older in-memory subscription tasks have no row to lock.
+func taskAdjustFunding(task *model.Task, target int) (bool, error) {
+	if task.ID == 0 && taskIsSubscription(task) {
+		err := model.PostConsumeUserSubscriptionDelta(task.PrivateData.SubscriptionId, int64(target-task.Quota))
+		return err == nil, err
 	}
-	_, err := model.AdjustBillingTaskQuota(task, task.Quota+delta, taskModelName(task))
-	return err
+	return model.AdjustBillingTaskQuota(task, target, taskModelName(task))
 }
 
 // taskAdjustTokenQuota 调整任务的令牌额度，delta > 0 表示扣费，delta < 0 表示退还。
@@ -189,6 +194,16 @@ func taskBillingOther(task *model.Task) map[string]interface{} {
 			other["model_ratio"] = bc.ModelRatio
 		}
 		other["group_ratio"] = bc.GroupRatio
+		appendSaleInfo(other, bc.SaleSnapshot, -1)
+		if admin, ok := other["admin_info"].(map[string]any); ok && task.Properties.RequestID != "" {
+			admin["submission_request_id"] = task.Properties.RequestID
+		}
+		if bc.TimeMultiplier > 0 {
+			other["time_multiplier"] = bc.TimeMultiplier
+		}
+		if bc.SaleRatioSource == "customer" && bc.SaleBaseRatio != nil {
+			other["user_group_ratio"] = *bc.SaleBaseRatio
+		}
 		if bc.VideoBilling != nil {
 			other["billing_mode"] = billing_setting.BillingModeVideoPerSecond
 			other["video_billing"] = bc.VideoBilling
@@ -239,21 +254,14 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 	}
 
 	// 1. 退还资金来源（钱包或订阅）
-	if !taskIsSubscription(task) {
-		applied, err := model.AdjustBillingTaskQuota(task, 0, taskModelName(task))
-		if err != nil {
-			logger.LogWarn(ctx, "task wallet refund failed: "+err.Error())
-			return false
-		}
-		if !applied {
-			task.Quota = 0
-			return true
-		}
-	} else {
-		if err := taskAdjustFunding(task, -quota); err != nil {
-			logger.LogWarn(ctx, fmt.Sprintf("退还资金来源失败 task %s: %s", task.TaskID, err.Error()))
-			return false
-		}
+	applied, err := taskAdjustFunding(task, 0)
+	if err != nil {
+		logger.LogWarn(ctx, "task refund failed: "+err.Error())
+		return false
+	}
+	if !applied {
+		task.Quota = 0
+		return true
 	}
 
 	// 2. 退还令牌额度
@@ -280,14 +288,7 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 		CostAccounting: buildTaskCostAccountingInput(task, model.LogTypeRefund, quota),
 	})
 
-	// 5. 资金退款完成后再清除持久化标记。
-	// 回写失败必须显式告警，避免漏掉潜在的重复退款风险。
 	task.Quota = 0
-	if taskIsSubscription(task) {
-		if err := task.UpdateQuota(); err != nil {
-			logger.LogError(ctx, fmt.Sprintf("退款成功但清除 task quota 失败 task %s: %s", task.TaskID, err.Error()))
-		}
-	}
 	return true
 }
 
@@ -329,32 +330,16 @@ func recalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	))
 
 	// 调整资金来源
-	if !taskIsSubscription(task) {
-		applied, err := model.AdjustBillingTaskQuota(task, actualQuota, taskModelName(task))
-		if err != nil {
-			logger.LogError(ctx, "task wallet settlement failed: "+err.Error())
-			return err
-		}
-		if !applied {
-			task.Quota = actualQuota
-			return nil
-		}
-	} else {
-		if err := taskAdjustFunding(task, quotaDelta); err != nil {
-			logger.LogError(ctx, fmt.Sprintf("差额结算资金调整失败 task %s: %s", task.TaskID, err.Error()))
-			return err
-		}
+	applied, err := taskAdjustFunding(task, actualQuota)
+	if err != nil {
+		logger.LogError(ctx, "task settlement failed: "+err.Error())
+		return err
 	}
-
-	// 调整令牌额度
-	taskAdjustTokenQuota(ctx, task, quotaDelta)
-
 	task.Quota = actualQuota
-	if taskIsSubscription(task) {
-		if err := task.UpdateQuota(); err != nil {
-			logger.LogError(ctx, fmt.Sprintf("差额结算回写 quota 失败 task %s: %s", task.TaskID, err.Error()))
-		}
+	if !applied {
+		return nil
 	}
+	taskAdjustTokenQuota(ctx, task, quotaDelta)
 
 	// 提交阶段已经累计过一次请求；结算阶段只调整最终用量。
 	model.UpdateUserUsedQuota(task.UserId, quotaDelta)
@@ -401,7 +386,10 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 	}
 
 	bc := task.PrivateData.BillingContext
-	frozen := bc != nil && (bc.TimeMultiplier > 0 || bc.CNYQuote != nil)
+	if !verifyTaskSaleSnapshot(ctx, task) {
+		return
+	}
+	frozen := bc != nil && (bc.SaleSnapshotVersion == 1 || bc.TimeMultiplier > 0 || bc.CNYQuote != nil)
 	var modelRatio, groupRatio float64
 	if frozen {
 		modelRatio, groupRatio = bc.ModelRatio, bc.GroupRatio
@@ -454,4 +442,34 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 	}
 	reason := fmt.Sprintf("token重算：tokens=%d, modelRatio=%g, groupRatio=%g", totalTokens, modelRatio, groupRatio)
 	_ = recalculateTaskQuota(ctx, task, quota, reason, clamp)
+}
+
+// Legacy tasks intentionally retain their original settlement branches.
+func verifyTaskSaleSnapshot(ctx context.Context, task *model.Task) bool {
+	bc := task.PrivateData.BillingContext
+	if bc == nil || bc.SaleSnapshotVersion == 0 {
+		return true
+	}
+	valid := bc.SaleSnapshotVersion == 1 && bc.SaleBaseRatio != nil && *bc.SaleBaseRatio >= 0 && bc.TimeMultiplier >= 0
+	switch bc.SaleRatioSource {
+	case "channel":
+		valid = valid && bc.SaleRuleVersion > 0 && *bc.SaleBaseRatio > 0
+	case "customer", "group":
+	default:
+		valid = false
+	}
+	if valid {
+		effective := *bc.SaleBaseRatio
+		if bc.TimeMultiplier > 0 {
+			effective = decimal.NewFromFloat(effective).Mul(decimal.NewFromFloat(bc.TimeMultiplier)).InexactFloat64()
+		}
+		valid = effective == bc.GroupRatio
+	}
+	if valid {
+		return true
+	}
+	bc.SaleReconciliationRequired = true
+	logger.LogError(ctx, "incomplete sale snapshot, reservation retained for reconciliation: "+task.TaskID)
+	persistTaskPrivateData(ctx, task)
+	return false
 }

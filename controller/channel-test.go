@@ -112,6 +112,10 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		}
 	}
 
+	if testModel == common.HyImageModel {
+		// Automatic probes have no billable token and must not create paid images.
+		return testResult{localErr: errors.New("hy-image-v3.5 requires a billed /v1/images/generations test with an API key")}
+	}
 	endpointType = normalizeChannelTestEndpoint(channel, endpointType)
 
 	requestPath := "/v1/chat/completions"

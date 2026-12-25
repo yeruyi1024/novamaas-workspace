@@ -37,11 +37,11 @@ func TestAgentRefreshLimitAllowsLogoutAndReauthorization(t *testing.T) {
 	require.NoError(t, db.Create(&model.Ability{Group: "default", ChannelId: 1, Enabled: true, Model: "desktop-chat"}).Error)
 	redisServer := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
-	oldClient := common.RDB
+	oldRedis, oldClient := common.RedisEnabled, common.RDB
 	oldLimit, oldEnabled, oldWindow := common.CriticalRateLimitNum, common.CriticalRateLimitEnable, common.CriticalRateLimitDuration
 	oldSecret, oldSecure := common.SessionSecret, common.SessionCookieSecure
 	t.Cleanup(func() {
-		common.RDB = oldClient
+		common.RedisEnabled, common.RDB = oldRedis, oldClient
 		common.CriticalRateLimitNum, common.CriticalRateLimitEnable, common.CriticalRateLimitDuration = oldLimit, oldEnabled, oldWindow
 		common.SessionSecret, common.SessionCookieSecure = oldSecret, oldSecure
 		require.NoError(t, client.Close())

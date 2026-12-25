@@ -270,6 +270,9 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
+	if key == "GroupRatio" {
+		return UpdateOptionsBulk(map[string]string{key: value})
+	}
 	if err := validateOptionValue(key, value); err != nil {
 		return err
 	}
@@ -318,6 +321,11 @@ func UpdateOptionsBulk(values map[string]string) error {
 			option.Value = v
 			if err := tx.Save(&option).Error; err != nil {
 				return err
+			}
+			if k == "GroupRatio" {
+				if err := expireRemovedGroups(tx, v); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

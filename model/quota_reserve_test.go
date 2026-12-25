@@ -259,3 +259,31 @@ func TestTokenCacheInitPreservesLiveQuotaAndFenceBlocksStaleSnapshot(t *testing.
 	require.NoError(t, err)
 	assert.Equal(t, 100, cached.RemainQuota)
 }
+
+func TestDurableImageReservationSurvivesBatchMode(t *testing.T) {
+	truncateTables(t)
+	resetBatchUpdateTestState(t)
+	useUserCacheMiniRedis(t)
+	common.BatchUpdateEnabled = true
+	for _, unlimited := range []bool{false, true} {
+		token := createReserveTestToken(t, 100)
+		_, err := GetTokenByKey(token.Key, true)
+		require.NoError(t, err)
+		reserved, err := TryReserveDurableTokenQuota(token.Id, token.Key, 80, unlimited)
+		require.NoError(t, err)
+		require.True(t, reserved)
+		assert.Equal(t, 20, getTokenFromDB(t, token.Id).RemainQuota)
+		if !unlimited {
+			reserved, err = TryReserveTokenQuota(token.Id, token.Key, 21, false)
+			require.NoError(t, err)
+			assert.False(t, reserved)
+		}
+		require.NoError(t, RestoreDurableTokenQuota(token.Id, token.Key, 80))
+		assert.Equal(t, 100, getTokenFromDB(t, token.Id).RemainQuota)
+		cached, err := GetTokenByKey(token.Key, false)
+		require.NoError(t, err)
+		assert.Equal(t, 100, cached.RemainQuota)
+		batchUpdate()
+		assert.Zero(t, getTokenFromDB(t, token.Id).UsedQuota)
+	}
+}

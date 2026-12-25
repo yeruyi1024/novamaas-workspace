@@ -192,11 +192,13 @@ type TaskPrivateData struct {
 
 // TaskBillingContext 记录任务提交时的计费参数，以便轮询阶段可以重新计算额度。
 type TaskBillingContext struct {
-	CNYQuote       *ratio_setting.CNYQuote `json:"cny_quote,omitempty"`
-	TimeMultiplier float64                 `json:"time_multiplier,omitempty"`
+	hosttypes.SaleSnapshot
+	SaleReconciliationRequired bool                    `json:"sale_reconciliation_required,omitempty"`
+	CNYQuote                   *ratio_setting.CNYQuote `json:"cny_quote,omitempty"`
+	TimeMultiplier             float64                 `json:"time_multiplier,omitempty"`
 
 	ModelPrice      float64                       `json:"model_price,omitempty"`       // 模型单价
-	GroupRatio      float64                       `json:"group_ratio,omitempty"`       // 分组倍率
+	GroupRatio      float64                       `json:"group_ratio"`                 // 分组倍率
 	ModelRatio      float64                       `json:"model_ratio,omitempty"`       // 模型倍率
 	OtherRatios     map[string]float64            `json:"other_ratios,omitempty"`      // 附加倍率（时长、分辨率等）
 	OriginModelName string                        `json:"origin_model_name,omitempty"` // 模型名称，必须为OriginModelName

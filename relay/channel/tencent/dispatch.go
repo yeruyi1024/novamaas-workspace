@@ -3,10 +3,12 @@ package tencent
 import (
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 )
 
 const tokenHubBaseURL = "https://tokenhub.tencentmaas.com"
@@ -21,6 +23,9 @@ func (a *DispatchAdaptor) Init(info *relaycommon.RelayInfo) {
 		a.Adaptor = &Adaptor{}
 	} else {
 		a.Adaptor = &openai.Adaptor{}
+		if info.RelayMode == relayconstant.RelayModeImagesGenerations && info.UpstreamModelName == common.HyImageModel && info.OriginModelName == common.HyImageModel {
+			a.Adaptor = &imageAdaptor{}
+		}
 		if info.ChannelBaseUrl == "" || info.ChannelBaseUrl == constant.ChannelBaseURLs[constant.ChannelTypeTencent] {
 			info.ChannelBaseUrl = tokenHubBaseURL
 		}

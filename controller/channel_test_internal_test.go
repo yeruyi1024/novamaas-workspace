@@ -166,7 +166,7 @@ func TestCopyChannelRejectsInvalidLegacyProxySettings(t *testing.T) {
 
 func TestDeleteChannelResetsProxyCacheWhenPreReadFails(t *testing.T) {
 	db := setupModelListControllerTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.Log{}))
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.GroupChannelRatio{}))
 	service.ResetProxyClientCache()
 	t.Cleanup(service.ResetProxyClientCache)
 
@@ -189,9 +189,12 @@ func TestDeleteChannelResetsProxyCacheWhenPreReadFails(t *testing.T) {
 
 func TestDeleteChannelBatchReportsAndAuditsActualDeletedCount(t *testing.T) {
 	db := setupModelListControllerTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.Log{}))
-	channel := &model.Channel{Name: "existing", Key: "test-key"}
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.GroupChannelRatio{}))
+	channel := &model.Channel{Name: "existing", Key: "test-key", Group: "default"}
 	require.NoError(t, db.Create(channel).Error)
+	ratio := "0.7"
+	rule := model.GroupChannelRatio{GroupName: "default", ChannelID: channel.Id, Ratio: &ratio, Version: 1}
+	require.NoError(t, db.Create(&rule).Error)
 
 	requestBody, err := common.Marshal(ChannelBatch{Ids: []int{channel.Id, 999999}})
 	require.NoError(t, err)
@@ -209,6 +212,12 @@ func TestDeleteChannelBatchReportsAndAuditsActualDeletedCount(t *testing.T) {
 	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
 	assert.True(t, response.Success)
 	assert.Equal(t, int64(1), response.Data)
+
+	// A stale editor must not be able to restore the deleted channel's price.
+	var expired model.GroupChannelRatio
+	require.NoError(t, db.Where("channel_id = ? AND group_name = ?", channel.Id, "default").First(&expired).Error)
+	assert.Nil(t, expired.Ratio)
+	assert.Equal(t, int64(2), expired.Version)
 
 	var auditLog model.Log
 	require.NoError(t, db.Order("id desc").First(&auditLog).Error)

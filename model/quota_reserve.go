@@ -120,8 +120,8 @@ func persistUserQuotaDelta(id int, delta int) error {
 	return nil
 }
 
-func persistTokenQuotaDelta(id int, delta int) error {
-	if common.BatchUpdateEnabled {
+func persistTokenQuotaDelta(id int, delta int, durable bool) error {
+	if !durable && common.BatchUpdateEnabled {
 		addNewRecord(BatchUpdateTypeTokenQuota, id, delta)
 		return nil
 	}
@@ -201,11 +201,25 @@ func TryReserveUserQuota(id int, quota int) (bool, error) {
 // TryReserveTokenQuota atomically checks and deducts a token quota. Unlimited
 // tokens skip the balance check but still update remain/used accounting.
 func TryReserveTokenQuota(id int, key string, quota int, unlimited bool) (bool, error) {
+	return tryReserveTokenQuota(id, key, quota, unlimited, false)
+}
+
+// Durable holds must reach the database before a worker can dispatch a paid
+// generation. Otherwise a restart can lose the debit and still apply a refund.
+func TryReserveDurableTokenQuota(id int, key string, quota int, unlimited bool) (bool, error) {
+	return tryReserveTokenQuota(id, key, quota, unlimited, true)
+}
+
+func tryReserveTokenQuota(id int, key string, quota int, unlimited, durable bool) (bool, error) {
 	if quota < 0 {
 		return false, errors.New("quota 不能为负数！")
 	}
 	if quota == 0 {
 		return true, nil
+	}
+	if unlimited && durable {
+		err := applyDurableTokenDelta(id, key, -quota)
+		return err == nil, err
 	}
 	if unlimited {
 		return true, DecreaseTokenQuota(id, key, quota)
@@ -229,7 +243,7 @@ func TryReserveTokenQuota(id int, key string, quota int, unlimited bool) (bool, 
 	if result == cacheQuotaInsufficient {
 		return false, nil
 	}
-	if err = persistTokenQuotaDelta(id, -quota); err != nil {
+	if err = persistTokenQuotaDelta(id, -quota, durable); err != nil {
 		compensated, compensateErr := cacheApplyTokenQuotaDelta(id, key, int64(quota))
 		if compensateErr != nil || compensated != cacheQuotaOK {
 			common.SysError(fmt.Sprintf("failed to compensate reserved token quota: result=%d error=%v", compensated, compensateErr))
@@ -237,4 +251,25 @@ func TryReserveTokenQuota(id int, key string, quota int, unlimited bool) (bool, 
 		return false, err
 	}
 	return true, nil
+}
+
+// RestoreDurableTokenQuota compensates a synchronous hold if funding fails
+// before dispatch. Do not enqueue this credit for a later batch flush.
+func RestoreDurableTokenQuota(id int, key string, quota int) error {
+	if quota < 0 || quota > common.MaxQuota {
+		return errors.New("invalid token release")
+	}
+	return applyDurableTokenDelta(id, key, quota)
+}
+
+func applyDurableTokenDelta(id int, key string, delta int) error {
+	if err := persistTokenQuotaDelta(id, delta, true); err != nil {
+		return err
+	}
+	if common.RedisEnabled {
+		if _, err := cacheApplyTokenQuotaDelta(id, key, int64(delta)); err != nil {
+			common.SysError("durable token cache update failed")
+		}
+	}
+	return nil
 }

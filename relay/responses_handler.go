@@ -152,7 +152,7 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		originModelName := info.OriginModelName
 		originPriceData := info.PriceData
 
-		_, err := helper.ModelPriceHelper(c, info, info.GetEstimatePromptTokens(), &types.TokenCountMeta{})
+		_, err := helper.ModelPriceWithRatio(c, info, info.GetEstimatePromptTokens(), &types.TokenCountMeta{}, originPriceData.GroupRatioInfo)
 		if err != nil {
 			info.OriginModelName = originModelName
 			info.PriceData = originPriceData

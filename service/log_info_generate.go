@@ -113,6 +113,10 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	AppendChannelAffinityAdminInfo(ctx, adminInfo)
 
 	other["admin_info"] = adminInfo
+	appendSaleInfo(other, relayInfo.PriceData.GroupRatioInfo.SaleSnapshot, relayInfo.FinalPreConsumedQuota)
+	if relayInfo.TimePrice != nil {
+		other["time_multiplier"] = relayInfo.TimePrice.Multiplier
+	}
 	appendRequestPath(ctx, relayInfo, other)
 	appendRequestConversionChain(relayInfo, other)
 	appendFinalRequestFormat(relayInfo, other)
@@ -301,6 +305,7 @@ func GenerateMjOtherInfo(relayInfo *relaycommon.RelayInfo, priceData hosttypes.P
 	if priceData.GroupRatioInfo.HasSpecialRatio {
 		other["user_group_ratio"] = priceData.GroupRatioInfo.GroupSpecialRatio
 	}
+	appendSaleInfo(other, priceData.GroupRatioInfo.SaleSnapshot, relayInfo.FinalPreConsumedQuota)
 	appendRequestPath(nil, relayInfo, other)
 	return other
 }
@@ -323,5 +328,24 @@ func InjectTieredBillingInfo(other map[string]interface{}, relayInfo *relaycommo
 		if len(result.RequestRules) > 0 {
 			other["request_rules"] = result.RequestRules
 		}
+	}
+}
+
+func appendSaleInfo(other map[string]any, s hosttypes.SaleSnapshot, held int) {
+	if s.SaleSnapshotVersion == 0 || s.SaleBaseRatio == nil {
+		return
+	}
+	admin, ok := other["admin_info"].(map[string]any)
+	if !ok {
+		admin = make(map[string]any)
+		other["admin_info"] = admin
+	}
+	admin["sale_ratio_source"] = s.SaleRatioSource
+	admin["sale_base_ratio"] = *s.SaleBaseRatio
+	if s.SaleRatioSource == "channel" {
+		admin["sale_rule_version"] = s.SaleRuleVersion
+	}
+	if held >= 0 {
+		admin["pre_consumed_quota"] = held
 	}
 }

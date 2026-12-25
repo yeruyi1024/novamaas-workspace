@@ -78,6 +78,8 @@ CI/CD、镜像发布、构建环境、首页展示、文档整理、测试补充
 <!-- novamaas-pr-ledger:start -->
 | 关键差异 PR | 日期 | 类型 | 领域 | 关键变化 | 与上游关系 |
 | --- | --- | --- | --- | --- | --- |
+| [#113](https://github.com/yeruyi1024/novamaas-workspace/pull/113) | 2026-12-25 | `feat` | 分组渠道定价与币种 | 按用户专属、实际渠道、分组默认的优先级核价，任务保留受理时的报价。切换模型展示币种不改原价。 | NovaMaaS 下游专属，接续 #111。同步时保留重试预留校验、倍率来源和历史任务结算。 |
+| [#113](https://github.com/yeruyi1024/novamaas-workspace/pull/113) | 2026-12-25 | `feat` | 腾讯混元生图 | 普通 Key 和 Agent 共用单图生成，按腾讯实际计量结算。发出后结果不明时保留预扣待核对。 | NovaMaaS 下游专属，接续 #112。同步时保留图片入口限制、禁止重复生成及异常订单核对。 |
 | [#111](https://github.com/yeruyi1024/novamaas-workspace/pull/111) | 2026-12-24 | `feat` | 渠道调度与模型计价 | 选渠和重试先过滤不可用时段，模型按请求接收时间锁定倍率。按 Token 和按次计价支持人民币原价。 | NovaMaaS 下游专属。同步时保留时段过滤、跨时段重试锁价和异步任务汇率快照。 |
 | [#6](https://github.com/saraka/novamaas-workspace/pull/6) | 2026-12-23 | `feat` | 我的 Agent 控制台 | 只读概览不创建密钥，按当前账号和专属 Key ID 汇总净费用及用量，明细沿用平台使用日志。 | NovaMaaS 下游专属，接续 #4。同步时保留按需初始化、消费隔离和桌面授权回跳处理。 |
 | [#4](https://github.com/saraka/novamaas-workspace/pull/4) | 2026-12-23 | `feat` | Agent 推理与多模态任务 | 桌面双协议推理按渠道输出类型选路，支持轮次用量和异步媒体任务，可用金额受专属 Key 限制。 | NovaMaaS 下游专属，接续 #108。同步时保留目录与推理的权限一致性，以及 Agent 和普通 API 的任务隔离。 |

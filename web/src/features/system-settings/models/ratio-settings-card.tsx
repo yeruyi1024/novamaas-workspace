@@ -27,7 +27,7 @@ import * as z from 'zod'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
-import { resetModelRatios } from '../api'
+import { resetModelRatios, updateSystemOption } from '../api'
 import { SettingsPageTitleStatusPortal } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
@@ -382,15 +382,36 @@ export function RatioSettingsCard({
         return
       }
 
-      for (const key of updates) {
-        const apiKey = apiKeyMap[key as string] || (key as string)
-        await updateOption.mutateAsync({ key: apiKey, value: normalized[key] })
+      // Moving a price between USD and CNY can require two option writes.
+      // Never remove the previous base if the replacement was rejected.
+      const saved = { ...modelNormalizedDefaults.current }
+      let complete = false
+      try {
+        for (const key of updates) {
+          const result = await updateSystemOption({
+            key: apiKeyMap[key] ?? key,
+            value: normalized[key],
+          })
+          if (!result.success) return
+          Object.assign(saved, { [key]: normalized[key] })
+        }
+        complete = true
+        toast.success(t('Model prices saved successfully'))
+      } catch {
+        // The HTTP client already reports both business and transport errors.
+        return
+      } finally {
+        // A refetch resets the form. Keep the draft on failure, and retry
+        // only the options the server has not acknowledged yet.
+        modelNormalizedDefaults.current = saved
+        setSavedModelValues(saved)
+        await queryClient.invalidateQueries({
+          queryKey: ['system-options'],
+          refetchType: complete ? 'active' : 'none',
+        })
       }
-
-      modelNormalizedDefaults.current = normalized
-      setSavedModelValues(normalized)
     },
-    [t, updateOption]
+    [t, queryClient]
   )
 
   const saveGroupRatios = useCallback(
@@ -464,7 +485,7 @@ export function RatioSettingsCard({
           savedValues={savedModelValues}
           onSave={saveModelRatios}
           onReset={handleResetRatios}
-          isSaving={updateOption.isPending}
+          isSaving={modelForm.formState.isSubmitting}
           isResetting={resetMutation.isPending}
           variant={tab === 'unset-models' ? 'unset' : 'default'}
         />

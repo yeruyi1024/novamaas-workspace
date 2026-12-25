@@ -321,7 +321,7 @@ func migrateDB() error {
 		return err
 	}
 	err := DB.AutoMigrate(
-		&BillingAccount{}, &BillingAccountEvent{}, &BillingOperation{}, &BillingEntry{}, &BillingHour{},
+		&BillingAccount{}, &BillingAccountEvent{}, &BillingOperation{}, &HyImageOrder{}, &BillingEntry{}, &BillingHour{},
 		&BillingCorrection{}, &BillingCorrectionRow{}, &BillingCorrectionClaim{},
 		&CostAccountingSnapshot{}, &CostAccountingAdjustment{},
 		&BillingStatement{}, &BillingStatementEvent{}, &BillingArtifact{}, &BillingHistoryImport{},
@@ -340,6 +340,7 @@ func migrateDB() error {
 		&Option{},
 		&Redemption{},
 		&Ability{},
+		&GroupChannelRatio{},
 		&Log{},
 		&Midjourney{},
 		&TopUp{},
@@ -420,7 +421,7 @@ func migrateDBFast() error {
 	if err := ensureStorageObjectUploadMetadataColumns(DB); err != nil {
 		return err
 	}
-	if err := DB.AutoMigrate(&BillingAccount{}, &BillingAccountEvent{}, &BillingOperation{}, &BillingEntry{}, &BillingHour{}, &BillingStatement{}, &BillingStatementEvent{}, &BillingArtifact{}, &BillingHistoryImport{}, &CostAccountingSnapshot{}, &CostAccountingAdjustment{}, &BillingCorrection{}, &BillingCorrectionRow{}, &BillingCorrectionClaim{}); err != nil {
+	if err := DB.AutoMigrate(&BillingAccount{}, &BillingAccountEvent{}, &BillingOperation{}, &HyImageOrder{}, &BillingEntry{}, &BillingHour{}, &BillingStatement{}, &BillingStatementEvent{}, &BillingArtifact{}, &BillingHistoryImport{}, &CostAccountingSnapshot{}, &CostAccountingAdjustment{}, &BillingCorrection{}, &BillingCorrectionRow{}, &BillingCorrectionClaim{}); err != nil {
 		return err
 	}
 	if err := ensureChannelCostDiscountColumn(DB); err != nil {
@@ -446,6 +447,7 @@ func migrateDBFast() error {
 		{&Option{}, "Option"},
 		{&Redemption{}, "Redemption"},
 		{&Ability{}, "Ability"},
+		{&GroupChannelRatio{}, "GroupChannelRatio"},
 		{&Log{}, "Log"},
 		{&Midjourney{}, "Midjourney"},
 		{&TopUp{}, "TopUp"},

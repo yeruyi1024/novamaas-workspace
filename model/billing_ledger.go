@@ -239,6 +239,14 @@ func BeginBillingOperation(op *BillingOperation) error {
 	return err
 }
 func ResizeBillingReservation(id string, userID int, target int64) error {
+	return resizeBillingReservation(id, userID, target, false)
+}
+
+func ReserveBillingAttempt(id string, userID int, target int64) error {
+	return resizeBillingReservation(id, userID, target, true)
+}
+
+func resizeBillingReservation(id string, userID int, target int64, requireBalance bool) error {
 	if target < 0 || target > int64(common.MaxWalletQuota) {
 		return errors.New("invalid billing reservation")
 	}
@@ -253,6 +261,9 @@ func ResizeBillingReservation(id string, userID int, target int64) error {
 		}
 		if op.State != "reserved" {
 			return ErrBillingConflict
+		}
+		if requireBalance && target > op.Reserved && int64(user.Quota) < target-op.Reserved {
+			return ErrBillingInsufficientQuota
 		}
 		if err := changeBillingWallet(tx, &user, op.Reserved-target); err != nil {
 			return err
@@ -269,39 +280,43 @@ func FinishBillingOperation(id string, userID int, actual int64, refund bool) er
 		return errors.New("invalid billing charge")
 	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		var user User
-		if err := lockForUpdate(tx).First(&user, userID).Error; err != nil {
-			return err
-		}
-		var op BillingOperation
-		if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", id, userID).First(&op).Error; err != nil {
-			return err
-		}
-		state := "settled"
-		if refund {
-			state, actual = "refunded", 0
-		}
-		if op.State == state && op.Actual == actual {
-			return nil
-		}
-		if op.State != "reserved" {
-			return ErrBillingConflict
-		}
-		if err := changeBillingWallet(tx, &user, op.Reserved-actual); err != nil {
-			return err
-		}
-		if !refund {
-			entry := BillingEntry{EventKey: billingSettleKeyPrefix + op.ID, Kind: "usage", Quota: actual, WalletDelta: -actual, RequestID: op.RequestID, ModelName: op.ModelName, TokenID: op.TokenID}
-			if err := appendBillingEntry(tx, &user, &entry); err != nil {
-				return err
-			}
-		}
-		return tx.Model(&op).Updates(map[string]interface{}{"state": state, "actual": actual, "updated_at": common.GetTimestamp()}).Error
+		return finishBillingOperationTx(tx, id, userID, actual, refund)
 	})
 	if err == nil {
 		_ = invalidateUserCache(userID)
 	}
 	return err
+}
+
+func finishBillingOperationTx(tx *gorm.DB, id string, userID int, actual int64, refund bool) error {
+	var user User
+	if err := lockForUpdate(tx).First(&user, userID).Error; err != nil {
+		return err
+	}
+	var op BillingOperation
+	if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", id, userID).First(&op).Error; err != nil {
+		return err
+	}
+	state := "settled"
+	if refund {
+		state, actual = "refunded", 0
+	}
+	if op.State == state && op.Actual == actual {
+		return nil
+	}
+	if op.State != "reserved" {
+		return ErrBillingConflict
+	}
+	if err := changeBillingWallet(tx, &user, op.Reserved-actual); err != nil {
+		return err
+	}
+	if !refund {
+		entry := BillingEntry{EventKey: billingSettleKeyPrefix + op.ID, Kind: "usage", Quota: actual, WalletDelta: -actual, RequestID: op.RequestID, ModelName: op.ModelName, TokenID: op.TokenID}
+		if err := appendBillingEntry(tx, &user, &entry); err != nil {
+			return err
+		}
+	}
+	return tx.Model(&op).Updates(map[string]interface{}{"state": state, "actual": actual, "updated_at": common.GetTimestamp()}).Error
 }
 
 // EventKey must be server-owned. Admin funding never counts as consumption.
@@ -392,12 +407,24 @@ func AdjustBillingTaskQuota(task *Task, target int, modelName string) (bool, err
 			return ErrBillingConflict
 		}
 		delta := int64(target) - int64(current.Quota)
-		if err := changeBillingWallet(tx, &user, -delta); err != nil {
-			return err
+		if current.PrivateData.BillingSource != task.PrivateData.BillingSource {
+			return ErrBillingConflict
 		}
-		entry := BillingEntry{EventKey: "task:" + common.GetUUID(), UserID: task.UserId, Kind: "task_adjustment", Quota: delta, WalletDelta: -delta, RequestID: task.TaskID, ModelName: modelName, TokenID: task.PrivateData.TokenId}
-		if err := appendBillingEntry(tx, &user, &entry); err != nil {
-			return err
+		if current.PrivateData.BillingSource == "subscription" {
+			if current.PrivateData.SubscriptionId <= 0 || current.PrivateData.SubscriptionId != task.PrivateData.SubscriptionId {
+				return ErrBillingConflict
+			}
+			if err := applySubscriptionDelta(tx, current.PrivateData.SubscriptionId, delta); err != nil {
+				return err
+			}
+		} else {
+			if err := changeBillingWallet(tx, &user, -delta); err != nil {
+				return err
+			}
+			entry := BillingEntry{EventKey: "task:" + common.GetUUID(), UserID: task.UserId, Kind: "task_adjustment", Quota: delta, WalletDelta: -delta, RequestID: task.TaskID, ModelName: modelName, TokenID: task.PrivateData.TokenId}
+			if err := appendBillingEntry(tx, &user, &entry); err != nil {
+				return err
+			}
 		}
 		if err := tx.Model(&current).Update("quota", target).Error; err != nil {
 			return err

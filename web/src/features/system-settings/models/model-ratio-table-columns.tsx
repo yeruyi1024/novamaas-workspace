@@ -23,6 +23,7 @@ import { StaticRowActions } from '@/components/data-table/static/static-row-acti
 import { StatusBadge } from '@/components/status-badge'
 import { Checkbox } from '@/components/ui/checkbox'
 
+import type { PriceView } from './model-currency'
 import {
   getModeLabel,
   getModeVariant,
@@ -40,6 +41,7 @@ const filterBySelectedValues = (
 }
 
 type BuildModelRatioColumnsOptions = {
+  view?: PriceView
   onDelete: (name: string) => void
   onEdit: (model: ModelRow) => void
   deleteDisabled?: boolean
@@ -50,6 +52,7 @@ export function buildModelRatioColumns({
   onDelete,
   onEdit,
   deleteDisabled,
+  view,
   t,
 }: BuildModelRatioColumnsOptions): ColumnDef<ModelRow>[] {
   return [
@@ -81,27 +84,42 @@ export function buildModelRatioColumns({
       header: ({ column }) => (
         <DataTableColumnHeader column={column} title={t('Model name')} />
       ),
-      cell: ({ row }) => (
-        <div className='flex min-w-0 items-center gap-2 font-medium'>
-          <span className='min-w-0 truncate'>{row.getValue('name')}</span>
-          {row.original.billingMode === 'tiered_expr' && (
-            <StatusBadge
-              label={t('Tiered')}
-              variant='info'
-              copyable={false}
-              className='shrink-0'
-            />
-          )}
-          {row.original.hasConflict && (
-            <StatusBadge
-              label={t('Conflict')}
-              variant='danger'
-              copyable={false}
-              className='shrink-0'
-            />
-          )}
-        </div>
-      ),
+      cell: ({ row, table }) => {
+        const summary = table.getColumn('priceSummary')?.getIsVisible()
+          ? getPriceSummary(row.original, t, view)
+          : null
+        return (
+          <>
+            <div className='flex min-w-0 items-center gap-2 font-medium'>
+              <span className='min-w-0 truncate'>{row.getValue('name')}</span>
+              {row.original.billingMode === 'tiered_expr' && (
+                <StatusBadge
+                  label={t('Tiered')}
+                  variant='info'
+                  copyable={false}
+                  className='shrink-0'
+                />
+              )}
+              {row.original.hasConflict && (
+                <StatusBadge
+                  label={t('Conflict')}
+                  variant='danger'
+                  copyable={false}
+                  className='shrink-0'
+                />
+              )}
+            </div>
+            {summary && (
+              <div
+                title={summary}
+                className='text-muted-foreground mt-0.5 max-w-[calc(100cqw-9rem)] truncate text-xs tabular-nums @min-[852px]/pricing:hidden'
+              >
+                {summary}
+              </div>
+            )}
+          </>
+        )
+      },
       enableHiding: false,
     },
     {
@@ -130,16 +148,16 @@ export function buildModelRatioColumns({
       cell: ({ row }) => (
         <div className='flex min-w-0 flex-col gap-1'>
           <span className='truncate font-medium'>
-            {getPriceSummary(row.original, t)}
+            {getPriceSummary(row.original, t, view)}
           </span>
           <span className='text-muted-foreground truncate text-xs'>
-            {getPriceDetail(row.original, t)}
+            {getPriceDetail(row.original, t, view)}
           </span>
         </div>
       ),
       sortingFn: (rowA, rowB) =>
-        getPriceSummary(rowA.original, t).localeCompare(
-          getPriceSummary(rowB.original, t)
+        getPriceSummary(rowA.original, t, view).localeCompare(
+          getPriceSummary(rowB.original, t, view)
         ),
       meta: { label: t('Price summary') },
     },
