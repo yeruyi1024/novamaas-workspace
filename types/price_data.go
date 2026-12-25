@@ -7,7 +7,15 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+type SaleSnapshot struct {
+	SaleSnapshotVersion int      `json:"sale_snapshot_version,omitempty"`
+	SaleRatioSource     string   `json:"sale_ratio_source,omitempty"`
+	SaleBaseRatio       *float64 `json:"sale_base_ratio,omitempty"`
+	SaleRuleVersion     int64    `json:"sale_rule_version,omitempty"`
+}
+
 type GroupRatioInfo struct {
+	SaleSnapshot
 	GroupRatio        float64
 	GroupSpecialRatio float64
 	HasSpecialRatio   bool

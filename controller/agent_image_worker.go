@@ -16,6 +16,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const agentImageBillingTask = "agent_image_billing_task"
+
 var imageWake = make(chan struct{}, 1)
 
 // The database queue survives server restarts. Never replay an already
@@ -133,8 +135,8 @@ func RunAgentImage(id string) {
 		}
 		common.SetContextKey(c, constant.ContextKeyUsingGroup, group)
 	}, middleware.Distribute(), func(c *gin.Context) {
+		c.Set(agentImageBillingTask, task)
 		Relay(c, types.RelayFormatOpenAIImage)
-		task.ChannelId = common.GetContextKeyInt(c, constant.ContextKeyChannelId)
 	})
 	engine.ServeHTTP(writer, req)
 	var result agentImageResult

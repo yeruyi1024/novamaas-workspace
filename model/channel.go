@@ -484,26 +484,29 @@ func BatchDeleteChannels(ids []int) (int64, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	// 使用事务 分批删除channel表和abilities表
-	tx := DB.Begin()
-	if tx.Error != nil {
-		return 0, tx.Error
-	}
+	var count int64
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var err error
+		count, err = deleteChannelRows(tx, ids)
+		return err
+	})
+	return count, err
+}
+
+func deleteChannelRows(tx *gorm.DB, ids []int) (int64, error) {
 	var deletedCount int64
 	for _, chunk := range lo.Chunk(ids, 200) {
 		result := tx.Where("id in (?)", chunk).Delete(&Channel{})
 		if result.Error != nil {
-			tx.Rollback()
 			return 0, result.Error
 		}
 		deletedCount += result.RowsAffected
-		if err := tx.Where("channel_id in (?)", chunk).Delete(&Ability{}).Error; err != nil {
-			tx.Rollback()
+		if err := expireChannelPrices(tx.Where("channel_id IN ?", chunk)); err != nil {
 			return 0, err
 		}
-	}
-	if err := tx.Commit().Error; err != nil {
-		return 0, err
+		if err := tx.Where("channel_id in (?)", chunk).Delete(&Ability{}).Error; err != nil {
+			return 0, err
+		}
 	}
 	return deletedCount, nil
 }
@@ -596,23 +599,23 @@ func (channel *Channel) update(clearCostDiscount bool) error {
 			}
 		}
 	}
-	var err error
-	if clearCostDiscount {
-		err = DB.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Model(channel).Updates(channel).Error; err != nil {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(channel).Updates(channel).Error; err != nil {
+			return err
+		}
+		if clearCostDiscount {
+			if err := tx.Model(channel).Update("cost_discount", channel.CostDiscount).Error; err != nil {
 				return err
 			}
-			return tx.Model(channel).Update("cost_discount", channel.CostDiscount).Error
-		})
-	} else {
-		err = DB.Model(channel).Updates(channel).Error
-	}
-	if err != nil {
-		return err
-	}
-	DB.Model(channel).First(channel, "id = ?", channel.Id)
-	err = channel.UpdateAbilities(nil)
-	return err
+		}
+		if err := tx.First(channel, channel.Id).Error; err != nil {
+			return err
+		}
+		if err := expireChannelPrices(tx.Where("channel_id = ? AND group_name NOT IN ?", channel.Id, strings.Split(channel.Group, ","))); err != nil {
+			return err
+		}
+		return channel.UpdateAbilities(tx)
+	})
 }
 
 func (channel *Channel) Update() error {
@@ -646,12 +649,7 @@ func (channel *Channel) UpdateBalance(balance float64) {
 }
 
 func (channel *Channel) Delete() error {
-	var err error
-	err = DB.Delete(channel).Error
-	if err != nil {
-		return err
-	}
-	err = channel.DeleteAbilities()
+	_, err := BatchDeleteChannels([]int{channel.Id})
 	return err
 }
 
@@ -883,7 +881,25 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 		updateData.HeaderOverride = headerOverride
 	}
 
-	err := DB.Model(&Channel{}).Where("tag = ?", tag).Updates(updateData).Error
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		q := tx.Model(&Channel{}).Where("tag = ?", tag)
+		if updateData.Group == "" {
+			return q.Updates(updateData).Error
+		}
+		var ids []int
+		if err := lockForUpdate(q).Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		for _, chunk := range lo.Chunk(ids, 200) {
+			if err := tx.Model(&Channel{}).Where("id IN ?", chunk).Updates(updateData).Error; err != nil {
+				return err
+			}
+			if err := expireChannelPrices(tx.Where("channel_id IN ? AND group_name NOT IN ?", chunk, strings.Split(updateData.Group, ","))); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
@@ -921,14 +937,23 @@ func updateChannelUsedQuota(id int, quota int) {
 	}
 }
 
-func DeleteChannelByStatus(status int64) (int64, error) {
-	result := DB.Where("status = ?", status).Delete(&Channel{})
-	return result.RowsAffected, result.Error
+func deleteChannelsByStatus(status ...int64) (int64, error) {
+	var count int64
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var ids []int
+		if err := lockForUpdate(tx.Model(&Channel{})).Where("status IN ?", status).Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		var err error
+		count, err = deleteChannelRows(tx, ids)
+		return err
+	})
+	return count, err
 }
 
+func DeleteChannelByStatus(status int64) (int64, error) { return deleteChannelsByStatus(status) }
 func DeleteDisabledChannel() (int64, error) {
-	result := DB.Where("status = ? or status = ?", common.ChannelStatusAutoDisabled, common.ChannelStatusManuallyDisabled).Delete(&Channel{})
-	return result.RowsAffected, result.Error
+	return deleteChannelsByStatus(common.ChannelStatusAutoDisabled, common.ChannelStatusManuallyDisabled)
 }
 
 func GetPaginatedTags(offset int, limit int) ([]*string, error) {

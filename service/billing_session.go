@@ -153,6 +153,10 @@ func (s *BillingSession) Reserve(targetQuota int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.trusted && s.relayInfo.ForcePreConsume {
+		// Auto may enter a priced group after a trusted first attempt.
+		s.trusted = false
+	}
 	if s.settled || s.refunded || s.trusted || targetQuota <= s.preConsumedQuota {
 		return nil
 	}
@@ -243,18 +247,32 @@ func (s *BillingSession) reserveFunding(delta int) error {
 	switch funding := s.funding.(type) {
 	case *WalletFunding:
 		if funding.operation != nil {
-			if err := model.ResizeBillingReservation(funding.operation.ID, funding.userId, int64(funding.consumed)+int64(delta)); err != nil {
+			resize := model.ResizeBillingReservation
+			if s.relayInfo.ChannelPricing {
+				resize = model.ReserveBillingAttempt
+			}
+			if err := resize(funding.operation.ID, funding.userId, int64(funding.consumed)+int64(delta)); err != nil {
+				if errors.Is(err, model.ErrBillingInsufficientQuota) {
+					return types.NewErrorWithStatusCode(err, types.ErrorCodeInsufficientUserQuota, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+				}
 				return err
 			}
 			funding.consumed += delta
 			return nil
 		}
-		// 与结算补扣（SettleBilling 正差额 → WalletFunding.Settle）语义一致：
-		// 全额无条件扣减，余额不足的部分记为欠费（余额可为负），不中断请求，
-		// 保证日志记录的预扣额度与用户余额的实际变动始终对账一致。
-		// DecreaseUserQuota 仅在数据库错误时失败。
-		if err := model.DecreaseUserQuota(funding.userId, delta, false); err != nil {
+		if !s.relayInfo.ChannelPricing {
+			if err := model.DecreaseUserQuota(funding.userId, delta, false); err != nil {
+				return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+			}
+			funding.consumed += delta
+			return nil
+		}
+		reserved, err := model.TryReserveUserQuota(funding.userId, delta)
+		if err != nil {
 			return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+		}
+		if !reserved {
+			return types.NewErrorWithStatusCode(ErrInsufficientWalletQuota, types.ErrorCodeInsufficientUserQuota, http.StatusForbidden, types.ErrOptionWithSkipRetry())
 		}
 		funding.consumed += delta
 		return nil
@@ -471,4 +489,21 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 		}
 		return session, nil
 	}
+}
+
+// ReserveAttempt always receives the target total. A cheaper retry retains
+// the higher hold until settlement or a single failure refund.
+func ReserveAttempt(c *gin.Context, info *relaycommon.RelayInfo, target int) *types.NewAPIError {
+	if info.Billing == nil {
+		return PreConsumeBilling(c, target, info)
+	}
+	if err := info.Billing.Reserve(target); err != nil {
+		var apiErr *types.NewAPIError
+		if errors.As(err, &apiErr) {
+			return apiErr
+		}
+		return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+	}
+	info.FinalPreConsumedQuota = info.Billing.GetPreConsumedQuota()
+	return nil
 }

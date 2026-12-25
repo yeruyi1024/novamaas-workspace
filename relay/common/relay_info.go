@@ -88,8 +88,10 @@ type RelayInfo struct {
 	CNYQuote      *ratio_setting.CNYQuote
 	CNYFixedUnits decimal.Decimal `json:"-"`
 
-	PricingTime time.Time
-	TimePrice   *billing_setting.TimePrice
+	ChannelPricing bool
+	VideoQuote     *billing_setting.VideoPricingSnapshot
+	PricingTime    time.Time
+	TimePrice      *billing_setting.TimePrice
 
 	TokenId           int
 	TokenKey          string

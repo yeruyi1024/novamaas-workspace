@@ -29,7 +29,7 @@ func TestAgentAvailableModelsAndRelayAccess(t *testing.T) {
 	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","auto":"Auto","vip":"VIP"}`))
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1}`))
 	db := setupModelListControllerTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.Token{}))
+	require.NoError(t, db.AutoMigrate(&model.Token{}, &model.GroupChannelRatio{}))
 	require.NoError(t, db.Create(&model.User{Id: 42, Username: "alice", Group: "default", Status: common.UserStatusEnabled}).Error)
 	require.NoError(t, db.Create(&model.Channel{Id: 1, Type: constant.ChannelTypeOpenAI, Name: "openai", Status: common.ChannelStatusEnabled}).Error)
 	require.NoError(t, db.Create(&model.Channel{Id: 2, Type: constant.ChannelTypeAnthropic, Name: "other", Status: common.ChannelStatusEnabled}).Error)
@@ -145,12 +145,16 @@ func TestAgentPublicPricing(t *testing.T) {
 		{ModelName: "image", QuotaType: 1, ModelPrice: 0.5, EnableGroup: []string{"all"}, SupportedEndpointTypes: []constant.EndpointType{constant.EndpointTypeImageGeneration}},
 		{ModelName: "video", EnableGroup: []string{"default"}, SupportedEndpointTypes: []constant.EndpointType{constant.EndpointTypeOpenAIVideo}},
 	}
-	got := buildAgentPrices(filterPricingByUsableGroups(items, map[string]string{"default": "Default"}), nil)
+	got := buildAgentPrices(filterPricingByUsableGroups(items, map[string]string{"default": "Default"}), nil, nil)
 	require.Len(t, got.Text, 1)
 	assert.Equal(t, "chat", got.Text[0].ModelID)
 	require.Len(t, got.Image, 1)
 	require.NotNil(t, got.Image[0].UnitPriceYuan)
 	assert.Equal(t, 0.5*operation_setting.USDExchangeRate, *got.Image[0].UnitPriceYuan)
+	variable := buildAgentPrices(items, nil, map[string]bool{"image": true})
+	require.Len(t, variable.Image, 1)
+	assert.Nil(t, variable.Image[0].UnitPriceYuan)
+	assert.Equal(t, "call", variable.Image[0].BillingUnit)
 	require.Len(t, got.Video, 1)
 	assert.Nil(t, got.Video[0].UnitPriceYuan)
 	raw, err := common.Marshal(got)

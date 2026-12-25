@@ -193,26 +193,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	relayInfo.SetEstimatePromptTokens(tokens)
 
-	priceData, err := helper.ModelPriceHelper(c, relayInfo, tokens, meta)
-	if err != nil {
-		newAPIError = types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithStatusCode(http.StatusBadRequest))
-		return
-	}
-
-	// common.SetContextKey(c, constant.ContextKeyTokenCountMeta, meta)
-
 	if c.GetString(model.RequestedOutputType) == "image" && c.GetString("agent_session_id") == "background" {
 		relayInfo.ForcePreConsume = true
 	}
-	if priceData.FreeModel {
-		logger.LogInfo(c, fmt.Sprintf("模型 %s 免费，跳过预扣费", relayInfo.OriginModelName))
-	} else {
-		newAPIError = service.PreConsumeBilling(c, priceData.QuotaToPreConsume, relayInfo)
-		if newAPIError != nil {
-			return
-		}
-	}
-
 	defer func() {
 		// Only return quota if downstream failed and quota was actually pre-consumed
 		if newAPIError != nil {
@@ -243,8 +226,27 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			break
 		}
 		addUsedChannel(c, channel.Id)
-		if billingErr := service.PrepareTieredBillingForSelectedGroup(c, relayInfo); billingErr != nil {
-			newAPIError = billingErr
+		ratio, priceErr := helper.ResolveSaleRatio(c, relayInfo, channel.Id)
+		if priceErr != nil {
+			newAPIError = types.NewErrorWithStatusCode(priceErr, types.ErrorCodeModelPriceError, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+			break
+		}
+		if relayInfo.TieredBillingSnapshot != nil {
+			// Keep the original expression and request input across retries.
+			relayInfo.PriceData.GroupRatioInfo = ratio
+			newAPIError = service.PrepareTieredBillingForSelectedGroup(c, relayInfo)
+		} else {
+			price, priceErr := helper.ModelPriceWithRatio(c, relayInfo, tokens, meta, ratio)
+			if priceErr != nil {
+				newAPIError = types.NewErrorWithStatusCode(priceErr, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+				break
+			}
+			newAPIError = nil
+			if !price.FreeModel && (relayInfo.Billing == nil || relayInfo.ChannelPricing) {
+				newAPIError = service.ReserveAttempt(c, relayInfo, price.QuotaToPreConsume)
+			}
+		}
+		if newAPIError != nil {
 			break
 		}
 
@@ -273,6 +275,14 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		if newAPIError == nil {
 			relayInfo.LastError = nil
+			if raw, ok := c.Get(agentImageBillingTask); ok {
+				task := raw.(*model.Task)
+				task.Group = relayInfo.UsingGroup
+				task.ChannelId = channel.Id
+				task.PrivateData.BillingSource = relayInfo.BillingSource
+				task.PrivateData.SubscriptionId = relayInfo.SubscriptionId
+				task.PrivateData.BillingContext = relay.BuildTaskBillingContext(relayInfo)
+			}
 			if c.GetString("agent_session_id") != "" {
 				// A client can disconnect after the terminal SSE event while billing
 				// finishes. For streams, use the scanner outcome, not a late cancellation.
@@ -375,7 +385,7 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 		return nil, types.NewError(fmt.Errorf("分组 %s 下模型 %s 的可用渠道不存在（retry）", selectGroup, info.OriginModelName), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 	}
 
-	info.PriceData.GroupRatioInfo = helper.HandleGroupRatio(c, info)
+	info.UsingGroup = selectGroup
 
 	newAPIError := middleware.SetupContextForSelectedChannel(c, channel, info.OriginModelName)
 	if newAPIError != nil {

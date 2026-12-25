@@ -47,6 +47,7 @@ func setupBGWHCMIntegrationTest(t *testing.T) *gorm.DB {
 		&model.AssetWebhookEndpoint{},
 		&model.AssetWebhookDelivery{},
 		&model.Channel{},
+		&model.GroupChannelRatio{},
 		&model.Ability{},
 		&model.User{},
 		&model.Token{},

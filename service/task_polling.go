@@ -836,6 +836,9 @@ func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor
 }
 
 func settleTaskBillingOnCompleteWithChannel(ctx context.Context, ch *model.Channel, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) {
+	if !verifyTaskSaleSnapshot(ctx, task) {
+		return
+	}
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.VideoBilling != nil {
 		settleVideoPerSecondTask(ctx, ch, task, taskResult)
 		return

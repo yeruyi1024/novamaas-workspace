@@ -218,7 +218,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	} else {
 		priceData, err := helper.ModelPriceHelperPerCall(c, info)
 		if err != nil {
-			return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest)
+			return nil, service.TaskErrorWrapperLocal(err, "model_price_error", http.StatusBadRequest)
 		}
 		info.PriceData = priceData
 
@@ -241,14 +241,12 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	}
 
 	// 7. 预扣费（首次预扣；若跨渠道/分组重试导致所需预扣额升高，追加补扣预留）
-	if info.Billing == nil && !info.PriceData.FreeModel {
+	if !info.PriceData.FreeModel {
 		info.ForcePreConsume = true
-		if apiErr := service.PreConsumeBilling(c, info.PriceData.Quota, info); apiErr != nil {
-			return nil, service.TaskErrorFromAPIError(apiErr)
-		}
-	} else if info.Billing != nil && !info.PriceData.FreeModel && info.PriceData.Quota > info.Billing.GetPreConsumedQuota() {
-		if reserveErr := info.Billing.Reserve(info.PriceData.Quota); reserveErr != nil {
-			return nil, service.TaskErrorWrapperLocal(reserveErr, "insufficient_user_quota", http.StatusForbidden)
+		if apiErr := service.ReserveAttempt(c, info, info.PriceData.Quota); apiErr != nil {
+			taskErr := service.TaskErrorFromAPIError(apiErr)
+			taskErr.SkipRetry = true
+			return nil, taskErr
 		}
 	}
 
@@ -403,8 +401,11 @@ func prepareVideoPerSecondBilling(
 	adaptor channel.TaskAdaptor,
 	modelName string,
 ) *dto.TaskError {
-	snapshot, ok := billing_setting.ResolveVideoPricingSnapshot(modelName)
-	if !ok {
+	if info.VideoQuote == nil {
+		info.VideoQuote, _ = billing_setting.ResolveVideoPricingSnapshot(modelName)
+	}
+	snapshot := info.VideoQuote
+	if snapshot == nil {
 		return service.TaskErrorWrapperLocal(
 			fmt.Errorf("model %q has video_per_second billing enabled without valid pricing configuration", modelName),
 			"video_pricing_not_configured",
@@ -432,7 +433,10 @@ func prepareVideoPerSecondBilling(
 		)
 	}
 
-	groupRatioInfo := helper.HandleGroupRatio(c, info)
+	groupRatioInfo, err := helper.ResolveSaleRatio(c, info, info.GetChannelID())
+	if err != nil {
+		return service.TaskErrorWrapperLocal(err, "pricing_store_error", http.StatusServiceUnavailable)
+	}
 	quota, clamp, err := billing_setting.CalculateVideoPerSecondQuota(
 		estimate.PreConsumeOutputSeconds,
 		estimate.PreConsumeInputSeconds,
@@ -479,6 +483,7 @@ func prepareVideoPerSecondBilling(
 // BuildTaskBillingContext snapshots the billing context from RelayInfo onto a Task.
 func BuildTaskBillingContext(info *relaycommon.RelayInfo) *model.TaskBillingContext {
 	bc := &model.TaskBillingContext{
+		SaleSnapshot:    info.PriceData.GroupRatioInfo.SaleSnapshot,
 		CNYQuote:        info.CNYQuote,
 		ModelPrice:      info.PriceData.ModelPrice,
 		GroupRatio:      info.PriceData.GroupRatioInfo.GroupRatio,

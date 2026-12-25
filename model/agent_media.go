@@ -86,7 +86,7 @@ func ClaimAgentImage(id string) (*Task, *AgentSubmission, error) {
 
 func FinishAgentImage(t *Task) error {
 	return DB.Transaction(func(tx *gorm.DB) error {
-		r := tx.Model(&Task{}).Where("id = ? AND status = ?", t.ID, TaskStatusInProgress).Updates(map[string]any{"status": t.Status, "finish_time": common.GetTimestamp(), "progress": "100%", "fail_reason": t.FailReason, "data": t.Data, "quota": t.Quota, "channel_id": t.ChannelId})
+		r := tx.Model(&Task{}).Where("id = ? AND status = ?", t.ID, TaskStatusInProgress).Updates(map[string]any{"status": t.Status, "finish_time": common.GetTimestamp(), "progress": "100%", "fail_reason": t.FailReason, "data": t.Data, "quota": t.Quota, "channel_id": t.ChannelId, "group": t.Group, "private_data": t.PrivateData})
 		if r.Error != nil {
 			return r.Error
 		}
