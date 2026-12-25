@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -191,6 +192,13 @@ func TestAssetLibraryFrequentDeletesDoNotHitCriticalRateLimit(t *testing.T) {
 	assert.Equal(t, http.StatusOK, send("POST", purgePath, "").Code)
 	assert.Equal(t, http.StatusOK, send("POST", purgePath, "").Code)
 	assert.Equal(t, http.StatusTooManyRequests, send("POST", purgePath, "").Code)
+	// The rejected request is audited asynchronously. Let the write finish
+	// before the next SQLite fixture replaces the shared log database.
+	require.Eventually(t, func() bool {
+		var count int64
+		err := db.Model(&model.Log{}).Where("type = ? AND user_id = ? AND content = ?", model.LogTypeManage, admin.Id, "POST /api/asset-library/admin/users/:id/purge").Count(&count).Error
+		return err == nil && count == 1
+	}, 2*time.Second, 10*time.Millisecond)
 
 	// Confirm the shared IP CriticalRateLimit bucket used by auth refresh was not touched.
 	refreshReq := httptest.NewRequest("POST", "/api/user/auth/refresh", nil)

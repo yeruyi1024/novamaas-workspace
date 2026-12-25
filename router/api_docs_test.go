@@ -34,18 +34,18 @@ func setupDocumentationFixture(t *testing.T) documentationFixture {
 	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.Token{}, &model.Option{}, &model.Log{}))
 	previousDB, previousLogDB := model.DB, model.LOG_DB
-	previousRedis, previousSecret := common.RedisEnabled, common.SessionSecret
+	previousSecret := common.SessionSecret
 	previousMainType, previousLogType := common.MainDatabaseType(), common.LogDatabaseType()
 	common.OptionMapRWMutex.Lock()
 	previousOptions := common.OptionMap
 	common.OptionMap = map[string]string{"HeaderNavModules": `{"docs":true}`}
 	common.OptionMapRWMutex.Unlock()
 	model.DB, model.LOG_DB = db, db
-	common.RedisEnabled, common.SessionSecret = false, "isolated-admin-manual-test"
+	common.SessionSecret = "isolated-admin-manual-test"
 	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
 	t.Cleanup(func() {
 		model.DB, model.LOG_DB = previousDB, previousLogDB
-		common.RedisEnabled, common.SessionSecret = previousRedis, previousSecret
+		common.SessionSecret = previousSecret
 		common.SetDatabaseTypes(previousMainType, previousLogType)
 		common.OptionMapRWMutex.Lock()
 		common.OptionMap = previousOptions
