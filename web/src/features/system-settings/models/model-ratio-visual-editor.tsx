@@ -69,6 +69,7 @@ import {
   type ModelRow,
 } from './model-pricing-snapshots'
 import { buildModelRatioColumns } from './model-ratio-table-columns'
+import { usePriceView } from './pricing-currency-context'
 
 type ModelRatioVisualEditorProps = {
   savedModelPrice: string
@@ -498,15 +499,17 @@ const ModelRatioVisualEditorComponent = forwardRef<
     ]
   )
 
+  const view = usePriceView()
   const columns = useMemo(
     () =>
       buildModelRatioColumns({
+        view,
         onDelete: handleDelete,
         onEdit: handleEdit,
         deleteDisabled: filterMode === 'unset',
         t,
       }),
-    [handleEdit, handleDelete, filterMode, t]
+    [handleEdit, handleDelete, filterMode, t, view]
   )
 
   const ensurePageInRange = useCallback((pageCount: number) => {
@@ -757,12 +760,33 @@ const ModelRatioVisualEditorComponent = forwardRef<
         if (!editorOpen || !editorPanelRef.current) return true
         const data = await editorPanelRef.current.commitDraft()
         if (!data) return false
+        if (!editorPanelRef.current.hasPriceEdits() && editData) {
+          // Saving a schedule must not rewrite the underlying prices or normalize
+          // legacy video aliases simply because a converted preview was open.
+          if (
+            JSON.stringify(editData.timePricing) !==
+            JSON.stringify(data.timePricing)
+          ) {
+            const schedules = safeJsonParse<Record<string, WeeklySchedule>>(
+              timePricing,
+              { fallback: {}, silent: true }
+            )
+            if (data.timePricing) schedules[data.name] = data.timePricing
+            else delete schedules[data.name]
+            onChange(
+              'billing_setting.time_pricing',
+              JSON.stringify(schedules, null, 2)
+            )
+            setEditData({ ...editData, timePricing: data.timePricing })
+          }
+          return true
+        }
         persistPricingData(data)
         setEditData(data)
         return true
       },
     }),
-    [editorOpen, persistPricingData]
+    [editorOpen, persistPricingData, editData, onChange, timePricing]
   )
 
   const hasRows = table.getRowModel().rows.length > 0
@@ -829,7 +853,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
           ) : (
             <DataTableView
               table={table}
-              containerClassName='min-h-0 flex-1 rounded-md'
+              containerClassName='@container/pricing min-h-0 flex-1 rounded-md'
               tableContainerClassName='h-full'
               tableClassName='min-w-[852px] table-fixed'
               tableHeaderClassName='[&_tr]:border-b-0'
@@ -880,7 +904,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
         </div>
 
         <div className='hidden min-h-0 min-w-0 md:block'>
-          {editorOpen ? (
+          {editorOpen && !isMobile ? (
             <ModelPricingEditorPanel
               ref={editorPanelRef}
               editData={editData}

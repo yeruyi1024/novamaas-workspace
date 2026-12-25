@@ -31,36 +31,6 @@ import {
 } from '../components/settings-form-layout'
 import type { PriceCurrency } from './model-currency'
 
-export function ModelCurrencySelect(props: {
-  currency: PriceCurrency
-  onChange: (value: PriceCurrency) => void
-}) {
-  const { t } = useTranslation()
-  return (
-    <div className='space-y-1.5'>
-      <label className='flex items-center gap-3 text-sm font-medium'>
-        {t('Currency')}
-        <select
-          aria-label={t('Currency')}
-          className='bg-background rounded-md border px-2 py-1'
-          value={props.currency}
-          onChange={(e) =>
-            props.onChange(e.target.value === 'CNY' ? 'CNY' : 'USD')
-          }
-        >
-          <option value='USD'>USD ($)</option>
-          <option value='CNY'>CNY (¥)</option>
-        </select>
-      </label>
-      <p className='text-muted-foreground text-xs'>
-        {t(
-          'Changing currency clears draft prices. CNY prices use the platform exchange rate.'
-        )}
-      </p>
-    </div>
-  )
-}
-
 export function PriceInput(props: {
   currency: PriceCurrency
   value: string

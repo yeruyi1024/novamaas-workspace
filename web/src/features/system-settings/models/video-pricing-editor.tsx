@@ -18,12 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
-import {
-  Field,
-  FieldDescription,
-  FieldGroup,
-  FieldLabel,
-} from '@/components/ui/field'
+import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import {
   InputGroup,
   InputGroupAddon,
@@ -242,41 +237,6 @@ export function VideoPricingEditor(props: VideoPricingEditorProps) {
         <div className='text-sm font-medium'>
           {t('Per-second video pricing (output + input reference video)')}
         </div>
-        <label className='mt-2 flex items-center gap-2 text-sm'>
-          {t('Currency')}
-          <select
-            aria-label={t('Currency')}
-            className='bg-background rounded-md border px-2 py-1'
-            value={props.draft.currency ?? 'USD'}
-            disabled={hiddenLegacyTiers.length > 0}
-            onChange={(event) => {
-              const currency = event.target.value === 'CNY' ? 'CNY' : 'USD'
-              const resolutions = { ...props.draft.resolutions }
-              for (const tier of VIDEO_RESOLUTION_TIERS) {
-                resolutions[tier] = {
-                  ...resolutions[tier],
-                  outputPrice: '',
-                  inputVideoPrice: '',
-                }
-              }
-              props.onChange({
-                ...props.draft,
-                currency,
-                resolutions,
-                defaultOutputPrice: '',
-                defaultInputVideoPrice: '',
-              })
-            }}
-          >
-            <option value='USD'>USD ($)</option>
-            <option value='CNY'>CNY (¥)</option>
-          </select>
-        </label>
-        <FieldDescription className='mt-1 text-xs leading-5'>
-          {t(
-            'Changing currency clears the draft rates. Enter the output and reference video prices per second in the selected currency.'
-          )}
-        </FieldDescription>
       </div>
 
       {props.errorMessage && (

@@ -16,46 +16,31 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-const DISPLAY_DECIMALS = 12
-const SNAP_DECIMALS = 8
-const SNAP_EPSILON = 1e-12
+import Decimal from 'decimal.js'
 
-function toNumberOrNull(value: unknown): number | null {
-  if (
-    value === '' ||
-    value === null ||
-    value === undefined ||
-    value === false
-  ) {
-    return null
-  }
-
-  const num = Number(value)
-  return Number.isFinite(num) ? num : null
-}
-
-function roundToDecimals(value: number, decimals: number): number {
-  const factor = 10 ** decimals
-  return Math.round(value * factor) / factor
-}
-
-function snapFloatDrift(value: number): number {
-  const tolerance = Math.max(SNAP_EPSILON, Math.abs(value) * Number.EPSILON * 8)
-
-  for (let decimals = 0; decimals <= SNAP_DECIMALS; decimals += 1) {
-    const rounded = roundToDecimals(value, decimals)
-    if (Math.abs(value - rounded) <= tolerance) {
-      return rounded
-    }
-  }
-
-  return value
-}
-
+// The wire format uses JSON numbers. Avoid arithmetic on rounded display
+// strings, including when a price is too small for a fixed number of decimals.
 export function formatPricingNumber(value: unknown): string {
-  const num = toNumberOrNull(value)
-  if (num === null) return ''
+  if (
+    (typeof value !== 'string' && typeof value !== 'number') ||
+    !String(value).trim() ||
+    !Number.isFinite(Number(value))
+  ) {
+    return ''
+  }
+  return new Decimal(value).toFixed()
+}
 
-  const normalized = snapFloatDrift(num)
-  return Number.parseFloat(normalized.toFixed(DISPLAY_DECIMALS)).toString()
+export function multiplyPrice(
+  value: string | number,
+  factor: string | number
+): string {
+  return new Decimal(value).times(factor).toFixed()
+}
+
+export function dividePrice(
+  value: string | number,
+  divisor: string | number
+): string {
+  return new Decimal(value).div(divisor).toSignificantDigits(17).toFixed()
 }

@@ -65,7 +65,11 @@ import { ScheduleEditor } from '@/components/weekly-schedule'
 import { cn } from '@/lib/utils'
 import { scheduleError, type WeeklySchedule } from '@/lib/weekly-schedule'
 
-import { validBasePrice, type PriceCurrency } from './model-currency'
+import {
+  displayPrice,
+  validBasePrice,
+  type PriceCurrency,
+} from './model-currency'
 import {
   EMPTY_LANE_ENABLED,
   EMPTY_LANE_PRICES,
@@ -73,6 +77,7 @@ import {
   createInitialLaneState,
   createInitialVideoPricingDraft,
   createModelPricingSchema,
+  displayVideoDraft,
   hasValue,
   laneConfigs,
   numericDraftRegex,
@@ -85,12 +90,10 @@ import {
   type PricingMode,
   type VideoPricingDraft,
 } from './model-pricing-core'
-import {
-  ModelCurrencySelect,
-  PriceInput,
-  PriceLane,
-} from './model-pricing-inputs'
-import { formatPricingNumber } from './pricing-format'
+import { PriceInput, PriceLane } from './model-pricing-inputs'
+import { usePriceView } from './pricing-currency-context'
+import { PricingCurrencySwitch } from './pricing-currency-view'
+import { dividePrice } from './pricing-format'
 import { VideoPricingEditor } from './video-pricing-editor'
 
 export type { ModelRatioData } from './model-pricing-core'
@@ -108,9 +111,11 @@ type ModelPricingEditorPanelProps = Omit<
   'open' | 'onOpenChange'
 > & {
   className?: string
+  showCurrencySwitch?: boolean
 }
 
 export type ModelPricingEditorPanelHandle = {
+  hasPriceEdits: () => boolean
   commitDraft: () => Promise<ModelRatioData | null>
 }
 
@@ -140,6 +145,7 @@ export const ModelPricingSheet = forwardRef<
           editData={editData}
           onSave={onSave}
           isSaving={isSaving}
+          showCurrencySwitch
           className='h-full rounded-none border-0'
         />
       </SheetContent>
@@ -151,7 +157,7 @@ export const ModelPricingEditorPanel = forwardRef<
   ModelPricingEditorPanelHandle,
   ModelPricingEditorPanelProps
 >(function ModelPricingEditorPanel(
-  { editData, className, onSave, isSaving },
+  { editData, className, onSave, isSaving, showCurrencySwitch },
   ref
 ) {
   const { t } = useTranslation()
@@ -169,7 +175,9 @@ export const ModelPricingEditorPanel = forwardRef<
     () => createInitialVideoPricingDraft(null)
   )
   const [videoPricingError, setVideoPricingError] = useState('')
-  const [currency, setCurrency] = useState<PriceCurrency>('USD')
+  const view = usePriceView()
+  const [priceEdited, setPriceEdited] = useState(false)
+  const [baseCurrency, setCurrency] = useState<PriceCurrency>('USD')
   const [priceError, setPriceError] = useState(false)
   const [timePricing, setTimePricing] = useState<WeeklySchedule>()
   const [showSchedule, setShowSchedule] = useState(false)
@@ -242,6 +250,7 @@ export const ModelPricingEditorPanel = forwardRef<
     setPromptPrice(nextLaneState.promptPrice)
     setLanePrices(nextLaneState.prices)
     setLaneEnabled(nextLaneState.enabled)
+    setPriceEdited(false)
     setCurrency(editData?.currency ?? 'USD')
     setPriceError(false)
     setTimePricing(editData?.timePricing)
@@ -255,11 +264,48 @@ export const ModelPricingEditorPanel = forwardRef<
     })
   }
 
+  const watchedValues = form.watch()
+  const currency = view?.currency ?? baseCurrency
+  const convert = (value: string) => displayPrice(value, baseCurrency, view)
+  const displayedInput = convert(promptPrice)
+  const displayedFixed = convert(watchedValues.price ?? '')
+  const displayedLanes = { ...lanePrices }
+  for (const { key } of laneConfigs) {
+    displayedLanes[key] = convert(lanePrices[key])
+  }
+  const displayedVideo = displayVideoDraft(videoPricingDraft, view)
+  const videoMode = pricingMode === 'video_per_second'
+  const effectiveCurrency = videoMode ? displayedVideo.currency : currency
+  const saveCurrency = videoMode ? videoPricingDraft.currency : baseCurrency
+  const priceExists = videoMode
+    ? !!editData?.videoPricing
+    : !!(editData?.price || editData?.ratio)
+  const showConversion =
+    effectiveCurrency !== saveCurrency && (priceEdited || priceExists)
+
+  // Changing the view never writes form state. A monetary edit adopts the
+  // displayed denomination for all amounts in this model, exactly once.
+  function beginPriceEdit() {
+    setPriceEdited(true)
+    setPriceError(false)
+    if (baseCurrency === currency) return
+    setCurrency(currency)
+    setPromptPrice(displayedInput)
+    setLanePrices(displayedLanes)
+    setFormValue('price', displayedFixed)
+    setFormValue(
+      'ratio',
+      displayedInput && displayedInput !== '.'
+        ? dividePrice(displayedInput, 2)
+        : ''
+    )
+  }
+
   const deriveLaneRatio = (
     lane: LaneKey,
     price: string,
-    nextPromptPrice = promptPrice,
-    nextLanePrices = lanePrices
+    nextPromptPrice = displayedInput,
+    nextLanePrices = displayedLanes
   ) => {
     const priceNumber = toNumberOrNull(price)
     if (priceNumber === null) return ''
@@ -267,21 +313,21 @@ export const ModelPricingEditorPanel = forwardRef<
     if (lane === 'audioOutput') {
       const audioInputPrice = toNumberOrNull(nextLanePrices.audioInput)
       if (audioInputPrice === null || audioInputPrice === 0) return ''
-      return formatPricingNumber(priceNumber / audioInputPrice)
+      return dividePrice(priceNumber, audioInputPrice)
     }
 
     const inputPrice = toNumberOrNull(nextPromptPrice)
     if (inputPrice === null || inputPrice === 0) return ''
-    return formatPricingNumber(priceNumber / inputPrice)
+    return dividePrice(priceNumber, inputPrice)
   }
 
   const syncLaneRatios = (
-    nextPromptPrice = promptPrice,
-    nextLanePrices = lanePrices,
+    nextPromptPrice = displayedInput,
+    nextLanePrices = displayedLanes,
     nextLaneEnabled = laneEnabled
   ) => {
     const inputPrice = toNumberOrNull(nextPromptPrice)
-    setFormValue('ratio', inputPrice !== null ? String(inputPrice / 2) : '')
+    setFormValue('ratio', inputPrice !== null ? dividePrice(inputPrice, 2) : '')
 
     laneConfigs.forEach(({ key }) => {
       const ratioField = ratioFieldByLane[key]
@@ -303,19 +349,21 @@ export const ModelPricingEditorPanel = forwardRef<
 
   const handlePromptPriceChange = (value: string) => {
     if (!numericDraftRegex.test(value)) return
+    beginPriceEdit()
     setPromptPrice(value)
-    syncLaneRatios(value, lanePrices, laneEnabled)
+    syncLaneRatios(value, displayedLanes, laneEnabled)
   }
 
   const handleLanePriceChange = (lane: LaneKey, value: string) => {
     if (!numericDraftRegex.test(value)) return
-    const nextLanePrices = { ...lanePrices, [lane]: value }
+    beginPriceEdit()
+    const nextLanePrices = { ...displayedLanes, [lane]: value }
     setLanePrices(nextLanePrices)
 
     if (laneEnabled[lane]) {
       setFormValue(
         ratioFieldByLane[lane],
-        deriveLaneRatio(lane, value, promptPrice, nextLanePrices)
+        deriveLaneRatio(lane, value, displayedInput, nextLanePrices)
       )
     }
 
@@ -325,7 +373,7 @@ export const ModelPricingEditorPanel = forwardRef<
         deriveLaneRatio(
           'audioOutput',
           nextLanePrices.audioOutput,
-          promptPrice,
+          displayedInput,
           nextLanePrices
         )
       )
@@ -333,6 +381,7 @@ export const ModelPricingEditorPanel = forwardRef<
   }
 
   const handleLaneToggle = (lane: LaneKey, checked: boolean) => {
+    setPriceEdited(true)
     const nextEnabled = { ...laneEnabled, [lane]: checked }
     let nextPrices = lanePrices
 
@@ -364,33 +413,17 @@ export const ModelPricingEditorPanel = forwardRef<
     setVideoPricingError('')
   }
 
-  const watchedValues = form.watch()
-  const previewRows = useMemo(
-    () =>
-      buildPreviewRows(
-        watchedValues,
-        pricingMode,
-        billingExpr,
-        requestRuleExpr,
-        promptPrice,
-        lanePrices,
-        laneEnabled,
-        t,
-        videoPricingDraft,
-        currency
-      ),
-    [
-      billingExpr,
-      laneEnabled,
-      lanePrices,
-      pricingMode,
-      promptPrice,
-      requestRuleExpr,
-      t,
-      videoPricingDraft,
-      watchedValues,
-      currency,
-    ]
+  const previewRows = buildPreviewRows(
+    { ...watchedValues, price: displayedFixed },
+    pricingMode,
+    billingExpr,
+    requestRuleExpr,
+    displayedInput,
+    displayedLanes,
+    laneEnabled,
+    t,
+    displayedVideo,
+    currency
   )
 
   const warnings = useMemo(() => {
@@ -448,7 +481,7 @@ export const ModelPricingEditorPanel = forwardRef<
       const price =
         pricingMode === 'per-token' ? promptPrice : form.getValues('price')
       const invalid =
-        (currency === 'CNY' || editData?.currency === 'CNY') &&
+        (baseCurrency === 'CNY' || editData?.currency === 'CNY') &&
         (!validBasePrice(price) ||
           (pricingMode === 'per-token' &&
             laneConfigs.some(
@@ -507,7 +540,7 @@ export const ModelPricingEditorPanel = forwardRef<
 
     return true
   }, [
-    currency,
+    baseCurrency,
     editData?.currency,
     timePricing,
     form,
@@ -525,7 +558,7 @@ export const ModelPricingEditorPanel = forwardRef<
         name: values.name.trim(),
         billingMode: pricingMode,
         timePricing,
-        currency,
+        currency: baseCurrency,
         price: pricingMode === 'per-token' ? '' : values.price || '',
         ratio: values.ratio || '',
         cacheRatio: values.cacheRatio || '',
@@ -547,7 +580,7 @@ export const ModelPricingEditorPanel = forwardRef<
       return data
     },
     [
-      currency,
+      baseCurrency,
       billingExpr,
       pricingMode,
       requestRuleExpr,
@@ -559,13 +592,24 @@ export const ModelPricingEditorPanel = forwardRef<
   useImperativeHandle(
     ref,
     () => ({
+      hasPriceEdits: () =>
+        !editData ||
+        priceEdited ||
+        pricingMode !== (editData.billingMode ?? 'per-token'),
       commitDraft: async () => {
         const isValid = await form.trigger()
         if (!isValid || !validatePricingValues()) return null
         return buildSubmitData(form.getValues())
       },
     }),
-    [form, validatePricingValues, buildSubmitData]
+    [
+      form,
+      validatePricingValues,
+      buildSubmitData,
+      editData,
+      priceEdited,
+      pricingMode,
+    ]
   )
 
   const showActions = Boolean(onSave)
@@ -584,7 +628,20 @@ export const ModelPricingEditorPanel = forwardRef<
               {isEditMode ? t('Edit model pricing') : t('Add model pricing')}
             </h3>
           </div>
+          {showCurrencySwitch && <PricingCurrencySwitch />}
         </div>
+        {pricingMode !== 'tiered_expr' && (
+          <p className='text-muted-foreground mt-1 text-xs'>
+            {showConversion
+              ? t(
+                  'Converted from {{source}}. Editing a price saves this model in {{target}}.',
+                  { source: saveCurrency, target: effectiveCurrency }
+                )
+              : t('Prices will be saved in {{currency}}.', {
+                  currency: effectiveCurrency,
+                })}
+          </p>
+        )}
       </div>
 
       <Form {...form}>
@@ -660,25 +717,11 @@ export const ModelPricingEditorPanel = forwardRef<
 
                   {!showSchedule &&
                     (pricingMode === 'per-token' ||
-                      pricingMode === 'per-request') && (
-                      <>
-                        <ModelCurrencySelect
-                          currency={currency}
-                          onChange={(next) => {
-                            setCurrency(next)
-                            setPriceError(false)
-                            setFormValue('price', '')
-                            setPromptPrice('')
-                            setLanePrices({ ...EMPTY_LANE_PRICES })
-                            syncLaneRatios('', EMPTY_LANE_PRICES)
-                          }}
-                        />
-                        {priceError && (
-                          <p role='alert' className='text-destructive text-sm'>
-                            {t('Enter valid prices in the selected currency.')}
-                          </p>
-                        )}
-                      </>
+                      pricingMode === 'per-request') &&
+                    priceError && (
+                      <p role='alert' className='text-destructive text-sm'>
+                        {t('Enter valid prices in the selected currency.')}
+                      </p>
                     )}
                   <TabsContent value='per-token' className='pt-0'>
                     <FieldGroup className='gap-5'>
@@ -686,7 +729,7 @@ export const ModelPricingEditorPanel = forwardRef<
                         <FieldLabel>{t('Input price')}</FieldLabel>
                         <PriceInput
                           currency={currency}
-                          value={promptPrice}
+                          value={displayedInput}
                           placeholder='3'
                           onChange={handlePromptPriceChange}
                         />
@@ -708,7 +751,7 @@ export const ModelPricingEditorPanel = forwardRef<
                               title={t(lane.titleKey)}
                               description={t(lane.descriptionKey)}
                               placeholder={lane.placeholder}
-                              value={lanePrices[lane.key]}
+                              value={displayedLanes[lane.key]}
                               enabled={laneEnabled[lane.key]}
                               disabled={disabled}
                               onEnabledChange={(checked) =>
@@ -742,9 +785,11 @@ export const ModelPricingEditorPanel = forwardRef<
                                     inputMode='decimal'
                                     placeholder='0.01'
                                     {...field}
+                                    value={displayedFixed}
                                     onChange={(event) => {
                                       const value = event.target.value
                                       if (numericDraftRegex.test(value)) {
+                                        beginPriceEdit()
                                         field.onChange(value)
                                       }
                                     }}
@@ -789,9 +834,10 @@ export const ModelPricingEditorPanel = forwardRef<
                   <TabsContent value='video_per_second' className='pt-0'>
                     <VideoPricingEditor
                       modelName={watchedValues.name}
-                      draft={videoPricingDraft}
+                      draft={displayedVideo}
                       errorMessage={videoPricingError}
                       onChange={(next) => {
+                        setPriceEdited(true)
                         setVideoPricingDraft(next)
                         if (videoPricingError) setVideoPricingError('')
                       }}

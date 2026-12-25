@@ -31,8 +31,12 @@ import type {
 } from '@/features/pricing/types'
 import type { WeeklySchedule } from '@/lib/weekly-schedule'
 
-import type { PriceCurrency } from './model-currency'
-import { formatPricingNumber } from './pricing-format'
+import {
+  displayPrice,
+  type PriceView,
+  type PriceCurrency,
+} from './model-currency'
+import { formatPricingNumber, multiplyPrice } from './pricing-format'
 
 export const createModelPricingSchema = (t: (key: string) => string) =>
   z.object({
@@ -192,7 +196,7 @@ export function toNumberOrNull(value: unknown): number | null {
 function ratioToBasePrice(ratio: unknown): string {
   const num = toNumberOrNull(ratio)
   if (num === null) return ''
-  return formatPricingNumber(num * 2)
+  return multiplyPrice(num, 2)
 }
 
 function deriveLanePrice(
@@ -203,7 +207,7 @@ function deriveLanePrice(
   const ratioNumber = toNumberOrNull(ratio)
   const denominatorNumber = toNumberOrNull(denominator)
   if (ratioNumber === null || denominatorNumber === null) return fallback
-  return formatPricingNumber(ratioNumber * denominatorNumber)
+  return multiplyPrice(ratioNumber, denominatorNumber)
 }
 
 export function createInitialLaneState(data?: ModelRatioData | null) {
@@ -299,6 +303,31 @@ export function createInitialVideoPricingDraft(
       ? formatPricingNumber(defaultIn)
       : '',
     resolutions,
+  }
+}
+
+export function displayVideoDraft(
+  draft: VideoPricingDraft,
+  view?: PriceView
+): VideoPricingDraft {
+  const source = draft.currency ?? 'USD'
+  if (!view || view.currency === source) return draft
+  const convert = (price: string) => displayPrice(price, source, view)
+  const resolutions = { ...draft.resolutions }
+  for (const tier of VIDEO_RESOLUTION_TIERS) {
+    const rate = draft.resolutions[tier]
+    resolutions[tier] = {
+      ...rate,
+      outputPrice: convert(rate.outputPrice),
+      inputVideoPrice: convert(rate.inputVideoPrice),
+    }
+  }
+  return {
+    ...draft,
+    currency: view.currency,
+    resolutions,
+    defaultOutputPrice: convert(draft.defaultOutputPrice),
+    defaultInputVideoPrice: convert(draft.defaultInputVideoPrice),
   }
 }
 
