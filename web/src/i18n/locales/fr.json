@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Save the group before managing channel prices.": "Enregistrez le groupe avant de gérer les tarifs des canaux.",
+    "Group default": "Coefficient du groupe",
+    "Customer rates take priority over channel prices.": "Le tarif client est prioritaire sur celui du canal.",
+    "Channel pricing is read-only.": "Tarifs des canaux en lecture seule.",
+    "Inherits group": "Hérité du groupe",
+    "Channel price": "Tarif du canal",
+    "Restore inheritance": "Rétablir le tarif du groupe",
+    "Price changed. Review the latest value before saving again.": "Le tarif a changé. Vérifiez la valeur avant de réessayer.",
+    "Channel multiplier": "Coefficient du canal",
+    "Enter a positive number without rounding.": "Saisissez un nombre positif sans arrondi.",
     "Go to wallet": "Voir le portefeuille",
     "Agent configuration": "Configuration de l’Agent",
     "Current calendar month": "Ce mois",

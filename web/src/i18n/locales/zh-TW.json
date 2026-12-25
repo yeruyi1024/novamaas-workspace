@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Save the group before managing channel prices.": "請先儲存分組，再管理渠道定價。",
+    "Group default": "分組預設倍率",
+    "Customer rates take priority over channel prices.": "客戶專屬倍率優先於渠道定價。",
+    "Channel pricing is read-only.": "渠道定價目前唯讀。",
+    "Inherits group": "繼承分組",
+    "Channel price": "渠道定價",
+    "Restore inheritance": "恢復繼承",
+    "Price changed. Review the latest value before saving again.": "價格已變更，請核對最新值後重新儲存。",
+    "Channel multiplier": "渠道獨立倍率",
+    "Enter a positive number without rounding.": "請輸入大於 0 且能保留精度的數字。",
     "Go to wallet": "前往錢包",
     "Agent configuration": "使用設定",
     "Current calendar month": "本月",

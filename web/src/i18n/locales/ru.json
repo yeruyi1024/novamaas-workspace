@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Save the group before managing channel prices.": "Сначала сохраните группу.",
+    "Group default": "Множитель группы",
+    "Customer rates take priority over channel prices.": "Тариф клиента имеет приоритет над тарифом канала.",
+    "Channel pricing is read-only.": "Цены каналов доступны только для чтения.",
+    "Inherits group": "Из группы",
+    "Channel price": "Тариф канала",
+    "Restore inheritance": "Вернуть тариф группы",
+    "Price changed. Review the latest value before saving again.": "Цена изменилась. Проверьте новое значение перед сохранением.",
+    "Channel multiplier": "Множитель канала",
+    "Enter a positive number without rounding.": "Введите положительное число без округления.",
     "Go to wallet": "Перейти в кошелёк",
     "Agent configuration": "Настройки агента",
     "Current calendar month": "Этот месяц",

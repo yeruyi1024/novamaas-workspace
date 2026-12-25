@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Save the group before managing channel prices.": "Save the group before managing channel prices.",
+    "Group default": "Group default",
+    "Customer rates take priority over channel prices.": "Customer rates take priority over channel prices.",
+    "Channel pricing is read-only.": "Channel pricing is read-only.",
+    "Inherits group": "Inherits group",
+    "Channel price": "Channel price",
+    "Restore inheritance": "Restore inheritance",
+    "Price changed. Review the latest value before saving again.": "Price changed. Review the latest value before saving again.",
+    "Channel multiplier": "Channel multiplier",
+    "Enter a positive number without rounding.": "Enter a positive number without rounding.",
     "Go to wallet": "Go to wallet",
     "Agent configuration": "Agent configuration",
     "Current calendar month": "Current calendar month",

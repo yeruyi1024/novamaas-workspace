@@ -76,8 +76,10 @@ import {
 } from '@/components/ui/sheet'
 
 import { safeJsonParse } from '../utils/json-parser'
+import { ChannelPricing } from './channel-pricing'
 
 type GroupRatioVisualEditorProps = {
+  savedGroupRatio: string
   groupRatio: string
   topupGroupRatio: string
   userUsableGroups: string
@@ -260,6 +262,7 @@ function GroupNameSelect(props: GroupNameSelectProps) {
 }
 
 export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
+  savedGroupRatio,
   groupRatio,
   topupGroupRatio,
   userUsableGroups,
@@ -412,6 +415,10 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
 
       <GroupDetailSheet
         groupName={detailGroup}
+        saved={
+          !!detailGroup &&
+          Object.hasOwn(parseRatioMap(savedGroupRatio), detailGroup)
+        }
         onOpenChange={(open) => {
           if (!open) setDetailGroup(null)
         }}
@@ -1125,6 +1132,7 @@ function GroupOverrideDialog({
 }
 
 type GroupDetailSheetProps = {
+  saved: boolean
   groupName: string | null
   onOpenChange: (open: boolean) => void
   registry: RegistryEntry[]
@@ -1224,7 +1232,9 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
     <Sheet open={name !== null} onOpenChange={props.onOpenChange}>
       <SheetContent
         side='right'
-        className={sideDrawerContentClassName('sm:max-w-lg')}
+        className={sideDrawerContentClassName(
+          'sm:max-w-lg data-nested-dialog-open:invisible'
+        )}
       >
         <SheetHeader className={sideDrawerHeaderClassName()}>
           <SheetTitle>
@@ -1239,7 +1249,17 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
         {detail && (
           <div className={sideDrawerFormClassName('gap-5')}>
             <section className='space-y-2'>
-              <h3 className='text-sm font-semibold'>{t('Overview')}</h3>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <h3 className='text-sm font-semibold'>{t('Overview')}</h3>
+                {name && props.saved && (
+                  <ChannelPricing key={name} group={name} />
+                )}
+              </div>
+              {!props.saved && (
+                <p className='text-muted-foreground text-sm'>
+                  {t('Save the group before managing channel prices.')}
+                </p>
+              )}
               <dl className='space-y-1.5 text-sm'>
                 <div className='flex justify-between'>
                   <dt className='text-muted-foreground'>{t('Ratio')}</dt>

@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Save the group before managing channel prices.": "Hãy lưu nhóm trước khi quản lý giá kênh.",
+    "Group default": "Hệ số mặc định của nhóm",
+    "Customer rates take priority over channel prices.": "Giá riêng của khách hàng được ưu tiên hơn giá kênh.",
+    "Channel pricing is read-only.": "Giá kênh chỉ cho phép đọc.",
+    "Inherits group": "Kế thừa nhóm",
+    "Channel price": "Giá kênh",
+    "Restore inheritance": "Khôi phục kế thừa",
+    "Price changed. Review the latest value before saving again.": "Giá đã thay đổi. Kiểm tra giá mới trước khi lưu lại.",
+    "Channel multiplier": "Hệ số kênh",
+    "Enter a positive number without rounding.": "Nhập số dương không cần làm tròn.",
     "Go to wallet": "Đến ví",
     "Agent configuration": "Cấu hình Agent",
     "Current calendar month": "Tháng này",

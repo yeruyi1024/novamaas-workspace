@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Save the group before managing channel prices.": "先にグループを保存してください。",
+    "Group default": "グループの既定倍率",
+    "Customer rates take priority over channel prices.": "顧客別の倍率が優先されます。",
+    "Channel pricing is read-only.": "チャンネル料金は読み取り専用です。",
+    "Inherits group": "グループから継承",
+    "Channel price": "チャンネル料金",
+    "Restore inheritance": "継承に戻す",
+    "Price changed. Review the latest value before saving again.": "料金が変更されました。最新の値を確認して再保存してください。",
+    "Channel multiplier": "チャンネル倍率",
+    "Enter a positive number without rounding.": "丸めの不要な正の数を入力してください。",
     "Go to wallet": "ウォレットを開く",
     "Agent configuration": "Agent の設定",
     "Current calendar month": "今月",
