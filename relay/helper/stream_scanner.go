@@ -15,6 +15,8 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	moonshotfacade "github.com/QuantumNous/new-api/relay/facade/moonshot"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
@@ -52,9 +54,33 @@ func NewStreamScanner(reader io.Reader) *bufio.Scanner {
 	return scanner
 }
 
-func copyCodexSSEHeaders(c *gin.Context, resp *http.Response) {
+var kimiCacheWriteHeaders = [...]string{"Msh-Usage-Cache-Write-Tokens-5m", "Msh-Usage-Cache-Write-Tokens-1h"}
+
+// IsKimiChatRequest recognizes native Moonshot and OpenAI-compatible Chat
+// requests, including aliases on either side of a channel model mapping.
+func IsKimiChatRequest(info *relaycommon.RelayInfo) bool {
+	if info == nil || info.RelayMode != relayconstant.RelayModeChatCompletions {
+		return false
+	}
+	if moonshotfacade.IsMoonshotModel(info.OriginModelName) {
+		return true
+	}
+	if info.ChannelMeta == nil {
+		return false
+	}
+	return info.ChannelType == constant.ChannelTypeMoonshot || moonshotfacade.IsMoonshotModel(info.UpstreamModelName)
+}
+
+func copySSEHeaders(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) {
 	if c == nil || c.Writer == nil || resp == nil {
 		return
+	}
+	if IsKimiChatRequest(info) {
+		for _, name := range kimiCacheWriteHeaders {
+			if value := resp.Header.Get(name); value != "" {
+				c.Writer.Header().Set(name, value)
+			}
+		}
 	}
 	// codex
 	for _, name := range []string{"X-Reasoning-Included", "X-Codex-Turn-State"} {
@@ -147,7 +173,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	defer cleanup()
 
 	scanner.Split(bufio.ScanLines)
-	copyCodexSSEHeaders(c, resp)
+	copySSEHeaders(c, resp, info)
 	SetEventStreamHeaders(c)
 
 	ctx = context.WithValue(ctx, "stop_chan", stopChan)

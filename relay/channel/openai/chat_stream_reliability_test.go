@@ -87,6 +87,7 @@ func TestChatStreamPartialFailureDoesNotSendSuccessfulTerminal(t *testing.T) {
 func TestChatStreamFailureBeforeOutputRemainsRetryable(t *testing.T) {
 	for _, body := range []string{"", "data: " + streamUsageTextChunk + "\n\n"} {
 		c, w, info, resp := setupResponsesStreamReliabilityTest(t, io.NopCloser(strings.NewReader(body)))
+		resp.Header = http.Header{"Msh-Usage-Cache-Write-Tokens-5m": {"256"}, "Msh-Usage-Cache-Write-Tokens-1h": {"0"}}
 		info.RelayMode = relayconstant.RelayModeChatCompletions
 		info.RelayFormat = types.RelayFormatOpenAI
 		usage, apiErr := OaiStreamHandler(c, info, resp)
@@ -95,6 +96,8 @@ func TestChatStreamFailureBeforeOutputRemainsRetryable(t *testing.T) {
 		assert.Nil(t, usage)
 		assert.Empty(t, w.Body.String())
 		assert.Empty(t, w.Header().Get("Content-Type"))
+		assert.Empty(t, w.Header().Get("Msh-Usage-Cache-Write-Tokens-5m"))
+		assert.Empty(t, w.Header().Get("Msh-Usage-Cache-Write-Tokens-1h"))
 	}
 }
 

@@ -72,6 +72,9 @@ func ResetEventStreamHeaders(c *gin.Context) {
 		return
 	}
 	delete(c.Keys, "event_stream_headers_set")
+	for _, name := range kimiCacheWriteHeaders {
+		c.Writer.Header().Del(name)
+	}
 	for _, name := range []string{"Content-Type", "Cache-Control", "Connection", "Transfer-Encoding", "X-Accel-Buffering"} {
 		c.Writer.Header().Del(name)
 	}
