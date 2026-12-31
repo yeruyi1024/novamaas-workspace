@@ -32,6 +32,7 @@ type streamUsageFixture struct {
 	model       string
 	chunks      []string
 	passthrough bool
+	headers     http.Header
 }
 
 func runStreamUsageFixture(t *testing.T, fixture streamUsageFixture) (*gin.Context, *httptest.ResponseRecorder, *dto.Usage) {
@@ -80,9 +81,13 @@ func runStreamUsageFixture(t *testing.T, fixture streamUsageFixture) (*gin.Conte
 		body.WriteString("data: " + chunk + "\n\n")
 	}
 	body.WriteString("data: [DONE]\n\n")
+	headers := http.Header{"Content-Type": []string{"text/event-stream"}}
+	for k, values := range fixture.headers {
+		headers[k] = values
+	}
 	usage, apiErr := OaiStreamHandler(ctx, info, &http.Response{
 		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Header:     headers,
 		Body:       io.NopCloser(strings.NewReader(body.String())),
 	})
 	require.Nil(t, apiErr)
@@ -216,6 +221,32 @@ func TestOaiStreamHandlerStillEstimatesWhenUsageIsAbsent(t *testing.T) {
 			var final dto.ChatCompletionsStreamResponse
 			require.NoError(t, common.UnmarshalJsonStr(payloads[2], &final))
 			assert.Equal(t, usage, final.Usage)
+		})
+	}
+}
+
+func TestKimiCacheWriteHeadersOnChatStream(t *testing.T) {
+	const short = "Msh-Usage-Cache-Write-Tokens-5m"
+	const long = "Msh-Usage-Cache-Write-Tokens-1h"
+	for _, tc := range []struct {
+		name, model         string
+		upstream            http.Header
+		wantShort, wantLong string
+	}{
+		{"write", "kimi-k3.1-pro", http.Header{short: {"0"}, long: {"1280"}, "Msh-Private": {"internal"}}, "0", "1280"},
+		{"cache hit", "kimi-k3.2-flash", http.Header{short: {"0"}, long: {"0"}}, "0", "0"},
+		{"missing", "kimi-k3", http.Header{short: {"256"}}, "256", ""},
+		{"other model", "gpt-4o", http.Header{short: {"1280"}}, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, recorder, _ := runStreamUsageFixture(t, streamUsageFixture{
+				format: types.RelayFormatOpenAI, channelType: constant.ChannelTypeOpenAI,
+				model: tc.model, headers: tc.upstream, chunks: []string{streamUsageTextChunk, streamUsageEmptyChunk, streamUsageFinalChunk},
+			})
+			headers := recorder.Result().Header
+			assert.Equal(t, tc.wantShort, headers.Get(short))
+			assert.Equal(t, tc.wantLong, headers.Get(long))
+			assert.Empty(t, headers.Get("Msh-Private"))
 		})
 	}
 }
