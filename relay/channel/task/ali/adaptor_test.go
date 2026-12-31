@@ -773,3 +773,30 @@ func TestHappyWanLookupCacheIsolation(t *testing.T) {
 	_, err = FetchDashScopeTask(upstream.URL, "a", "other", "", false)
 	require.Error(t, err)
 }
+
+func TestKling45CompatibleFrameRequest(t *testing.T) {
+	info := testRelayInfo()
+	info.OriginModelName = constant.DashScopeKling45Preview
+	info.UpstreamModelName = info.OriginModelName
+	info.ChannelType = constant.ChannelTypeAli
+	info.MediaPricing = &billing_setting.MediaPricing{Mode: billing_setting.MediaOutput}
+	a := TaskAdaptor{}
+	a.Init(info)
+	for _, seconds := range []string{`"45"`, `46`, `3.5`} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		body := fmt.Sprintf(`{"model":%q,"seconds":%s,"metadata":{"input":{"media":[{"type":"first_frame","url":"https://example.org/first.png"},{"type":"last_frame","url":"https://example.org/last.png"}]}}}`, info.OriginModelName, seconds)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(body))
+		err := a.ValidateRequestAndSetAction(c, info)
+		if seconds != `"45"` {
+			require.NotNil(t, err)
+			continue
+		}
+		require.Nil(t, err)
+		out, buildErr := a.BuildRequestBody(c, info)
+		require.NoError(t, buildErr)
+		raw, readErr := io.ReadAll(out)
+		require.NoError(t, readErr)
+		assert.Equal(t, "last_frame", gjson.GetBytes(raw, "input.media.1.type").String())
+		assert.Equal(t, "45", gjson.GetBytes(raw, "parameters.duration").Raw)
+	}
+}

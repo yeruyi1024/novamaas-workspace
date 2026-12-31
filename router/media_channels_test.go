@@ -1,6 +1,7 @@
 package router
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -430,4 +431,121 @@ func TestKlingOfficialFieldsThroughVideoAPI(t *testing.T) {
 	assert.Equal(t, "completed", gjson.GetBytes(w.Body.Bytes(), "status").String())
 	assert.Equal(t, name, gjson.GetBytes(w.Body.Bytes(), "model").String())
 	assert.NotContains(t, w.Body.String(), "vendor-id")
+}
+
+func TestKling45DraftAndConversion(t *testing.T) {
+	for _, direct := range []bool{true, false} {
+		name := constant.DashScopeKling45Preview
+		if direct {
+			name = constant.Kling45Preview
+		}
+		t.Run(name, func(t *testing.T) {
+			var posts atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodPost {
+					n := posts.Add(1)
+					body, err := io.ReadAll(r.Body)
+					assert.NoError(t, err)
+					if direct {
+						if n == 1 {
+							assert.Equal(t, "/kling/image-to-video/"+name, r.URL.Path)
+							assert.Equal(t, "refer_image", gjson.GetBytes(body, "contents.1.type").String())
+						} else {
+							assert.Equal(t, "/kling/draft-to-video/"+name, r.URL.Path)
+							assert.JSONEq(t, `{"draft_id":"vendor-draft","settings":{"resolution":"1080p"}}`, string(body))
+						}
+						fmt.Fprintf(w, `{"code":0,"data":{"id":"job-%d","status":"submitted"}}`, n)
+					} else {
+						assert.Equal(t, constant.DashScopeVideoPath, r.URL.Path)
+						if n == 1 {
+							assert.Equal(t, "480p", gjson.GetBytes(body, "parameters.resolution").String())
+							assert.Equal(t, "false", gjson.GetBytes(body, "parameters.watermark").Raw)
+						} else {
+							assert.Equal(t, "vendor-draft", gjson.GetBytes(body, "input.draft_id").String())
+							assert.False(t, gjson.GetBytes(body, "parameters.duration").Exists())
+						}
+						fmt.Fprintf(w, `{"output":{"task_id":"job-%d","task_status":"PENDING"}}`, n)
+					}
+					return
+				}
+				if direct {
+					extra := `"resolution":"1080p"`
+					if posts.Load() == 1 {
+						extra = `"id":"vendor-draft","expires_at":4102444800000`
+					}
+					fmt.Fprintf(w, `{"code":0,"data":[{"id":%q,"status":"succeeded","outputs":[{"type":"video","url":"https://example.org/out.mp4","duration":"35.04",%s}],"usage":{"input_duration":"0","output_duration":"35"}}]}`, r.URL.Query().Get("task_ids"), extra)
+				} else {
+					extra, sr := "", "1080"
+					if posts.Load() == 1 {
+						extra, sr = `,"id":"vendor-draft"`, "480"
+					}
+					fmt.Fprintf(w, `{"output":{"task_id":%q,"task_status":"SUCCEEDED","video_url":"https://example.org/out.mp4"%s},"usage":{"SR":%q,"duration":35,"output_video_duration":35,"input_video_duration":0,"audio":true,"video_count":1}}`, strings.TrimPrefix(r.URL.Path, constant.DashScopeTasksPath), extra, sr)
+				}
+			}))
+			defer upstream.Close()
+			engine := dashScopeTestRouter(t, upstream.URL)
+			ch := model.Channel{Type: constant.ChannelTypeAli, Name: "preview", Key: "sk-bridge", BaseURL: &upstream.URL, Models: name, Group: "default", Status: common.ChannelStatusEnabled}
+			path, query, idField, draftField := constant.DashScopeVideoPath, constant.DashScopeTasksPath, "output.task_id", "output.id"
+			create := `{"model":"` + name + `","input":{"prompt":"waves"},"parameters":{"resolution":"480p","watermark":false}}`
+			if direct {
+				ch.Type = constant.ChannelTypeKling
+				path, query, idField, draftField = "/v1/videos", "/kling/tasks?task_ids=", "id", "data.0.outputs.0.id"
+				create = `{"model":"` + name + `","contents":[{"type":"prompt","text":"move @a"},{"type":"refer_image","id":"a","url":"https://example.org/in.png"}],"settings":{"resolution":"480p"}}`
+			}
+			require.NoError(t, ch.Insert())
+			setMediaTaskPrice(t, name, b.MediaPricing{Currency: "USD", Mode: b.MediaOutput, Rates: []b.MediaRate{{Resolution: "480P", Price: "0.1"}, {Resolution: "1080P", Price: "0.3"}}})
+			w := submitMediaTask(t, engine, path, create, 200)
+			id := gjson.GetBytes(w.Body.Bytes(), idField).String()
+			require.NotEmpty(t, id)
+			if !direct {
+				read := httptest.NewRequest("GET", query+id, nil)
+				read.Header.Set("Authorization", "Bearer fixtureowner")
+				w = httptest.NewRecorder()
+				engine.ServeHTTP(w, read)
+				require.Equal(t, 200, w.Code, w.Body.String())
+				require.Equal(t, "PENDING", gjson.GetBytes(w.Body.Bytes(), "output.task_status").String())
+			}
+			service.RunTaskPollingOnce(t.Context(), nil)
+			var task model.Task
+			err := model.DB.Where("task_id = ?", id).First(&task).Error
+			require.NoError(t, err)
+			assert.NotContains(t, string(task.Data), "vendor-draft")
+			require.NotNil(t, task.PrivateData.Draft)
+			require.Equal(t, "settled", task.PrivateData.BillingContext.MediaBilling.Status)
+			assert.Equal(t, 45.0, task.PrivateData.BillingContext.MediaBilling.Reserved.OutputSeconds)
+			assert.Equal(t, 1750000, task.Quota)
+			read := httptest.NewRequest("GET", query+id, nil)
+			read.Header.Set("Authorization", "Bearer fixtureowner")
+			w = httptest.NewRecorder()
+			engine.ServeHTTP(w, read)
+			require.Equal(t, 200, w.Code, w.Body.String())
+			require.Equal(t, id, gjson.GetBytes(w.Body.Bytes(), draftField).String(), w.Body.String())
+			assert.NotContains(t, w.Body.String(), "vendor-draft")
+			convert := `{"model":"` + name + `","input":{"draft_id":"` + id + `"}}`
+			if direct {
+				path = "/draft-to-video/" + name
+				convert = `{"draft_id":"` + id + `","settings":{"resolution":"1080p"}}`
+			}
+			other := httptest.NewRequest("POST", path, strings.NewReader(convert))
+			other.Header.Set("Authorization", "Bearer fixtureother")
+			other.Header.Set("Content-Type", "application/json")
+			other.Header.Set("X-DashScope-Async", "enable")
+			w = httptest.NewRecorder()
+			engine.ServeHTTP(w, other)
+			require.Equal(t, 400, w.Code, w.Body.String())
+			submitMediaTask(t, engine, path, convert, 200)
+			service.RunTaskPollingOnce(t.Context(), nil)
+			var final model.Task
+			require.NoError(t, model.DB.Last(&final).Error)
+			require.Equal(t, "settled", final.PrivateData.BillingContext.MediaBilling.Status)
+			assert.Equal(t, 35.0, final.PrivateData.BillingContext.MediaBilling.Reserved.OutputSeconds)
+			assert.Equal(t, 5250000, final.Quota)
+			assert.Nil(t, final.PrivateData.Draft)
+			task.PrivateData.Draft.ExpiresAt = 1
+			require.NoError(t, model.DB.Model(&task).Update("private_data", task.PrivateData).Error)
+			submitMediaTask(t, engine, path, convert, 400)
+			assert.EqualValues(t, 2, posts.Load())
+		})
+	}
 }

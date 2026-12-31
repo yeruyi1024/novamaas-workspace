@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -95,7 +96,14 @@ func Distribute() func(c *gin.Context) {
 					}
 				}
 
-				if preferredChannelID, found := service.GetPreferredChannelByAffinity(c, modelRequest.Model, usingGroup); found {
+				// A conversion must reach the draft's provider account. Keep normal
+				// group, model and availability checks for this preference.
+				preferredChannelID := c.GetInt("video_draft_channel")
+				found := preferredChannelID != 0
+				if !found {
+					preferredChannelID, found = service.GetPreferredChannelByAffinity(c, modelRequest.Model, usingGroup)
+				}
+				if found {
 					affinityUsable := false
 					preferred, err := model.CacheGetChannel(preferredChannelID)
 					if err == nil && preferred != nil && preferred.Status == common.ChannelStatusEnabled &&
@@ -255,6 +263,15 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 	if c.Request.URL.Path == constant.DashScopeVideoPath {
 		model = dashScopeRoutingModel(c, model, gjson.GetBytes(requestBody, "parameters.resolution").String())
 	}
+	path := c.Request.URL.Path
+	if (path == constant.DashScopeVideoPath || path == "/v1/videos" || path == "/v1/video/generations") && bytes.Contains(requestBody, []byte(`"draft_id"`)) {
+		for _, key := range []string{"draft_id", "input.draft_id", "metadata.draft_id", "metadata.input.draft_id"} {
+			if id := gjson.GetBytes(requestBody, key).String(); id != "" {
+				preferDraftChannel(c, model, id)
+				break
+			}
+		}
+	}
 	if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
 		return nil, seekErr
 	}
@@ -264,6 +281,13 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 		Model: model,
 		Group: group,
 	}, nil
+}
+
+func preferDraftChannel(c *gin.Context, name, id string) {
+	task, exists, err := model.GetByTaskId(c.GetInt("id"), id)
+	if err == nil && exists && task.PrivateData.Draft != nil && task.Properties.OriginModelName == name {
+		c.Set("video_draft_channel", task.ChannelId)
+	}
 }
 
 func getJSONStringValue(result gjson.Result, field string) (string, error) {
@@ -362,9 +386,18 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 		if _, ok := c.Get("relay_mode"); !ok {
 			c.Set("relay_mode", relayMode)
 		}
-	} else if _, pathModel, ok := constant.ParseKling4NativeSubmitPath(c.Request.URL.Path); ok {
+	} else if endpoint, pathModel, ok := constant.ParseKling4NativeSubmitPath(c.Request.URL.Path); ok {
 		if c.Request.Method == http.MethodPost {
 			modelRequest.Model = pathModel
+			if endpoint == constant.Kling4EndpointDraftToVideo {
+				var draft struct {
+					ID string `json:"draft_id"`
+				}
+				if err := common.UnmarshalBodyReusable(c, &draft); err != nil {
+					return nil, false, err
+				}
+				preferDraftChannel(c, pathModel, draft.ID)
+			}
 			c.Set("relay_mode", relayconstant.RelayModeVideoSubmit)
 		} else {
 			shouldSelectChannel = false

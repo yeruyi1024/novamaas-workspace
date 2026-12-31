@@ -970,7 +970,15 @@ func (t *TaskSubmitReq) UnmarshalMetadata(v any) error {
 	return nil
 }
 
+// VideoDraft is only stored in task private data. Clients reuse the public task ID.
+type VideoDraft struct {
+	ID        string `json:"id"`
+	ExpiresAt int64  `json:"expires_at,omitempty"` // Unix milliseconds
+}
+
 type TaskVideoUsage struct {
+	Draft *VideoDraft `json:"-"`
+
 	BillableOutputSeconds float64 `json:"billable_output_seconds,omitempty"`
 	DerivedOutput         bool    `json:"-"`
 	Unverified            bool    `json:"-"`

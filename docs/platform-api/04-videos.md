@@ -575,3 +575,21 @@ curl --fail-with-body --request POST 'https://gateway.ai.shilijia.xyz/omni-video
 curl --fail-with-body --request GET 'https://gateway.ai.shilijia.xyz/tasks?task_ids=task_xxxx' \
   --header 'Authorization: Bearer YOUR_API_KEY'
 ```
+
+## 五、Kling 4.5 Preview
+
+在「模型价格」选择视频按秒、按输出时长，分别设置 480P 样片与 1080P 正片单价。每次提交独立计费。下表列出上游模型名，使用公开别名时需在渠道设置模型映射。样片和转正请使用相同的公开模型名。
+
+| 渠道 | 上游模型 | 提交与查询 |
+| --- | --- | --- |
+| 可灵 | `kling-4.5-preview` | `POST /text-to-video/{model}`、`/image-to-video/{model}`、`/draft-to-video/{model}`，可加 `/kling` 前缀。查询 `GET /tasks?task_ids={id}` |
+| 百炼 | `kling/kling-v4.5-preview-video-generation` | `POST /api/v1/services/aigc/video-generation/video-synthesis`，带 `X-DashScope-Async: enable`。查询 `GET /api/v1/tasks/{id}` |
+
+两个渠道均支持文生、首帧及首尾帧生成，时长 3～45 秒，SDR、有声。未传时长时，提示词也能决定时长，因此按 45 秒预扣。可灵以 `usage.output_duration` 结算，文件时长仅供展示。百炼使用 `usage.output_video_duration` 核对 `usage.duration`。可灵原生还可在图生视频接口使用最多 9 个带独立 `id` 的 `refer_image`，不能混用首尾帧。详见[可灵图生视频](https://kling.ai/document-api/api/video/4-5-preview/image-to-video)和[百炼可灵](https://help.aliyun.com/zh/model-studio/kling-video-generation-api-reference/)。
+
+| 操作 | 可灵请求体 | 百炼请求体 |
+| --- | --- | --- |
+| 生成样片 | `{"prompt":"海浪","settings":{"resolution":"480p","duration":10}}` | `{"model":"kling/kling-v4.5-preview-video-generation","input":{"prompt":"海浪"},"parameters":{"resolution":"480p","duration":10}}` |
+| 转正片 | `{"draft_id":"task_xxx","settings":{"resolution":"1080p"}}` | `{"model":"kling/kling-v4.5-preview-video-generation","input":{"draft_id":"task_xxx"}}` |
+
+查询样片成功后，取可灵的 `data[0].outputs[0].id` 或百炼的 `output.id` 作为 `draft_id`。通用 `/v1/videos` 入口可在请求体顶层指定 `model`，查询时读取 `metadata.draft_id`。网关使用平台任务 ID 关联已结算样片，校验用户、模型、渠道、密钥与有效期。转正沿用样片时长，不能修改素材、提示词或比例。有效期通常为 14 天，按[可灵返回的到期时间](https://kling.ai/document-api/api/video/4-5-preview/draft-to-video)优先判断。直接生成 1080P 可省略分辨率，无需先生成样片。

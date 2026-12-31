@@ -868,7 +868,7 @@ func aliLastFrame(task *model.Task) string {
 // 仅当渠道类型支持实时查询时触发；其他渠道或出错时返回 nil。
 // 当非 OpenAI Video API 时，还会构建自定义格式的响应体。
 func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
-	if task.Platform == constant.TaskPlatformDashScope {
+	if task.Platform == constant.TaskPlatformDashScope || task.IsDashScopeDraft() {
 		return nil
 	}
 	dashScope := task.UsesDashScopeVideo()

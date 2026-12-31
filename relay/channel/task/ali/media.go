@@ -28,10 +28,10 @@ func (a *TaskAdaptor) wanReservation(c *gin.Context, info *relaycommon.RelayInfo
 		if err := common.Unmarshal(body, &sent); err != nil {
 			return empty, err
 		}
-		if sent.Model != info.UpstreamModelName {
+		if sent.Model != info.UpstreamModelName || sent.Input.DraftID != a.kling.Input.DraftID {
 			return empty, fmt.Errorf("inconsistent outbound Kling model")
 		}
-		return sent.reservation()
+		return sent.reservation(a.draftSeconds)
 	}
 	var sent wan3VideoRequest
 	if err := common.Unmarshal(body, &sent); err != nil {

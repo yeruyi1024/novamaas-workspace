@@ -78,6 +78,9 @@ type AliVideoResponse struct {
 
 // AliVideoOutput 输出信息
 type AliVideoOutput struct {
+	ID                string `json:"id,omitempty"`
+	WatermarkVideoURL string `json:"watermark_video_url,omitempty"`
+
 	TaskID        string `json:"task_id"`
 	TaskStatus    string `json:"task_status"`
 	SubmitTime    string `json:"submit_time,omitempty"`
@@ -169,6 +172,7 @@ type TaskAdaptor struct {
 	apiKey             string
 	baseURL            string
 	kling              *klingRequest
+	draftSeconds       float64
 	wan3Request        *wan3VideoRequest
 	wan3Parsed         *wan3common.ParsedRequest
 	ossResourceResolve bool
@@ -195,8 +199,8 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	a.wan3Request = nil
 	a.wan3Parsed = nil
 	a.ossResourceResolve = false
-	if info.MediaPricing != nil && info.MediaPricing.Mode == billing_setting.MediaBilled {
-		return a.validateKling(c, info)
+	if err := a.tryKling(c, info); err != nil || a.kling != nil {
+		return err
 	}
 	var req relaycommon.TaskSubmitReq
 	if err := common.UnmarshalBodyReusable(c, &req); err != nil {
@@ -844,6 +848,12 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 
 	// 设置视频URL（核心字段）
 	openAIResp.SetMetadata("url", aliResp.Output.VideoURL)
+	if task.PrivateData.Draft != nil {
+		openAIResp.SetMetadata("draft_id", task.TaskID)
+	}
+	if aliResp.Output.WatermarkVideoURL != "" {
+		openAIResp.SetMetadata("watermark_video_url", aliResp.Output.WatermarkVideoURL)
+	}
 	if usage := PublicVideoUsage(&aliResp); usage != nil {
 		openAIResp.SetDurationSeconds(usage.OutputVideoDuration)
 		if task.UsesDashScopeVideo() {
@@ -968,6 +978,9 @@ func extractAliVideoUsage(resp *AliVideoResponse) *relaycommon.TaskVideoUsage {
 		}
 	}
 	if u := resp.Usage; u != nil {
+		if resp.Output.ID != "" && vu.Resolution == "480P" {
+			vu.Draft = &relaycommon.VideoDraft{ID: resp.Output.ID}
+		}
 		if u.SR != 0 && billing_setting.VideoSR(vu.Resolution) != int(u.SR) {
 			vu.Unverified = true
 		}

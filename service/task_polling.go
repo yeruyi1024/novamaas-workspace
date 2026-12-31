@@ -658,7 +658,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	if sanitizer, ok := adaptor.(taskDataSanitizer); ok {
 		task.Data = sanitizer.SanitizeTaskData(task.TaskID, responseBody)
 	} else {
-		task.Data = redactVideoResponseBody(responseBody)
+		task.Data = redactVideoResponseBody(responseBody, task.TaskID, taskResult.VideoUsage)
 	}
 
 	if !dashScope {
@@ -819,10 +819,30 @@ func sanitizeBGWHCMPollHistoryBody(sanitized []byte) []byte {
 	return out
 }
 
-func redactVideoResponseBody(body []byte) []byte {
+func redactVideoResponseBody(body []byte, publicID string, usage *relaycommon.TaskVideoUsage) []byte {
 	var m map[string]any
 	if err := common.Unmarshal(body, &m); err != nil {
 		return body
+	}
+	if usage != nil && usage.Draft != nil {
+		// The raw vendor handle is kept in private_data only. Native and
+		// compatible clients use the same public task ID for conversion.
+		if output, ok := m["output"].(map[string]any); ok && output["id"] == usage.Draft.ID {
+			output["id"] = publicID
+		}
+		entries, ok := m["data"].([]any)
+		if !ok {
+			entries = []any{m["data"]}
+		}
+		for _, item := range entries {
+			entry, _ := item.(map[string]any)
+			outputs, _ := entry["outputs"].([]any)
+			for _, output := range outputs {
+				if video, ok := output.(map[string]any); ok && video["id"] == usage.Draft.ID {
+					video["id"] = publicID
+				}
+			}
+		}
 	}
 	resp, _ := m["response"].(map[string]any)
 	if resp != nil {

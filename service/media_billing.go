@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -50,22 +51,30 @@ func settleMediaTask(ctx context.Context, ch *model.Channel, task *model.Task, r
 		return
 	}
 	v := result.VideoUsage
+	preview := task.Properties.UpstreamModelName == constant.Kling45Preview || task.Properties.UpstreamModelName == constant.DashScopeKling45Preview
 	if ch != nil && ch.Type == constant.ChannelTypeKling {
-		if v.BillableOutputSeconds == 0 || !v.HasOutputDuration || s.Reserved.Reference != nil && *s.Reserved.Reference && !v.HasInputDuration {
+		missingInput := s.Reserved.Reference != nil && *s.Reserved.Reference && !v.HasInputDuration
+		if v.BillableOutputSeconds == 0 || !v.HasOutputDuration || missingInput {
 			logger.LogError(ctx, "missing Kling billing evidence: "+task.TaskID)
 			return
 		}
 		// Official task queries need not echo settings. Verify resolution from
 		// the delivered file. Dynamic range is controlled by the submitted settings.
+		if preview && v.Resolution == "" && v.Draft != nil {
+			v.Resolution = "480P"
+		}
 		if v.Resolution == "" {
 			if probe, err := probeDeliveredTaskVideo(ctx, ch, task, result); err == nil {
 				v.Resolution, _ = b.ResolutionFromDimensions(probe.Width, probe.Height)
 			}
 		}
+		if !preview && (v.BillableOutputSeconds > 30 || v.Resolution == "480P") {
+			logger.LogError(ctx, "unexpected Kling 4.0 output: "+task.TaskID)
+			return
+		}
 		if v.HDR == nil {
 			v.HDR = s.Reserved.HDR
 		}
-
 	}
 	if v.Unverified || s.Reserved.Resolution != "" && v.Resolution == "" || v.Resolution == "4K" && s.Reserved.HDR != nil && v.HDR == nil {
 		logger.LogError(ctx, "unverified video specifications: "+task.TaskID)
@@ -118,6 +127,11 @@ func settleMediaTask(ctx context.Context, ch *model.Channel, task *model.Task, r
 			return
 		}
 	}
+	if preview && (u.Resolution != s.Reserved.Resolution || !(u.OutputSeconds >= 3 && u.OutputSeconds <= constant.Kling45MaxSeconds) ||
+		u.Audio != nil && !*u.Audio || u.HDR != nil && *u.HDR || v.Draft != nil && u.Resolution != "480P") {
+		logger.LogError(ctx, "conflicting Kling 4.5 usage: "+task.TaskID)
+		return
+	}
 	if s.Pricing.Mode != b.MediaBilled {
 		u.BilledSeconds = 0
 	}
@@ -129,6 +143,12 @@ func settleMediaTask(ctx context.Context, ch *model.Channel, task *model.Task, r
 	if err != nil {
 		logger.LogError(ctx, fmt.Sprintf("media settlement requires review task=%s: %v", task.TaskID, err))
 		return
+	}
+	if preview && u.Resolution == "480P" && v.Draft != nil {
+		if v.Draft.ExpiresAt == 0 {
+			v.Draft.ExpiresAt = time.Unix(task.FinishTime, 0).Add(14 * 24 * time.Hour).UnixMilli()
+		}
+		task.PrivateData.Draft = v.Draft
 	}
 	s.Status = "settled"
 }

@@ -8,10 +8,13 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	taskdto "github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
+	b "github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 // DashScope Kling 4 reports billable duration. No fields from the direct
@@ -19,10 +22,13 @@ import (
 type klingRequest struct {
 	Model string `json:"model"`
 	Input struct {
-		Prompt string          `json:"prompt,omitempty"`
-		Media  []AliVideoMedia `json:"media,omitempty"`
+		DraftID string          `json:"draft_id,omitempty"`
+		Prompt  string          `json:"prompt,omitempty"`
+		Media   []AliVideoMedia `json:"media,omitempty"`
 	} `json:"input"`
 	Parameters struct {
+		Resolution        string `json:"resolution,omitempty"`
+		DynamicRange      string `json:"dynamic_range,omitempty"`
 		Mode              string `json:"mode,omitempty"`
 		Duration          *int   `json:"duration,omitempty"`
 		AspectRatio       string `json:"aspect_ratio,omitempty"`
@@ -32,13 +38,21 @@ type klingRequest struct {
 	} `json:"parameters"`
 }
 
-func (a *TaskAdaptor) validateKling(c *gin.Context, info *relaycommon.RelayInfo) *taskdto.TaskError {
+func (a *TaskAdaptor) tryKling(c *gin.Context, info *relaycommon.RelayInfo) *taskdto.TaskError {
+	a.kling = nil
+	a.draftSeconds = 0
+	if info.MediaPricing == nil || info.MediaPricing.Mode != b.MediaBilled && info.MediaPricing.Mode != b.MediaOutput {
+		return nil
+	}
 	mapped := *info
 	meta := *info.ChannelMeta
 	mapped.ChannelMeta = &meta
 	mapped.UpstreamModelName = info.OriginModelName
 	if err := helper.ModelMappedHelper(c, &mapped, nil); err != nil {
 		return service.TaskErrorWrapperLocal(err, "model_mapping_failed", 400)
+	}
+	if info.MediaPricing.Mode == b.MediaOutput && mapped.UpstreamModelName != constant.DashScopeKling45Preview {
+		return nil
 	}
 	storage, err := common.GetBodyStorage(c)
 	if err != nil {
@@ -56,17 +70,39 @@ func (a *TaskAdaptor) validateKling(c *gin.Context, info *relaycommon.RelayInfo)
 		info.ParamOverrideAudit = mapped.ParamOverrideAudit
 	}
 	var req klingRequest
-	if c.Request.URL.Path != constant.DashScopeVideoPath {
+	if c.Request.URL.Path != constant.DashScopeVideoPath && !gjson.GetBytes(body, "input").Exists() {
 		var compat struct {
-			Model    string          `json:"model"`
-			Prompt   string          `json:"prompt"`
-			Metadata json.RawMessage `json:"metadata"`
+			Model      string          `json:"model"`
+			Prompt     string          `json:"prompt"`
+			Metadata   json.RawMessage `json:"metadata"`
+			Seconds    *json.Number    `json:"seconds"`
+			Resolution string          `json:"resolution"`
+			DraftID    string          `json:"draft_id"`
 		}
 		if err := common.UnmarshalStrict(body, &compat); err != nil {
 			return service.TaskErrorWrapperLocal(err, "invalid_request", 400)
 		}
-		if err := common.UnmarshalStrict(compat.Metadata, &req); err != nil {
-			return service.TaskErrorWrapperLocal(err, "invalid_metadata", 400)
+		if len(compat.Metadata) != 0 {
+			if err := common.UnmarshalStrict(compat.Metadata, &req); err != nil {
+				return service.TaskErrorWrapperLocal(err, "invalid_metadata", 400)
+			}
+		}
+		if compat.Seconds != nil {
+			if req.Parameters.Duration != nil {
+				return service.TaskErrorWrapperLocal(fmt.Errorf("duplicate duration"), "invalid_request", 400)
+			}
+			value, err := compat.Seconds.Int64()
+			if err != nil || value < 3 || value > constant.Kling45MaxSeconds {
+				return service.TaskErrorWrapperLocal(fmt.Errorf("invalid duration"), "invalid_request", 400)
+			}
+			req.Parameters.Duration = common.GetPointer(int(value))
+		}
+		if compat.Resolution != "" || compat.DraftID != "" {
+			if req.Parameters.Resolution != "" && compat.Resolution != "" || req.Input.DraftID != "" && compat.DraftID != "" {
+				return service.TaskErrorWrapperLocal(fmt.Errorf("duplicate resolution or draft_id"), "invalid_request", 400)
+			}
+			req.Parameters.Resolution = firstNonEmpty(compat.Resolution, req.Parameters.Resolution)
+			req.Input.DraftID = firstNonEmpty(compat.DraftID, req.Input.DraftID)
 		}
 		req.Model = compat.Model
 		if compat.Prompt != "" {
@@ -79,7 +115,14 @@ func (a *TaskAdaptor) validateKling(c *gin.Context, info *relaycommon.RelayInfo)
 		return service.TaskErrorWrapperLocal(fmt.Errorf("invalid DashScope Kling channel or model"), "invalid_request", 400)
 	}
 	req.Model = mapped.UpstreamModelName
-	if _, err := req.reservation(); err != nil {
+	if req.Input.DraftID != "" && req.Model == constant.DashScopeKling45Preview {
+		id, seconds, err := taskcommon.ResolveKlingDraft(c, info, req.Model, req.Input.DraftID)
+		if err != nil {
+			return service.TaskErrorWrapperLocal(err, "invalid_draft", 400)
+		}
+		req.Input.DraftID, a.draftSeconds, a.apiKey = id, seconds, info.ApiKey
+	}
+	if _, err := req.reservation(a.draftSeconds); err != nil {
 		return service.TaskErrorWrapperLocal(err, "invalid_request", 400)
 	}
 	a.kling = &req
@@ -87,8 +130,14 @@ func (a *TaskAdaptor) validateKling(c *gin.Context, info *relaycommon.RelayInfo)
 	return nil
 }
 
-func (r klingRequest) reservation() (relaycommon.MediaUsage, error) {
+func (r klingRequest) reservation(draftSeconds float64) (relaycommon.MediaUsage, error) {
 	var empty relaycommon.MediaUsage
+	if r.Model == constant.DashScopeKling45Preview {
+		return r.previewReservation(draftSeconds)
+	}
+	if r.Input.DraftID != "" || r.Parameters.Resolution != "" || r.Parameters.DynamicRange != "" {
+		return empty, fmt.Errorf("unsupported Kling 4.0 fields")
+	}
 	flash := strings.Contains(r.Model, "-flash-")
 	omni := strings.Contains(r.Model, "-omni-reference-")
 	switch r.Model {
@@ -156,6 +205,54 @@ func (r klingRequest) reservation() (relaycommon.MediaUsage, error) {
 		billed += max(limit, output)
 	}
 	return relaycommon.MediaUsage{Reference: common.GetPointer(videos > 0), Resolution: res, Audio: common.GetPointer(true), BilledSeconds: float64(billed), OutputSeconds: float64(output)}, nil
+}
+
+func (r klingRequest) previewReservation(draftSeconds float64) (relaycommon.MediaUsage, error) {
+	var empty relaycommon.MediaUsage
+	p := r.Parameters
+	res := strings.ToUpper(p.Resolution)
+	if res == "" {
+		res = "1080P"
+	}
+	if res != "480P" && res != "1080P" || p.DynamicRange != "" && p.DynamicRange != "sdr" ||
+		p.Mode != "" && p.Mode != "pro" || p.KeepOriginalSound != nil && *p.KeepOriginalSound {
+		return empty, fmt.Errorf("Kling 4.5 Preview requires 480p or 1080p SDR with native audio")
+	}
+	switch p.AspectRatio {
+	case "", "21:9", "16:9", "9:16", "1:1", "4:3", "3:4":
+	default:
+		return empty, fmt.Errorf("invalid aspect_ratio")
+	}
+	seconds := float64(constant.Kling45MaxSeconds)
+	if r.Input.DraftID != "" {
+		if res != "1080P" || r.Input.Prompt != "" || len(r.Input.Media) != 0 || p.Duration != nil || p.AspectRatio != "" {
+			return empty, fmt.Errorf("draft conversion inherits the draft inputs, duration and aspect ratio")
+		}
+		seconds = draftSeconds
+	} else {
+		if p.Duration != nil {
+			seconds = float64(*p.Duration)
+		}
+		first, last := 0, 0
+		for _, item := range r.Input.Media {
+			switch item.Type {
+			case "first_frame":
+				first++
+			case "last_frame":
+				last++
+			}
+			if strings.TrimSpace(item.URL) == "" {
+				return empty, fmt.Errorf("media URL required")
+			}
+		}
+		if first+last != len(r.Input.Media) || first > 1 || last > first || first == 0 && strings.TrimSpace(r.Input.Prompt) == "" {
+			return empty, fmt.Errorf("provide a prompt or a first frame with optional last frame")
+		}
+	}
+	if !(seconds >= 3 && seconds <= constant.Kling45MaxSeconds) {
+		return empty, fmt.Errorf("Kling 4.5 duration must be between 3 and 45 seconds")
+	}
+	return relaycommon.MediaUsage{Resolution: res, Audio: common.GetPointer(true), Reference: common.GetPointer(false), HDR: common.GetPointer(false), OutputSeconds: seconds, BilledSeconds: seconds}, nil
 }
 
 func (u *AliUsage) UnmarshalJSON(data []byte) error {

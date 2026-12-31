@@ -240,7 +240,7 @@ func (a *TaskAdaptor) BuildRequestHeader(c *gin.Context, req *http.Request, info
 // BuildRequestBody converts request into Kling specific format.
 func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayInfo) (io.Reader, error) {
 	if a.kling4 != nil {
-		if a.kling4.native {
+		if a.kling4.native && a.kling4.builtBody == nil {
 			return bytes.NewReader(a.kling4.rawBody), nil
 		}
 		data, err := common.Marshal(a.kling4.builtBody)

@@ -26,7 +26,7 @@ func DashScopeTaskFetch(c *gin.Context) {
 		return
 	}
 	raw := task.Data
-	if task.Status != model.TaskStatusSuccess && task.Status != model.TaskStatusFailure {
+	if !task.IsDashScopeDraft() && task.Status != model.TaskStatusSuccess && task.Status != model.TaskStatusFailure {
 		ch, err := model.CacheGetChannel(task.ChannelId)
 		if err != nil || ch == nil || !constant.DashScopeChannelMatchesPath(ch.Type, constant.DashScopeVideoPath) {
 			c.AbortWithStatus(503)
@@ -73,6 +73,9 @@ func DashScopeTaskFetch(c *gin.Context) {
 		return
 	}
 	output["task_id"] = id
+	if task.PrivateData.Draft != nil {
+		output["id"] = id
+	}
 	if task.Status == model.TaskStatusFailure && output["task_status"] != "CANCELED" && output["task_status"] != "FAILED" {
 		output["task_status"] = "FAILED"
 		output["code"] = "TaskFailed"

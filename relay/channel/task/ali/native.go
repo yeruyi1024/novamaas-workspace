@@ -26,8 +26,8 @@ type NativeAdaptor struct{ TaskAdaptor }
 var _ channel.TaskSubmitLifecycle = (*NativeAdaptor)(nil)
 
 func (a *NativeAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *taskdto.TaskError {
-	if info.MediaPricing != nil && info.MediaPricing.Mode == billing_setting.MediaBilled {
-		return a.validateKling(c, info)
+	if err := a.tryKling(c, info); err != nil || a.kling != nil {
+		return err
 	}
 	bad := func(reason string) *taskdto.TaskError {
 		return service.TaskErrorWrapperLocal(fmt.Errorf("%s", reason), "invalid_request", 400)
@@ -230,6 +230,7 @@ func (a *NativeAdaptor) SanitizeTaskData(publicID string, raw []byte) []byte {
 	}
 	o := v.Output
 	o.TaskID = publicID
+	o.ID = ""
 	if v.Output.TaskID != "" {
 		o.Message = strings.ReplaceAll(o.Message, v.Output.TaskID, publicID)
 		v.Message = strings.ReplaceAll(v.Message, v.Output.TaskID, publicID)
@@ -237,6 +238,7 @@ func (a *NativeAdaptor) SanitizeTaskData(publicID string, raw []byte) []byte {
 	o.Message = common.MaskSensitiveInfo(o.Message)
 	if o.TaskStatus != "SUCCEEDED" {
 		o.VideoURL = ""
+		o.WatermarkVideoURL = ""
 		o.LastFrameURL = ""
 	}
 	data := gin.H{"output": o}
@@ -254,7 +256,7 @@ func (a *NativeAdaptor) SanitizeTaskData(publicID string, raw []byte) []byte {
 			if v.Usage.Audio != nil {
 				usage["audio"] = *v.Usage.Audio
 			}
-			for _, k := range []string{"duration", "input_video_duration", "output_video_duration", "fps", "SR", "video_count", "ratio", "served_model", "output_format", "dynamic_range", "model"} {
+			for _, k := range []string{"duration", "size", "input_video_duration", "output_video_duration", "fps", "SR", "video_count", "ratio", "served_model", "output_format", "dynamic_range", "model"} {
 				field := gjson.GetBytes(raw, "usage."+k)
 				if field.Type == gjson.String || field.Type == gjson.Number {
 					usage[k] = field.Value()

@@ -176,7 +176,16 @@ func (t *Task) IsHappyWanVideo() bool {
 	return name == "happywan" || name == "happywan-prime"
 }
 
+// A draft is usable only after the worker has saved its provider ID and settled duration.
+func (t *Task) IsDashScopeDraft() bool {
+	bc := t.PrivateData.BillingContext
+	return t.Properties.UpstreamModelName == constant.DashScopeKling45Preview && bc != nil &&
+		bc.MediaBilling != nil && bc.MediaBilling.Reserved.Resolution == "480P"
+}
+
 type TaskPrivateData struct {
+	Draft *commonRelay.VideoDraft `json:"draft,omitempty"`
+
 	OutputFPS      int    `json:"output_fps,omitempty"`
 	OutputRatio    string `json:"output_ratio,omitempty"`
 	Key            string `json:"key,omitempty"`

@@ -59,3 +59,29 @@ func TestKlingFlashMetering(t *testing.T) {
 	assert.Equal(t, 30.0, u.BilledSeconds)
 	assert.True(t, *u.Reference)
 }
+
+func TestKling45RequestLimits(t *testing.T) {
+	const name = "kling-4.5-preview"
+	info := newRelayInfo("https://example.org", "fake", name, name)
+	a := TaskAdaptor{}
+	a.Init(info)
+	for _, body := range []string{
+		`{"prompt":"test","settings":{"duration":46}}`,
+		`{"prompt":"test","settings":{"duration":2}}`,
+		`{"prompt":"test","settings":{"resolution":"720p"}}`,
+		`{"prompt":"test","settings":{"dynamic_range":"hdr"}}`,
+		`{"contents":[{"type":"last_frame","url":"x"}]}`,
+		`{"contents":[{"type":"first_frame","url":"x"},{"type":"refer_image","id":"a","url":"y"}]}`,
+		`{"draft_id":"x","seconds":3}`,
+	} {
+		c, _ := newJSONContext(t, "POST", "/v1/videos", `{"model":"`+name+`",`+body[1:], "")
+		require.NotNil(t, a.ValidateRequestAndSetAction(c, info), body)
+	}
+	body := `{"prompt":"waves","settings":{"duration":45,"resolution":"1080p","aspect_ratio":"4:3"}}`
+	c, _ := newJSONContext(t, "POST", "/text-to-video/"+name, body, "")
+	require.Nil(t, a.ValidateRequestAndSetAction(c, info))
+	u, err := a.MediaReservation(c, info, b.MediaPricing{Mode: b.MediaOutput}, []byte(body))
+	require.NoError(t, err)
+	assert.Equal(t, 45.0, u.OutputSeconds)
+	assert.Equal(t, "1080P", u.Resolution)
+}

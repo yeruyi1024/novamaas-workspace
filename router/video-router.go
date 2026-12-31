@@ -75,7 +75,7 @@ func SetVideoRouter(router *gin.Engine) {
 		klingV1Router.GET("/videos/image2video/:task_id", controller.RelayTaskFetch)
 	}
 
-	// Kling 4.0 native routes (both vendor root paths and /kling-prefixed paths
+	// Kling 4.x native routes (both vendor root paths and /kling-prefixed paths
 	// for gateway-to-gateway relay compatibility).
 	for _, prefix := range []string{"", "/kling"} {
 		kling4WriteRouter := router.Group(prefix)
@@ -85,6 +85,7 @@ func SetVideoRouter(router *gin.Engine) {
 			kling4WriteRouter.POST("/text-to-video/:model", controller.RelayTask)
 			kling4WriteRouter.POST("/image-to-video/:model", controller.RelayTask)
 			kling4WriteRouter.POST("/omni-video/:model", controller.RelayTask)
+			kling4WriteRouter.POST("/draft-to-video/:model", controller.RelayTask)
 		}
 
 		kling4ReadRouter := router.Group(prefix)
