@@ -4,6 +4,7 @@ import { createInstance } from 'i18next'
 import { I18nextProvider, initReactI18next } from 'react-i18next'
 import { test, expect } from 'vitest'
 
+import { quotaUnitsToDollars } from '@/lib/format'
 import {
   useSystemConfigStore,
   DEFAULT_CURRENCY_CONFIG,
@@ -30,19 +31,24 @@ const usage: Usage = {
   models: { 'model & a': sample, b: { ...sample, quota: -2 } },
 }
 
-test('a one-unit CNY charge and refund retain their value while a rounded yuan has no float tail', (ctx) => {
+test('CNY usage rounds charges and refunds to fen without rounding the underlying amount', (ctx) => {
   const store = useSystemConfigStore.getState()
   ctx.onTestFinished(() => store.setConfig(store.config))
   store.setConfig({
     currency: {
       ...DEFAULT_CURRENCY_CONFIG,
       quotaDisplayType: 'CNY',
+      quotaPerUnit: 500000,
       usdExchangeRate: 7,
     },
   })
-  expect(money(1)).toContain('0.000014')
-  expect(money(-1)).toContain('0.000014')
-  expect(money(71429)).not.toContain('000006')
+  expect(quotaUnitsToDollars(1)).toBe(0.000014)
+  expect(quotaUnitsToDollars(-1)).toBe(-0.000014)
+  expect(money(1)).toBe('¥0.00')
+  expect(money(-1)).toBe('¥0.00')
+  expect(money(5714)).toBe('¥0.08')
+  expect(money(-5714)).toBe('-¥0.08')
+  expect(money(71429)).toBe('¥1')
 })
 test('keyboard focus shows data gaps and the daily and ranking selectors work independently', async () => {
   const user = userEvent.setup()
