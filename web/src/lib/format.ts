@@ -231,8 +231,8 @@ export function formatTimeStr(date: Date): string {
 }
 
 /**
- * Format quota for usage logs with higher precision
- * Uses 6 decimal places to show very small costs accurately
+ * Format log amounts in the selected currency. CNY uses fen, while
+ * other currencies retain the higher precision for small charges.
  */
 export function formatLogQuota(quota: number): string {
   return formatQuotaWithCurrency(quota, {

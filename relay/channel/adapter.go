@@ -109,3 +109,9 @@ type TaskDataSanitizer interface {
 type VideoPerSecondBillingAdaptor interface {
 	EstimateVideoPerSecondBilling(c *gin.Context, info *relaycommon.RelayInfo, snapshot *billing_setting.VideoPricingSnapshot) (*relaycommon.VideoPerSecondEstimate, *taskdto.TaskError)
 }
+
+// MediaReservationAdaptor derives bounded usage from the final outbound JSON.
+// Only channels able to verify the corresponding terminal usage implement it.
+type MediaReservationAdaptor interface {
+	MediaReservation(c *gin.Context, info *relaycommon.RelayInfo, pricing billing_setting.MediaPricing, body []byte) (relaycommon.MediaUsage, error)
+}

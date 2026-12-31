@@ -34,6 +34,7 @@ import {
 } from '@/components/ui/dialog'
 import { Field, FieldLabel } from '@/components/ui/field'
 import { Textarea } from '@/components/ui/textarea'
+import { roundCnyForDisplay } from '@/lib/currency'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import {
@@ -289,7 +290,7 @@ function HistoryReviewContent(props: {
         <BillingRows
           rows={review.snapshot.days}
           total={review.snapshot.total}
-          symbol={review.snapshot.currency.symbol}
+          currency={review.snapshot.currency}
           roundingDifference={review.snapshot.rounding_difference}
         />
       )}
@@ -337,7 +338,7 @@ function HistoryReviewContent(props: {
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         title={t('Confirm historical import')}
-        desc={`${customerLabel} · ${review.month} · ${review.snapshot?.currency.code ?? ''} ${review.snapshot?.total.amount ?? ''}. ${t('This import is permanent and will not change the wallet balance. Continue only after verifying the source records.')}`}
+        desc={`${customerLabel} · ${review.month} · ${review.snapshot?.currency.code ?? ''} ${review.snapshot?.currency.code === 'CNY' ? roundCnyForDisplay(review.snapshot.total.amount).toFixed(2) : (review.snapshot?.total.amount ?? '')}. ${t('This import is permanent and will not change the wallet balance. Continue only after verifying the source records.')}`}
         confirmText={t('Import verified records')}
         disabled={disabled}
         isLoading={apply.isPending}

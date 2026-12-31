@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/tencent"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -96,6 +97,30 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		}
 	}
 
+	if info.MediaPricing != nil {
+		meter, ok := adaptor.(channel.MediaReservationAdaptor)
+		if !ok || info.IsStream {
+			return types.NewErrorWithStatusCode(fmt.Errorf("channel does not support metered images"), types.ErrorCodeInvalidRequest, 400, types.ErrOptionWithSkipRetry())
+		}
+		body, err := io.ReadAll(requestBody)
+		if err != nil {
+			return types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
+		}
+		usage, err := meter.MediaReservation(c, info, *info.MediaPricing, body)
+		if err == nil {
+			err = helper.PrepareMediaPrice(info, *info.MediaPricing, info.PriceData.GroupRatioInfo, usage)
+		}
+		if err != nil {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, 400, types.ErrOptionWithSkipRetry())
+		}
+		if !info.PriceData.FreeModel {
+			if e := service.ReserveAttempt(c, info, info.PriceData.Quota); e != nil {
+				return e
+			}
+		}
+		requestBody = bytes.NewReader(body)
+		info.MediaBilling.Status = "dispatched"
+	}
 	statusCodeMappingStr := c.GetString("status_code_mapping")
 
 	resp, err := adaptor.DoRequest(c, info, requestBody)
@@ -111,6 +136,9 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 				// replicate channel returns 201 Created when using Prefer: wait, treat it as success.
 				httpResp.StatusCode = http.StatusOK
 			} else {
+				if info.MediaBilling != nil && service.DefiniteMediaRejection(httpResp.StatusCode) {
+					info.MediaBilling.Status = "rejected"
+				}
 				newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
 				// reset status code 重置状态码
 				service.ResetStatusCode(newAPIError, statusCodeMappingStr)
@@ -126,6 +154,15 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		return newAPIError
 	}
 
+	if info.MediaBilling != nil {
+		if err := service.SettleMediaImage(c, info); err != nil {
+			logger.LogError(c, "media settlement: "+err.Error())
+			if !c.Writer.Written() {
+				return types.NewErrorWithStatusCode(err, types.ErrorCodeBadResponseStatusCode, 502, types.ErrOptionWithSkipRetry())
+			}
+		}
+		return nil
+	}
 	imageN := uint(1)
 	if request.N != nil {
 		imageN = *request.N

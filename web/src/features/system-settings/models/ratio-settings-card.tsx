@@ -33,6 +33,7 @@ import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
 import { positiveIntegerSchema } from '../utils/numeric-field'
 import { GroupRatioForm } from './group-ratio-form'
+import { mediaKey, type ModelDraftGuard } from './media-pricing'
 import { ModelRatioForm } from './model-ratio-form'
 import { ToolPriceSettings } from './tool-price-settings'
 import { UpstreamRatioSync } from './upstream-ratio-sync'
@@ -329,7 +330,7 @@ export function RatioSettingsCard({
   }, [groupDefaults, groupForm])
 
   const saveModelRatios = useCallback(
-    async (values: ModelFormValues) => {
+    async (values: ModelFormValues, remainingMedia?: string) => {
       const normalized = {
         ModelPrice: normalizeJsonString(values.ModelPrice),
         ModelCNYPrice: normalizeJsonString(values.ModelCNYPrice),
@@ -377,9 +378,9 @@ export function RatioSettingsCard({
         )
         .sort((a, b) => (savePriority[a] ?? 10) - (savePriority[b] ?? 10))
 
-      if (updates.length === 0) {
+      if (updates.length === 0 && remainingMedia === undefined) {
         toast.info(t('No model price changes to save'))
-        return
+        return false
       }
 
       // Moving a price between USD and CNY can require two option writes.
@@ -388,18 +389,32 @@ export function RatioSettingsCard({
       let complete = false
       try {
         for (const key of updates) {
+          if (remainingMedia !== undefined && key === 'TimePricing') continue
           const result = await updateSystemOption({
             key: apiKeyMap[key] ?? key,
             value: normalized[key],
           })
-          if (!result.success) return
+          if (!result.success) return false
           Object.assign(saved, { [key]: normalized[key] })
+        }
+        // Keep the active media price until every replacement base price has been accepted.
+        if (remainingMedia !== undefined) {
+          const result = await updateSystemOption({
+            key: mediaKey,
+            value: remainingMedia,
+            ...(updates.includes('TimePricing') && {
+              time_pricing: normalized.TimePricing,
+            }),
+          })
+          if (!result.success) return false
+          saved.TimePricing = normalized.TimePricing
         }
         complete = true
         toast.success(t('Model prices saved successfully'))
+        return true
       } catch {
         // The HTTP client already reports both business and transport errors.
-        return
+        return false
       } finally {
         // A refetch resets the form. Keep the draft on failure, and retry
         // only the options the server has not acknowledged yet.
@@ -476,11 +491,27 @@ export function RatioSettingsCard({
       5: 'grid-cols-5',
     }[visibleTabs.length] ?? 'grid-cols-4'
   const defaultTab = visibleTabs[0] ?? 'models'
+  const [activeTab, setActiveTab] = useState(defaultTab)
+  const [discardAction, setDiscardAction] = useState<() => void>()
+  const dirty = useRef(false)
+  const guard = useMemo<ModelDraftGuard>(
+    () => ({
+      onDirtyChange: (value) => {
+        dirty.current = value
+      },
+      navigate: (action) => {
+        if (dirty.current) setDiscardAction(() => action)
+        else action()
+      },
+    }),
+    []
+  )
 
   const renderTabContent = (tab: RatioTabId) => {
     if (tab === 'models' || tab === 'unset-models') {
       return (
         <ModelRatioForm
+          guard={guard}
           form={modelForm}
           savedValues={savedModelValues}
           onSave={saveModelRatios}
@@ -539,7 +570,15 @@ export function RatioSettingsCard({
           {renderTabContent(defaultTab)}
         </SettingsSection>
       ) : (
-        <Tabs defaultValue={defaultTab} className='h-full min-h-0 gap-6'>
+        <Tabs
+          value={activeTab}
+          onValueChange={(tab) => {
+            if (tab !== activeTab) {
+              guard.navigate(() => setActiveTab(tab as RatioTabId))
+            }
+          }}
+          className='h-full min-h-0 gap-6'
+        >
           <SettingsPageTitleStatusPortal>
             {renderTabSwitcher()}
           </SettingsPageTitleStatusPortal>
@@ -554,6 +593,22 @@ export function RatioSettingsCard({
         </Tabs>
       )}
 
+      <ConfirmDialog
+        open={!!discardAction}
+        onOpenChange={(open) => {
+          if (!open) setDiscardAction(undefined)
+        }}
+        title={t('Discard unsaved changes?')}
+        desc={t('Saved prices will stay the same.')}
+        destructive
+        cancelBtnText={t('Keep editing')}
+        confirmText={t('Discard changes')}
+        handleConfirm={() => {
+          dirty.current = false
+          discardAction?.()
+          setDiscardAction(undefined)
+        }}
+      />
       <ConfirmDialog
         open={confirmOpen}
         onOpenChange={setConfirmOpen}

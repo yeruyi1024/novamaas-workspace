@@ -21,7 +21,10 @@ import (
 // 实际扣费已由 BillingSession（PreConsumeBilling + SettleBilling）完成。
 func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 	tokenName := c.GetString("token_name")
-	logContent := fmt.Sprintf("操作 %s", info.Action)
+	logContent := ""
+	if info.TaskRelayInfo != nil {
+		logContent = fmt.Sprintf("操作 %s", info.Action)
+	}
 	// 支持任务仅按次计费
 	if vb := info.VideoPerSecondBilling; vb != nil && vb.Estimate != nil {
 		if vb.Estimate.HasInputVideo {
@@ -58,6 +61,12 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 	}
 	other := make(map[string]interface{})
 	other["is_task"] = true
+	if s := info.MediaBilling; s != nil {
+		other["billing_mode"] = "media"
+		other["media_billing"] = s
+		other["is_task"] = info.TaskRelayInfo != nil
+		logContent = "media " + s.Pricing.Mode + " " + s.Status
+	}
 	if vb := info.VideoPerSecondBilling; vb != nil && vb.Estimate != nil {
 		other["billing_mode"] = billing_setting.BillingModeVideoPerSecond
 		other["video_billing"] = map[string]interface{}{
@@ -115,7 +124,7 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 	}
 	attachQuotaSaturation(c, info, other)
 	costAccounting := buildCostAccountingInput(info, info.PriceData.Quota)
-	if costAccounting != nil {
+	if costAccounting != nil && (info.MediaBilling == nil || info.TaskRelayInfo != nil) {
 		costAccounting.EventKey = taskCostAccountingEventKey(info.PublicTaskID)
 	}
 	model.RecordConsumeLog(c, info.UserId, model.RecordConsumeLogParams{
@@ -203,6 +212,10 @@ func taskBillingOther(task *model.Task) map[string]interface{} {
 		}
 		if bc.SaleRatioSource == "customer" && bc.SaleBaseRatio != nil {
 			other["user_group_ratio"] = *bc.SaleBaseRatio
+		}
+		if bc.MediaBilling != nil {
+			other["billing_mode"] = "media"
+			other["media_billing"] = bc.MediaBilling
 		}
 		if bc.VideoBilling != nil {
 			other["billing_mode"] = billing_setting.BillingModeVideoPerSecond

@@ -182,7 +182,7 @@ it('keeps mixed-currency summaries, tiny token prices and zero rates in the sele
       t,
       view
     )
-  ).toContain('¥0.599998/s')
+  ).toContain('¥0.6/s')
 })
 
 it('keeps prices in their original currency when the exchange rate is invalid', () => {

@@ -1,0 +1,247 @@
+openapi: 3.0.3
+info:
+  title: NovaMaaS 定价相关设置与价格目录
+  version: '1.1.0'
+  description: |-
+    本契约只描述主线基线 014c4302c 已注册的两个路径、三个操作及定价相关字段。
+    管理设置通常更新单个键，多媒体价格可同时保存分时配置。映射值是完整的 JSON 字符串。
+    media_pricing 的 value 为公开名到 MediaPricing 的映射序列化后的字符串。联调说明见 billing-api.md。
+tags:
+  - name: 管理设置
+  - name: 价格目录
+paths:
+  /api/option/:
+    get:
+      tags: [管理设置]
+      operationId: getOptions
+      summary: Root 读取后台设置
+      security:
+        - dashboardBearer: []
+      responses:
+        '200':
+          description: 设置列表，示例只列一个计费相关键
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success: {type: boolean, enum: [true]}
+                  message: {type: string}
+                  data:
+                    type: array
+                    items: {$ref: '#/components/schemas/Option'}
+              example:
+                success: true
+                message: ''
+                data:
+                  - key: billing_setting.billing_mode
+                    value: '{"demo-video":"video_per_second"}'
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/OtherError'}
+    put:
+      tags: [管理设置]
+      operationId: updateOption
+      summary: Root 更新设置
+      description: |-
+        多媒体价格可附带 time_pricing，两个完整映射同事务保存。省略时保留原分时配置。
+        示例使用隔离测试环境的单模型映射。保留其他模型已有条目。
+        HTTP 200 仍须检查 success。不要把连续多个 PUT 当成原子更新。
+      security:
+        - dashboardBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Option'}
+            examples:
+              media:
+                value:
+                  key: billing_setting.media_pricing
+                  value: '{"A":{"mode":"image","currency":"CNY","rates":[{"price":"0.08"}]}}'
+                  time_pricing: '{"A":{"enabled":true,"timezone":"Asia/Shanghai","rules":[{"weekdays":[1],"start":"00:00","end":"08:00","multiplier":0.5}]}}'
+              existingVideoRate:
+                summary: 已启用按秒计费的测试模型，使用人民币明确标记输入免费
+                value:
+                  key: billing_setting.video_pricing
+                  value: '{"demo-video":{"currency":"CNY","resolutions":{"1080P":{"input_video_price_per_second":0,"output_price_per_second":0.5}}}}'
+              existingWeeklyRate:
+                summary: 每周一在指定时区应用分时倍率
+                value:
+                  key: billing_setting.time_pricing
+                  value: '{"demo-video":{"enabled":true,"timezone":"Asia/Shanghai","rules":[{"weekdays":[1],"start":"00:00","end":"06:00","multiplier":0.5}]}}'
+      responses:
+        '200':
+          description: 成功或业务校验未通过
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [success, message]
+                    properties:
+                      success: {type: boolean, enum: [true]}
+                      message: {type: string}
+                  - $ref: '#/components/schemas/Error'
+              examples:
+                saved:
+                  value: {success: true, message: ''}
+                missingInputRate:
+                  value:
+                    success: false
+                    message: 'video_pricing[demo-video] 1080P requires both CNY rates'
+        '400':
+          description: 请求正文无法解析或配置禁止通过此入口写入
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/OtherError'}
+  /api/pricing:
+    get:
+      tags: [价格目录]
+      operationId: getPricing
+      summary: 查询调用方可见的模型与价格
+      description: |-
+        目录可匿名、要求登录或禁用，取决于价格导航配置。
+        当前主线会将已配置的人民币视频价换算为美元用于目录展示。编辑应读取原设置。
+      security:
+        - {}
+        - dashboardBearer: []
+      responses:
+        '200':
+          description: 价格目录。仅描述定价相关字段，其余字段保留
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success: {type: boolean, enum: [true]}
+                  data:
+                    type: array
+                    items: {$ref: '#/components/schemas/Pricing'}
+                  group_ratio:
+                    type: object
+                    additionalProperties: {type: number}
+                  usable_group:
+                    type: object
+                    additionalProperties: {type: string}
+                  pricing_version: {type: string}
+              example:
+                success: true
+                data:
+                  - model_name: demo-video
+                    quota_type: 1
+                    billing_mode: video_per_second
+                    enable_groups: [default]
+                    video_pricing:
+                      resolutions:
+                        1080P:
+                          input_video_price_per_second: 0
+                          output_price_per_second: 0.1
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        default: {$ref: '#/components/responses/OtherError'}
+components:
+  securitySchemes:
+    dashboardBearer:
+      type: http
+      scheme: bearer
+      description: 控制台登录访问凭证或允许的个人访问令牌，设置接口另需 Root 权限
+  responses:
+    Unauthorized:
+      description: 缺失有效控制台身份或身份已失效
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Forbidden:
+      description: 角色不满足要求或价格导航已禁用
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    OtherError:
+      description: 其他网关响应，按 HTTP 状态及实际响应体处理
+  schemas:
+    Option:
+      type: object
+      required: [key, value]
+      properties:
+        time_pricing:
+          type: string
+          writeOnly: true
+          description: 仅 billing_setting.media_pricing 可附带的完整分时配置 JSON 字符串
+        key:
+          type: string
+          description: 单一设置键。此接口同时服务其他现有系统设置
+        value:
+          type: string
+          description: 本文所列的模型配置映射必须先序列化成 JSON 字符串
+    Error:
+      type: object
+      required: [success]
+      properties:
+        success: {type: boolean, enum: [false]}
+        code: {type: string}
+        message: {type: string}
+    Pricing:
+      type: object
+      required: [model_name, quota_type]
+      properties:
+        model_name: {type: string}
+        quota_type: {type: integer}
+        model_price: {type: number}
+        model_ratio: {type: number}
+        billing_mode: {type: string}
+        enable_groups:
+          type: array
+          nullable: true
+          items: {type: string}
+        supported_endpoint_types:
+          type: array
+          nullable: true
+          items: {type: string}
+        media_pricing: {$ref: '#/components/schemas/MediaPricing'}
+        video_pricing: {$ref: '#/components/schemas/VideoPricing'}
+    VideoPricing:
+      type: object
+      properties:
+        currency: {type: string, description: 目录内省略币种时为美元口径}
+        input_video_price_per_second: {type: number}
+        output_price_per_second: {type: number}
+        resolutions:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              input_video_price_per_second: {type: number}
+              output_price_per_second: {type: number}
+    MediaPrice:
+      type: string
+      pattern: '^[0-9]{1,12}(\.[0-9]{1,18})?$'
+    MediaPricing:
+      type: object
+      required: [mode, currency]
+      additionalProperties: false
+      properties:
+        currency: {type: string, enum: [CNY, USD]}
+        mode: {type: string, enum: [image, output_seconds, io_seconds, billed_seconds, video_tokens]}
+        input: {$ref: '#/components/schemas/MediaPrice'}
+        free_inputs: {type: integer, minimum: 0, maximum: 128}
+        rates:
+          type: array
+          items:
+            type: object
+            required: [price]
+            additionalProperties: false
+            properties:
+              resolution: {type: string, enum: [1K, 1.5K, 2K, 3K, 4K, 480P, 720P, 1080P]}
+              layer: {type: boolean}
+              reference: {type: boolean}
+              audio: {type: boolean}
+              hdr: {type: boolean}
+              price: {$ref: '#/components/schemas/MediaPrice'}
+              input: {$ref: '#/components/schemas/MediaPrice'}
+              hdr_extra: {$ref: '#/components/schemas/MediaPrice'}

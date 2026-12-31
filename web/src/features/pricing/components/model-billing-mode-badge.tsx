@@ -35,7 +35,9 @@ export function ModelBillingModeBadge(props: ModelBillingModeBadgeProps) {
   let label = t('Per Request')
   let variant: StatusVariant = 'purple'
 
-  if (isVideoPerSecondModel(props.model)) {
+  if (props.model.media_pricing) {
+    label = t('Media rates')
+  } else if (isVideoPerSecondModel(props.model)) {
     label = t('Video per-second')
     variant = 'purple'
   } else if (isDynamicPricingModel(props.model)) {

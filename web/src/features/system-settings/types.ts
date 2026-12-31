@@ -30,6 +30,7 @@ export type SystemOptionsResponse = {
 }
 
 export type UpdateOptionRequest = {
+  time_pricing?: string
   key: string
   value: string | boolean | number
 }

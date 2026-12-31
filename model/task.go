@@ -192,6 +192,7 @@ type TaskPrivateData struct {
 
 // TaskBillingContext 记录任务提交时的计费参数，以便轮询阶段可以重新计算额度。
 type TaskBillingContext struct {
+	MediaBilling *commonRelay.MediaBilling `json:"media_billing,omitempty"`
 	hosttypes.SaleSnapshot
 	SaleReconciliationRequired bool                    `json:"sale_reconciliation_required,omitempty"`
 	CNYQuote                   *ratio_setting.CNYQuote `json:"cny_quote,omitempty"`

@@ -118,8 +118,9 @@ func GetOptions(c *gin.Context) {
 }
 
 type OptionUpdateRequest struct {
-	Key   string `json:"key"`
-	Value any    `json:"value"`
+	Key         string  `json:"key"`
+	Value       any     `json:"value"`
+	TimePricing *string `json:"time_pricing,omitempty"`
 }
 
 func UpdateOption(c *gin.Context) {
@@ -417,15 +418,28 @@ func UpdateOption(c *gin.Context) {
 			return
 		}
 	}
-	err = model.UpdateOption(option.Key, option.Value.(string))
+	if option.TimePricing != nil {
+		if option.Key != billing_setting.MediaPricingOptionKey {
+			common.ApiErrorMsg(c, "time_pricing requires billing_setting.media_pricing")
+			return
+		}
+		err = model.UpdateOptionsBulk(map[string]string{
+			billing_setting.MediaPricingOptionKey: option.Value.(string),
+			billing_setting.TimePricingOptionKey:  *option.TimePricing,
+		})
+	} else {
+		err = model.UpdateOption(option.Key, option.Value.(string))
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	// 出于安全考虑只记录被修改的配置项名称，不记录配置值（可能含密钥等敏感信息）。
-	recordManageAudit(c, "option.update", map[string]interface{}{
-		"key": option.Key,
-	})
+	audit := map[string]interface{}{"key": option.Key}
+	if option.TimePricing != nil {
+		audit["time_pricing_key"] = billing_setting.TimePricingOptionKey
+	}
+	recordManageAudit(c, "option.update", audit)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",

@@ -65,7 +65,7 @@ export function UsageAuditResults(props: {
   if (showAll) {
     visibleModels = report.models.slice(page * 10, (page + 1) * 10)
   }
-  const symbol = report.currency.symbol
+  const currency = report.currency
   const filename = `usage-audit-${report.sha256.slice(0, 12)}`
   const pdf = useMutation({
     mutationFn: downloadUsageAuditPdf,
@@ -278,10 +278,10 @@ export function UsageAuditResults(props: {
                 </div>
               </CardHeader>
               <CardContent className='flex flex-col gap-5'>
-                <UsageAuditOverview summary={model} symbol={symbol} />
+                <UsageAuditOverview summary={model} currency={currency} />
                 <UsageAuditCostTable
                   summary={model}
-                  symbol={symbol}
+                  currency={currency}
                   label={model.label}
                 />
               </CardContent>
@@ -325,10 +325,13 @@ export function UsageAuditResults(props: {
               </CardDescription>
             </CardHeader>
             <CardContent className='flex flex-col gap-5'>
-              <UsageAuditOverview summary={report.summary} symbol={symbol} />
+              <UsageAuditOverview
+                summary={report.summary}
+                currency={currency}
+              />
               <UsageAuditCostTable
                 summary={report.summary}
-                symbol={symbol}
+                currency={currency}
                 label={t('All models total')}
               />
             </CardContent>
@@ -342,7 +345,7 @@ export function UsageAuditResults(props: {
             : (selectedModel?.input_recalculation ??
               report.summary.input_recalculation)
         }
-        symbol={symbol}
+        currency={currency}
       />
       <p className='text-muted-foreground text-xs'>
         {t(

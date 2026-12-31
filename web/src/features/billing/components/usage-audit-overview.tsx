@@ -20,12 +20,13 @@ import { useTranslation } from 'react-i18next'
 
 import { toIntlLocale } from '@/i18n/languages'
 
+import type { BillingCurrency } from '../types'
 import type { UsageAuditSummary } from '../usage-audit-api'
 import { UsageAuditMoney } from './usage-audit-cost-table'
 
 export function UsageAuditOverview(props: {
   summary: UsageAuditSummary
-  symbol: string
+  currency: BillingCurrency
 }) {
   const { t, i18n } = useTranslation()
   const summary = props.summary
@@ -93,7 +94,7 @@ export function UsageAuditOverview(props: {
           <div key={label} className='min-w-0'>
             <dt className='text-muted-foreground text-xs'>{label}</dt>
             <dd className='mt-2 text-sm font-medium break-all tabular-nums sm:text-base'>
-              <UsageAuditMoney value={value} symbol={props.symbol} />
+              <UsageAuditMoney value={value} currency={props.currency} />
             </dd>
           </div>
         ))}

@@ -75,7 +75,11 @@ func sweepTimedOutTasks(ctx context.Context) {
 		task.Status = model.TaskStatusFailure
 		task.Progress = "100%"
 		task.FinishTime = now
-		if isLegacy {
+		if bc := task.PrivateData.BillingContext; bc != nil && bc.MediaBilling != nil {
+			task.Status = model.TaskStatusUnknown
+			task.FailReason = "media task timeout, reservation retained for reconciliation"
+			bc.MediaBilling.Status = "review"
+		} else if isLegacy {
 			task.FailReason = legacyReason
 			// 旧系统任务明确不退款，随终态 CAS 一并清掉 quota，
 			// 避免留下可再次退款的计费状态。
@@ -94,7 +98,7 @@ func sweepTimedOutTasks(ctx context.Context) {
 			continue
 		}
 		timedOutCount++
-		if !isLegacy && task.Quota != 0 {
+		if !isLegacy && task.Status == model.TaskStatusFailure && task.Quota != 0 {
 			RefundTaskQuota(ctx, task, reason)
 		}
 	}
@@ -620,6 +624,11 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		pollError = "upstream response parser returned no task result"
 		return fmt.Errorf("parseTaskResult failed for task %s: %s", taskId, pollError)
 	}
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.MediaBilling != nil {
+		if taskResult.TaskID == "" || taskResult.TaskID != task.GetUpstreamTaskID() || taskResult.Status == "" {
+			return fmt.Errorf("unverified media task response for %s", task.TaskID)
+		}
+	}
 	if ch.Type == constant.ChannelTypeBGWHCM && taskResult.TaskID != "" && taskResult.TaskID != task.GetUpstreamTaskID() {
 		pollError = fmt.Sprintf("mismatched upstream task id: got %s", taskResult.TaskID)
 		return fmt.Errorf("parseTaskResult failed for task %s: %s", taskId, pollError)
@@ -837,6 +846,10 @@ func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor
 
 func settleTaskBillingOnCompleteWithChannel(ctx context.Context, ch *model.Channel, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) {
 	if !verifyTaskSaleSnapshot(ctx, task) {
+		return
+	}
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.MediaBilling != nil {
+		settleMediaTask(ctx, task, taskResult)
 		return
 	}
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.VideoBilling != nil {

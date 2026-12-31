@@ -39,6 +39,7 @@ import {
   isVideoPerSecondModel,
 } from '../lib/video-price'
 import type { PricingModel, TokenUnit } from '../types'
+import { MediaRates } from './media-rates'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
 import { ModelPerfBadge, type ModelPerfBadgeData } from './model-perf-badge'
 
@@ -98,7 +99,9 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   }
 
   let priceSummary: ReactNode
-  if (isVideoPerSecondModel(props.model)) {
+  if (props.model.media_pricing) {
+    priceSummary = <MediaRates pricing={props.model.media_pricing} />
+  } else if (isVideoPerSecondModel(props.model)) {
     const primary = getPrimaryVideoPricingRow(
       props.model.video_pricing,
       props.model.model_name

@@ -187,6 +187,7 @@ func InitOptionMap() {
 	common.OptionMap["AutomaticRetryStatusCodes"] = operation_setting.AutomaticRetryStatusCodesToString()
 	common.OptionMap["ExposeRatioEnabled"] = strconv.FormatBool(ratio_setting.IsExposeRatioEnabled())
 
+	common.OptionMap[billing_setting.MediaPricingOptionKey] = "{}"
 	// 自动添加所有注册的模型配置
 	modelConfigs := config.GlobalConfig.ExportAllConfigs()
 	for k, v := range modelConfigs {
@@ -260,6 +261,10 @@ func validateOptionValue(key string, value string) error {
 			return errors.New("USDExchangeRate must be positive and finite")
 		}
 	}
+	if key == billing_setting.MediaPricingOptionKey {
+		_, err := billing_setting.ParseMediaPricing(value)
+		return err
+	}
 	if key == billing_setting.TimePricingOptionKey {
 		return billing_setting.ValidateTimePricingJSON(value)
 	}
@@ -270,7 +275,7 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
-	if key == "GroupRatio" {
+	if key == "GroupRatio" || key == billing_setting.MediaPricingOptionKey {
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
 	if err := validateOptionValue(key, value); err != nil {
@@ -333,6 +338,18 @@ func UpdateOptionsBulk(values map[string]string) error {
 	if err != nil {
 		return err
 	}
+	// A media form can update the existing schedule and rates in one PUT.
+	// Publish both only after commit, under the same lock as option reads.
+	media, hasMedia := values[billing_setting.MediaPricingOptionKey]
+	schedule, hasSchedule := values[billing_setting.TimePricingOptionKey]
+	if hasMedia && hasSchedule && len(values) == 2 {
+		common.OptionMapRWMutex.Lock()
+		defer common.OptionMapRWMutex.Unlock()
+		if err := updateOptionMapLocked(billing_setting.TimePricingOptionKey, schedule); err != nil {
+			return err
+		}
+		return updateOptionMapLocked(billing_setting.MediaPricingOptionKey, media)
+	}
 	// Publish the SMS configuration under the same lock used by its readers.
 	// A successful database transaction must not briefly expose mixed keys
 	// while enabling or rotating the provider credentials.
@@ -367,6 +384,23 @@ func updateOptionMap(key string, value string) (err error) {
 	}
 	common.OptionMapRWMutex.Lock()
 	defer common.OptionMapRWMutex.Unlock()
+	return updateOptionMapLocked(key, value)
+}
+
+func updateOptionMapLocked(key, value string) (err error) {
+	if key == billing_setting.MediaPricingOptionKey {
+		if common.OptionMap[key] == value {
+			return nil
+		}
+		prices, err := billing_setting.ParseMediaPricing(value)
+		if err != nil {
+			return err
+		}
+		billing_setting.PublishMediaPricing(prices)
+		common.OptionMap[key] = value
+		InvalidatePricingCache()
+		return nil
+	}
 	common.OptionMap[key] = value
 
 	// 检查是否是模型配置 - 使用更规范的方式处理

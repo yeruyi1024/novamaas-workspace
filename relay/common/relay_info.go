@@ -90,6 +90,8 @@ type RelayInfo struct {
 	CNYFixedUnits decimal.Decimal `json:"-"`
 
 	ChannelPricing bool
+	MediaPricing   *billing_setting.MediaPricing
+	MediaBilling   *MediaBilling
 	VideoQuote     *billing_setting.VideoPricingSnapshot
 	PricingTime    time.Time
 	TimePrice      *billing_setting.TimePrice
@@ -969,6 +971,10 @@ func (t *TaskSubmitReq) UnmarshalMetadata(v any) error {
 }
 
 type TaskVideoUsage struct {
+	HDR           *bool   `json:"hdr,omitempty"`
+	Audio         *bool   `json:"audio,omitempty"`
+	BilledSeconds float64 `json:"billed_seconds,omitempty"`
+	ServedModel   string  `json:"served_model,omitempty"`
 	// Carry the completed video probe through the terminal status update to settlement.
 	OutputProbe        *common.VideoProbeInfo `json:"-"`
 	OutputProbeErr     error                  `json:"-"`
