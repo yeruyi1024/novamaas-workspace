@@ -543,8 +543,16 @@ curl --fail-with-body --request GET 'https://gateway.ai.shilijia.xyz/v1/video/ge
 - 全能参考 / 参考视频：`POST /omni-video/kling-4.0`（或 `/kling/omni-video/kling-4.0`）
 - 任务查询：`GET /tasks?task_ids={task_id}`（或 `/kling/tasks?task_ids={task_id}`）
 
+查询时将网关返回的任务 ID 传给 `task_ids`。网关校验任务归属，未开放按 `external_task_ids` 查询。官方字段可对照[文生视频](https://klingai.com/document-api/api/video/4-0/text-to-video)、[图生视频](https://klingai.com/document-api/api/video/4-0/image-to-video)、[全能参考](https://klingai.com/document-api/api/video/4-0/video-omni)和 [Flash 全能参考](https://klingai.com/document-api/api/video/4-0-flash/video-omni)。
+
+上述创建路径也可使用 `kling-4.0-flash`。原生请求从路径识别公开模型名，校验通过后保留原始 JSON，模型映射作用于发往上游的路径。旧版 `/kling/v1/videos/text2video` 和 `/kling/v1/videos/image2video` 保留厂商字段以及显式的 `0`、`false`。同时传入 `model` 与 `model_name` 时两者须一致。
+
+使用 `/v1/videos` 或 `/v1/video/generations` 时，在可灵请求体顶层增加 `model` 即可。可直接传入 `contents`、`settings`、`options`，也可以沿用 `metadata` 中的写法。同一个对象只放在一处。显式 `contents` 不与 `image`、`images`、`input_reference` 混用。通用入口按素材选择文生、图生或全能参考接口，仍通过已配置的 Kling 渠道派发。
+
 > [!NOTE]
-> `settings.duration` 仅支持 `3`–`30` 秒整数（可省略，由上游决定时长）；`options.callback_url` 与 `options.external_task_id` 由网关拒绝（返回 400），请通过任务查询接口轮询。`/v1/videos` 传入 `size`（`WIDTHxHEIGHT`）时自动按短边映射 `720p`/`1080p`，文生/全能参考自动取最接近的官方比例（`16:9`、`9:16`、`1:1`、`21:9`、`4:3`、`3:4`），图生视频不下发 `aspect_ratio`。
+> 标准版支持 720p、1080p、4k，HDR 仅限 1080p 和 4k。Flash 支持 720p、3–20 秒。全能参考的 `settings.audio=original` 需要 `feature_video` 或 `base_video`，不能同时引用音色。水印使用 `options.watermark_info.enabled`。启用多媒体计费后，网关暂不接收 `element`，因为无法据此核验素材是图片还是视频。
+>
+> 标准版 `settings.duration` 仅支持 `3`–`30` 秒整数（可省略，由上游决定时长）；`options.callback_url` 与 `options.external_task_id` 由网关拒绝（返回 400），请通过任务查询接口轮询。`/v1/videos` 传入 `size`（`WIDTHxHEIGHT`）时自动映射 `720p`/`1080p`/`4k`，文生/全能参考自动取最接近的官方比例（`16:9`、`9:16`、`1:1`、`21:9`、`4:3`、`3:4`），图生视频不下发 `aspect_ratio`。
 
 ```bash
 # 1. 原生全能参考视频提交（omni-video）
@@ -553,7 +561,7 @@ curl --fail-with-body --request POST 'https://gateway.ai.shilijia.xyz/omni-video
   --header 'Content-Type: application/json' \
   --data-raw '{
   "contents": [
-    { "type": "prompt", "text": "保持 <<<video_1>>> 的运镜风格，将主体放在雨夜霓虹街头" },
+    { "type": "prompt", "text": "保持 @video_1 的运镜风格，将主体放在雨夜霓虹街头" },
     { "type": "feature_video", "url": "https://example.com/ref.mp4", "id": "video_1" }
   ],
   "settings": {
@@ -567,3 +575,21 @@ curl --fail-with-body --request POST 'https://gateway.ai.shilijia.xyz/omni-video
 curl --fail-with-body --request GET 'https://gateway.ai.shilijia.xyz/tasks?task_ids=task_xxxx' \
   --header 'Authorization: Bearer YOUR_API_KEY'
 ```
+
+## 五、Kling 4.5 Preview
+
+在「模型价格」选择视频按秒、按输出时长，分别设置 480P 样片与 1080P 正片单价。每次提交独立计费。下表列出上游模型名，使用公开别名时需在渠道设置模型映射。样片和转正请使用相同的公开模型名。
+
+| 渠道 | 上游模型 | 提交与查询 |
+| --- | --- | --- |
+| 可灵 | `kling-4.5-preview` | `POST /text-to-video/{model}`、`/image-to-video/{model}`、`/draft-to-video/{model}`，可加 `/kling` 前缀。查询 `GET /tasks?task_ids={id}` |
+| 百炼 | `kling/kling-v4.5-preview-video-generation` | `POST /api/v1/services/aigc/video-generation/video-synthesis`，带 `X-DashScope-Async: enable`。查询 `GET /api/v1/tasks/{id}` |
+
+两个渠道均支持文生、首帧及首尾帧生成，时长 3～45 秒，SDR、有声。未传时长时，提示词也能决定时长，因此按 45 秒预扣。可灵以 `usage.output_duration` 结算，文件时长仅供展示。百炼使用 `usage.output_video_duration` 核对 `usage.duration`。可灵原生还可在图生视频接口使用最多 9 个带独立 `id` 的 `refer_image`，不能混用首尾帧。详见[可灵图生视频](https://kling.ai/document-api/api/video/4-5-preview/image-to-video)和[百炼可灵](https://help.aliyun.com/zh/model-studio/kling-video-generation-api-reference/)。
+
+| 操作 | 可灵请求体 | 百炼请求体 |
+| --- | --- | --- |
+| 生成样片 | `{"prompt":"海浪","settings":{"resolution":"480p","duration":10}}` | `{"model":"kling/kling-v4.5-preview-video-generation","input":{"prompt":"海浪"},"parameters":{"resolution":"480p","duration":10}}` |
+| 转正片 | `{"draft_id":"task_xxx","settings":{"resolution":"1080p"}}` | `{"model":"kling/kling-v4.5-preview-video-generation","input":{"draft_id":"task_xxx"}}` |
+
+查询样片成功后，取可灵的 `data[0].outputs[0].id` 或百炼的 `output.id` 作为 `draft_id`。通用 `/v1/videos` 入口可在请求体顶层指定 `model`，查询时读取 `metadata.draft_id`。网关使用平台任务 ID 关联已结算样片，校验用户、模型、渠道、密钥与有效期。转正沿用样片时长，不能修改素材、提示词或比例。有效期通常为 14 天，按[可灵返回的到期时间](https://kling.ai/document-api/api/video/4-5-preview/draft-to-video)优先判断。直接生成 1080P 可省略分辨率，无需先生成样片。

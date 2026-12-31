@@ -36,6 +36,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { roundCnyForDisplay } from '@/lib/currency'
 
 import { billingTimestamp, getBillingUsageDetails } from '../api'
 
@@ -99,7 +100,12 @@ export function UsageDetailsDialog(props: {
                     {item.kind === 'refund' ? t('Refund') : t('Consumption')}
                   </TableCell>
                   <TableCell className='text-right tabular-nums'>
-                    {query.data.currency.symbol} {item.amount}
+                    <span title={item.amount}>
+                      {query.data.currency.symbol}{' '}
+                      {query.data.currency.code === 'CNY'
+                        ? roundCnyForDisplay(item.amount).toFixed(2)
+                        : item.amount}
+                    </span>
                   </TableCell>
                   <TableCell className='max-w-80 break-all whitespace-normal'>
                     {item.request_id || '—'}

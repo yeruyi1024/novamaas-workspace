@@ -253,6 +253,9 @@ func ModelPriceWithRatio(c *gin.Context, info *relaycommon.RelayInfo, promptToke
 
 // ModelPriceHelperPerCall 按次/按量计费的 PriceHelper (MJ、Task)
 func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hosttypes.PriceData, error) {
+	if billing_setting.MediaPricingFor(info.OriginModelName) != nil {
+		return hosttypes.PriceData{}, fmt.Errorf("channel does not provide verified media usage")
+	}
 	groupRatioInfo, err := ResolveSaleRatio(c, info, info.GetChannelID())
 	if err != nil {
 		return hosttypes.PriceData{}, err
@@ -313,7 +316,7 @@ func HasModelBillingConfig(modelName string) bool {
 		_, err := hyImagePrice(&relaycommon.RelayInfo{OriginModelName: modelName}, hosttypes.GroupRatioInfo{GroupRatio: 1})
 		return err == nil
 	}
-	if billing_setting.HasValidVideoPricing(modelName) {
+	if billing_setting.MediaPricingFor(modelName) != nil || billing_setting.HasValidVideoPricing(modelName) {
 		return true
 	}
 	if _, ok := ratio_setting.GetModelPrice(modelName, false); ok {

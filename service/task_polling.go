@@ -75,7 +75,11 @@ func sweepTimedOutTasks(ctx context.Context) {
 		task.Status = model.TaskStatusFailure
 		task.Progress = "100%"
 		task.FinishTime = now
-		if isLegacy {
+		if bc := task.PrivateData.BillingContext; bc != nil && bc.MediaBilling != nil {
+			task.Status = model.TaskStatusUnknown
+			task.FailReason = "media task timeout, reservation retained for reconciliation"
+			bc.MediaBilling.Status = "review"
+		} else if isLegacy {
 			task.FailReason = legacyReason
 			// 旧系统任务明确不退款，随终态 CAS 一并清掉 quota，
 			// 避免留下可再次退款的计费状态。
@@ -94,7 +98,7 @@ func sweepTimedOutTasks(ctx context.Context) {
 			continue
 		}
 		timedOutCount++
-		if !isLegacy && task.Quota != 0 {
+		if !isLegacy && task.Status == model.TaskStatusFailure && task.Quota != 0 {
 			RefundTaskQuota(ctx, task, reason)
 		}
 	}
@@ -154,6 +158,13 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 		nullTaskIds := make([]int64, 0)
 		for _, task := range tasks {
 			upstreamID := task.GetUpstreamTaskID()
+			if bc := task.PrivateData.BillingContext; bc != nil && bc.MediaBilling != nil {
+				// An intent is persisted before POST. Never poll its placeholder as
+				// though it were a provider task ID.
+				if task.Status == model.TaskStatusNotStart && upstreamID == task.TaskID {
+					continue
+				}
+			}
 			if upstreamID == "" {
 				// 统计失败的未完成任务
 				nullTaskIds = append(nullTaskIds, task.ID)
@@ -233,6 +244,9 @@ func updateSunoTasks(ctx context.Context, channelId int, taskIds []string, taskM
 		var failedIDs []int64
 		for _, upstreamID := range taskIds {
 			if t, ok := taskM[upstreamID]; ok {
+				if bc := t.PrivateData.BillingContext; bc != nil && bc.MediaBilling != nil {
+					continue
+				}
 				failedIDs = append(failedIDs, t.ID)
 			}
 		}
@@ -500,6 +514,9 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		logger.LogError(ctx, fmt.Sprintf("Task %s not found in taskM", taskId))
 		return fmt.Errorf("task %s not found", taskId)
 	}
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.MediaBilling != nil && task.ChannelId != ch.Id {
+		return fmt.Errorf("unverified media task channel")
+	}
 	if ch.Type == constant.ChannelTypeBGWHCM && task.Status == model.TaskStatusNotStart &&
 		task.SubmitTime > 0 && time.Now().Unix()-task.SubmitTime < 30 {
 		// Pre-submit intent row for an in-flight POST /api/portal/jobs: wait for
@@ -620,6 +637,11 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		pollError = "upstream response parser returned no task result"
 		return fmt.Errorf("parseTaskResult failed for task %s: %s", taskId, pollError)
 	}
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.MediaBilling != nil {
+		if taskResult.TaskID == "" || taskResult.TaskID != task.GetUpstreamTaskID() || taskResult.Status == "" {
+			return fmt.Errorf("unverified media task response for %s", task.TaskID)
+		}
+	}
 	if ch.Type == constant.ChannelTypeBGWHCM && taskResult.TaskID != "" && taskResult.TaskID != task.GetUpstreamTaskID() {
 		pollError = fmt.Sprintf("mismatched upstream task id: got %s", taskResult.TaskID)
 		return fmt.Errorf("parseTaskResult failed for task %s: %s", taskId, pollError)
@@ -636,7 +658,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	if sanitizer, ok := adaptor.(taskDataSanitizer); ok {
 		task.Data = sanitizer.SanitizeTaskData(task.TaskID, responseBody)
 	} else {
-		task.Data = redactVideoResponseBody(responseBody)
+		task.Data = redactVideoResponseBody(responseBody, task.TaskID, taskResult.VideoUsage)
 	}
 
 	if !dashScope {
@@ -764,7 +786,14 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		settleTaskBillingOnCompleteWithChannel(ctx, ch, adaptor, task, taskResult)
 	}
 	if shouldRefund {
-		RefundTaskQuota(ctx, task, task.FailReason)
+		refunded := RefundTaskQuota(ctx, task, task.FailReason)
+		if bc := task.PrivateData.BillingContext; bc != nil && bc.MediaBilling != nil {
+			bc.MediaBilling.Status = "review"
+			if refunded {
+				bc.MediaBilling.Status = "refunded"
+			}
+			persistTaskPrivateData(ctx, task)
+		}
 	}
 	if terminalStatePersisted {
 		storageService.ScheduleTaskCleanup(task.TaskID, common.GetTimestamp())
@@ -790,10 +819,30 @@ func sanitizeBGWHCMPollHistoryBody(sanitized []byte) []byte {
 	return out
 }
 
-func redactVideoResponseBody(body []byte) []byte {
+func redactVideoResponseBody(body []byte, publicID string, usage *relaycommon.TaskVideoUsage) []byte {
 	var m map[string]any
 	if err := common.Unmarshal(body, &m); err != nil {
 		return body
+	}
+	if usage != nil && usage.Draft != nil {
+		// The raw vendor handle is kept in private_data only. Native and
+		// compatible clients use the same public task ID for conversion.
+		if output, ok := m["output"].(map[string]any); ok && output["id"] == usage.Draft.ID {
+			output["id"] = publicID
+		}
+		entries, ok := m["data"].([]any)
+		if !ok {
+			entries = []any{m["data"]}
+		}
+		for _, item := range entries {
+			entry, _ := item.(map[string]any)
+			outputs, _ := entry["outputs"].([]any)
+			for _, output := range outputs {
+				if video, ok := output.(map[string]any); ok && video["id"] == usage.Draft.ID {
+					video["id"] = publicID
+				}
+			}
+		}
 	}
 	resp, _ := m["response"].(map[string]any)
 	if resp != nil {
@@ -837,6 +886,10 @@ func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor
 
 func settleTaskBillingOnCompleteWithChannel(ctx context.Context, ch *model.Channel, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) {
 	if !verifyTaskSaleSnapshot(ctx, task) {
+		return
+	}
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.MediaBilling != nil {
+		settleMediaTask(ctx, ch, task, taskResult)
 		return
 	}
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.VideoBilling != nil {

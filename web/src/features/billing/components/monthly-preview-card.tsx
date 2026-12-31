@@ -196,7 +196,7 @@ export function MonthlyPreviewCard(props: {
                 <BillingRows
                   rows={data.formal.days}
                   total={data.formal.total}
-                  symbol={data.formal.currency.symbol}
+                  currency={data.formal.currency}
                   roundingDifference={data.formal.rounding_difference}
                 />
               </section>
@@ -238,7 +238,7 @@ export function MonthlyPreviewCard(props: {
             <BillingRows
               rows={data.reference.days}
               total={data.reference.total}
-              symbol={data.reference.currency.symbol}
+              currency={data.reference.currency}
               roundingDifference={data.reference.rounding_difference}
               onSelectRow={
                 props.onSelectDay

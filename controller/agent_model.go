@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -238,6 +239,12 @@ func agentVendors() map[int]string {
 }
 
 func agentModelKind(p model.Pricing) string {
+	if p.MediaPricing != nil {
+		if p.MediaPricing.Mode == billing_setting.MediaImage {
+			return "image"
+		}
+		return "video"
+	}
 	switch {
 	case p.VideoPricing != nil || slices.Contains(p.SupportedEndpointTypes, constant.EndpointTypeOpenAIVideo):
 		return "video"

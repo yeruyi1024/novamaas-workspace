@@ -28,30 +28,34 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { toIntlLocale } from '@/i18n/languages'
+import { roundCnyForDisplay } from '@/lib/currency'
 
 import { sumUsageAuditAmounts } from '../lib/usage-audit'
+import type { BillingCurrency } from '../types'
 import type { UsageAuditSummary } from '../usage-audit-api'
 
 export function UsageAuditMoney(props: {
   value?: string | null
-  symbol: string
+  currency: BillingCurrency
 }) {
   const { i18n } = useTranslation()
   if (props.value == null || props.value === '') return <span>—</span>
   return (
     <span title={props.value}>
-      {props.symbol}{' '}
-      {Number(props.value).toLocaleString(toIntlLocale(i18n.language), {
-        minimumFractionDigits: 6,
-        maximumFractionDigits: 9,
-      })}
+      {props.currency.symbol}{' '}
+      {props.currency.code === 'CNY'
+        ? roundCnyForDisplay(props.value).toFixed(2)
+        : Number(props.value).toLocaleString(toIntlLocale(i18n.language), {
+            minimumFractionDigits: 6,
+            maximumFractionDigits: 9,
+          })}
     </span>
   )
 }
 
 export function UsageAuditCostTable(props: {
   summary: UsageAuditSummary
-  symbol: string
+  currency: BillingCurrency
   label: string
 }) {
   const { t } = useTranslation()
@@ -153,7 +157,7 @@ export function UsageAuditCostTable(props: {
                       )
                     : comparison?.platform[row.field]
                 }
-                symbol={props.symbol}
+                currency={props.currency}
               />
             </TableCell>
             <TableCell className='text-right'>
@@ -166,7 +170,7 @@ export function UsageAuditCostTable(props: {
                       )
                     : comparison?.list[row.field]
                 }
-                symbol={props.symbol}
+                currency={props.currency}
               />
             </TableCell>
             <TableCell className='text-right'>
@@ -179,7 +183,7 @@ export function UsageAuditCostTable(props: {
                       )
                     : comparison?.difference[row.field]
                 }
-                symbol={props.symbol}
+                currency={props.currency}
               />
             </TableCell>
           </TableRow>
@@ -191,19 +195,19 @@ export function UsageAuditCostTable(props: {
             <TableCell className='text-right'>
               <UsageAuditMoney
                 value={comparison?.platform[row.field]}
-                symbol={props.symbol}
+                currency={props.currency}
               />
             </TableCell>
             <TableCell className='text-right'>
               <UsageAuditMoney
                 value={comparison?.list[row.field]}
-                symbol={props.symbol}
+                currency={props.currency}
               />
             </TableCell>
             <TableCell className='text-right'>
               <UsageAuditMoney
                 value={comparison?.difference[row.field]}
-                symbol={props.symbol}
+                currency={props.currency}
               />
             </TableCell>
           </TableRow>
@@ -218,19 +222,19 @@ export function UsageAuditCostTable(props: {
           <TableCell className='text-right'>
             <UsageAuditMoney
               value={comparison?.platform.total}
-              symbol={props.symbol}
+              currency={props.currency}
             />
           </TableCell>
           <TableCell className='text-right'>
             <UsageAuditMoney
               value={comparison?.list.total}
-              symbol={props.symbol}
+              currency={props.currency}
             />
           </TableCell>
           <TableCell className='text-right'>
             <UsageAuditMoney
               value={comparison?.difference.total}
-              symbol={props.symbol}
+              currency={props.currency}
             />
           </TableCell>
         </TableRow>

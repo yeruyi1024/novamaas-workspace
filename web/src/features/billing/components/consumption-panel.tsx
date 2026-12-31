@@ -104,7 +104,7 @@ export function ConsumptionPanel(props: {
             <BillingRows
               rows={day.data.hours}
               total={day.data.total}
-              symbol={day.data.currency.symbol}
+              currency={day.data.currency}
               roundingDifference={day.data.rounding_difference}
               onSelectRow={(row) => setHour(Number(row.label.slice(0, 2)))}
             />

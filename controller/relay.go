@@ -27,6 +27,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	storageService "github.com/QuantumNous/new-api/service/storage"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
@@ -197,6 +198,20 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 
 	relayInfo.SetEstimatePromptTokens(tokens)
+	relayInfo.MediaPricing = billing_setting.MediaPricingFor(relayInfo.OriginModelName)
+	if queued, ok := c.Get(agentImageBillingTask); ok {
+		task := queued.(*model.Task)
+		if bc := task.PrivateData.BillingContext; bc != nil && bc.MediaBilling != nil && bc.MediaBilling.Status == "queued" {
+			relayInfo.MediaBilling = bc.MediaBilling
+			relayInfo.MediaPricing = &bc.MediaBilling.Pricing
+			relayInfo.PricingTime = time.Unix(task.SubmitTime, 0)
+			relayInfo.TimePrice = &billing_setting.TimePrice{Multiplier: bc.MediaBilling.Time}
+		}
+	}
+	if relayInfo.MediaPricing != nil && (relayFormat != types.RelayFormatOpenAIImage || relayInfo.MediaPricing.Mode != billing_setting.MediaImage) {
+		newAPIError = types.NewErrorWithStatusCode(errors.New("unsupported media pricing for this endpoint"), types.ErrorCodeModelPriceError, 400, types.ErrOptionWithSkipRetry())
+		return
+	}
 
 	if c.GetString(model.RequestedOutputType) == "image" && c.GetString("agent_session_id") == "background" {
 		relayInfo.ForcePreConsume = true
@@ -204,6 +219,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	defer func() {
 		// A dispatched Hy image may still be billable after a timeout. Its
 		// order owns settlement and release, including provider rejection.
+		if relayInfo.MediaBilling != nil && relayInfo.MediaBilling.Status == "dispatched" {
+			service.RecordUncertainMediaImage(c, relayInfo)
+			if queued, ok := c.Get(agentImageBillingTask); ok {
+				task := queued.(*model.Task)
+				task.Quota = relayInfo.FinalPreConsumedQuota
+				task.PrivateData.BillingContext = relay.BuildTaskBillingContext(relayInfo)
+			}
+			return
+		}
 		if hyImage {
 			return
 		}
@@ -241,7 +265,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			newAPIError = types.NewErrorWithStatusCode(priceErr, types.ErrorCodeModelPriceError, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 			break
 		}
-		if relayInfo.TieredBillingSnapshot != nil {
+		if relayInfo.MediaPricing != nil {
+			// The final converted body, including overrides, determines the reservation.
+			relayInfo.PriceData.GroupRatioInfo = ratio
+			newAPIError = nil
+		} else if relayInfo.TieredBillingSnapshot != nil {
 			// Keep the original expression and request input across retries.
 			relayInfo.PriceData.GroupRatioInfo = ratio
 			newAPIError = service.PrepareTieredBillingForSelectedGroup(c, relayInfo)
@@ -288,6 +316,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			relayInfo.LastError = nil
 			if raw, ok := c.Get(agentImageBillingTask); ok {
 				task := raw.(*model.Task)
+				if relayInfo.MediaBilling != nil {
+					task.Quota = relayInfo.PriceData.Quota
+				}
 				task.Group = relayInfo.UsingGroup
 				task.ChannelId = channel.Id
 				task.PrivateData.BillingSource = relayInfo.BillingSource
@@ -306,7 +337,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			return
 		}
 
-		if hyImage {
+		if hyImage || relayInfo.MediaPricing != nil {
 			// Retrying after dispatch could generate and charge for a second image.
 			return
 		}
@@ -758,7 +789,7 @@ func RelayTask(c *gin.Context) {
 				types.NewOpenAIError(taskErr.Error, types.ErrorCodeBadResponseStatusCode, taskErr.StatusCode))
 		}
 
-		if !shouldRetryTaskRelay(c, channel.Id, taskErr, common.RetryTimes-retryParam.GetRetry()) {
+		if relayInfo.MediaPricing != nil || !shouldRetryTaskRelay(c, channel.Id, taskErr, common.RetryTimes-retryParam.GetRetry()) {
 			break
 		}
 	}
@@ -788,6 +819,10 @@ func RelayTask(c *gin.Context) {
 		task.PrivateData.NodeName = common.NodeName
 		task.PrivateData.BillingContext = relay.BuildTaskBillingContext(relayInfo)
 		task.Quota = result.Quota
+		if result.PendingReconcile && relayInfo.MediaBilling != nil {
+			task.Progress = "100%"
+			task.Status = model.TaskStatusUnknown
+		}
 		task.Data = result.TaskData
 		task.Action = relayInfo.Action
 		if result.InitialStatus != "" {

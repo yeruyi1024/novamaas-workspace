@@ -50,6 +50,39 @@ describe('Consumption drill-down', () => {
     vi.clearAllMocks()
     useAuthStore.getState().auth.setUser(null)
   })
+  test('CNY totals round independently of the rows and show the resulting difference', () => {
+    const first = {
+      ...empty,
+      label: '08:00',
+      charge: '0.014000',
+      amount: '0.014000',
+      count: 1,
+    }
+    const second = { ...first, label: '09:00' }
+    const total = {
+      ...empty,
+      label: 'total',
+      charge: '0.028000',
+      amount: '0.028000',
+      count: 2,
+    }
+    render(
+      <BillingRows
+        currency={{ ...currency, code: 'CNY', symbol: '¥' }}
+        rows={[first, second]}
+        total={total}
+        roundingDifference='0.000000'
+      />
+    )
+    expect(screen.getAllByText('¥ 0.03')).toHaveLength(2)
+    const diff = screen.getByRole('row', {
+      name: /Display rounding difference/,
+    })
+    expect(within(diff).getByText('¥ 0.01')).toBeVisible()
+    expect(screen.getAllByTitle('0.014000')[0]).toHaveTextContent('¥ 0.01')
+    expect(total.amount).toBe('0.028000')
+  })
+
   test('only populated hours are actionable; future hours do not display zero charges', async () => {
     const onSelect = vi.fn()
     render(
@@ -66,7 +99,7 @@ describe('Consumption drill-down', () => {
           { ...empty, label: '23:00', state: 'future' },
         ]}
         total={empty}
-        symbol='$'
+        currency={currency}
         onSelectRow={onSelect}
       />
     )
@@ -109,7 +142,7 @@ describe('Consumption drill-down', () => {
           cost: '0.250000',
           profit: '0.750000',
         }}
-        symbol='$'
+        currency={currency}
       />
     )
 

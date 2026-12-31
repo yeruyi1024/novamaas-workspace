@@ -29,6 +29,7 @@ import {
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { sideDrawerContentClassName } from '@/components/drawer-layout'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -41,7 +42,6 @@ import {
 import {
   Form,
   FormControl,
-  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -63,8 +63,14 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ScheduleEditor } from '@/components/weekly-schedule'
 import { cn } from '@/lib/utils'
-import { scheduleError, type WeeklySchedule } from '@/lib/weekly-schedule'
+import {
+  emptySchedule,
+  scheduleError,
+  type WeeklySchedule,
+} from '@/lib/weekly-schedule'
 
+import { scheduleSchema, type MediaEditorContext } from './media-pricing'
+import { MediaPricingForm } from './media-pricing-form'
 import {
   displayPrice,
   validBasePrice,
@@ -92,13 +98,14 @@ import {
 } from './model-pricing-core'
 import { PriceInput, PriceLane } from './model-pricing-inputs'
 import { usePriceView } from './pricing-currency-context'
-import { PricingCurrencySwitch } from './pricing-currency-view'
 import { dividePrice } from './pricing-format'
+import { useMediaPricingEditor } from './use-media-pricing-editor'
 import { VideoPricingEditor } from './video-pricing-editor'
 
 export type { ModelRatioData } from './model-pricing-core'
 
 type ModelPricingSheetProps = {
+  media?: MediaEditorContext
   open: boolean
   onOpenChange: (open: boolean) => void
   editData?: ModelRatioData | null
@@ -111,7 +118,6 @@ type ModelPricingEditorPanelProps = Omit<
   'open' | 'onOpenChange'
 > & {
   className?: string
-  showCurrencySwitch?: boolean
 }
 
 export type ModelPricingEditorPanelHandle = {
@@ -123,7 +129,7 @@ export const ModelPricingSheet = forwardRef<
   ModelPricingEditorPanelHandle,
   ModelPricingSheetProps
 >(function ModelPricingSheet(
-  { open, onOpenChange, editData, onSave, isSaving },
+  { open, onOpenChange, editData, onSave, isSaving, media },
   ref
 ) {
   const { t } = useTranslation()
@@ -142,10 +148,10 @@ export const ModelPricingSheet = forwardRef<
         </SheetHeader>
         <ModelPricingEditorPanel
           ref={ref}
+          media={media}
           editData={editData}
           onSave={onSave}
           isSaving={isSaving}
-          showCurrencySwitch
           className='h-full rounded-none border-0'
         />
       </SheetContent>
@@ -157,11 +163,12 @@ export const ModelPricingEditorPanel = forwardRef<
   ModelPricingEditorPanelHandle,
   ModelPricingEditorPanelProps
 >(function ModelPricingEditorPanel(
-  { editData, className, onSave, isSaving, showCurrencySwitch },
+  { editData, className, onSave, isSaving, media },
   ref
 ) {
   const { t } = useTranslation()
-  const [pricingMode, setPricingMode] = useState<PricingMode>('per-token')
+  const [selectedMode, setPricingMode] = useState<PricingMode | null>(null)
+  const pricingMode = selectedMode ?? 'per-token'
   const [promptPrice, setPromptPrice] = useState('')
   const [lanePrices, setLanePrices] = useState<Record<LaneKey, string>>({
     ...EMPTY_LANE_PRICES,
@@ -179,8 +186,11 @@ export const ModelPricingEditorPanel = forwardRef<
   const [priceEdited, setPriceEdited] = useState(false)
   const [baseCurrency, setCurrency] = useState<PriceCurrency>('USD')
   const [priceError, setPriceError] = useState(false)
-  const [timePricing, setTimePricing] = useState<WeeklySchedule>()
-  const [showSchedule, setShowSchedule] = useState(false)
+  const [timeDraft, setTimeDraft] = useState<{
+    base: string
+    value: WeeklySchedule
+  }>()
+  const [confirmBase, setConfirmBase] = useState(false)
   const isEditMode = !!editData
 
   const form = useForm<ModelPricingFormValues>({
@@ -213,7 +223,7 @@ export const ModelPricingEditorPanel = forwardRef<
         audioRatio: editData.audioRatio || '',
         audioCompletionRatio: editData.audioCompletionRatio || '',
       })
-      let nextMode: PricingMode = 'per-token'
+      let nextMode: PricingMode | null = editData.ratio ? 'per-token' : null
       if (editData.billingMode === 'video_per_second') {
         nextMode = 'video_per_second'
       } else if (editData.billingMode === 'tiered_expr') {
@@ -240,7 +250,7 @@ export const ModelPricingEditorPanel = forwardRef<
         audioRatio: '',
         audioCompletionRatio: '',
       })
-      setPricingMode('per-token')
+      setPricingMode(null)
       setBillingExpr('')
       setRequestRuleExpr('')
       setVideoPricingDraft(createInitialVideoPricingDraft(null))
@@ -253,8 +263,7 @@ export const ModelPricingEditorPanel = forwardRef<
     setPriceEdited(false)
     setCurrency(editData?.currency ?? 'USD')
     setPriceError(false)
-    setTimePricing(editData?.timePricing)
-    setShowSchedule(false)
+    setTimeDraft(undefined)
   }, [editData, form])
 
   const setFormValue = (field: keyof ModelPricingFormValues, value: string) => {
@@ -265,6 +274,29 @@ export const ModelPricingEditorPanel = forwardRef<
   }
 
   const watchedValues = form.watch()
+  const name = editData?.name ?? watchedValues.name.trim()
+  const mediaEditor = useMediaPricingEditor(media, name, isEditMode)
+  const { active: mediaActive, saved: savedMedia } = mediaEditor
+  const baseTab = media ? selectedMode : pricingMode
+  const choosingMode = !baseTab && !mediaActive
+  const savedTime = scheduleSchema.safeParse(
+    media && Object.hasOwn(media.options.schedules, name)
+      ? media.options.schedules[name]
+      : (editData?.timePricing ?? emptySchedule)
+  )
+  const schedule = timeDraft?.value ?? savedTime.data ?? emptySchedule
+  const currentTime = JSON.stringify(savedTime.data)
+  const timeChanged = !!timeDraft && JSON.stringify(schedule) !== currentTime
+  const staleTime = timeChanged && timeDraft.base !== currentTime
+  const timePricing =
+    timeDraft || editData?.timePricing || schedule.enabled
+      ? schedule
+      : undefined
+  const guard = media?.guard
+  const dirty = priceEdited || timeChanged || mediaEditor.hasDraft
+  useEffect(() => {
+    guard?.onDirtyChange(dirty)
+  }, [dirty, guard])
   const currency = view?.currency ?? baseCurrency
   const convert = (value: string) => displayPrice(value, baseCurrency, view)
   const displayedInput = convert(promptPrice)
@@ -407,8 +439,19 @@ export const ModelPricingEditorPanel = forwardRef<
   }
 
   const handleModeChange = (value: string) => {
-    setShowSchedule(value === 'time')
-    if (value === 'time') return
+    if (mediaEditor.saving || isSaving) return
+    if (
+      media &&
+      (value === 'image' ||
+        value === 'output_seconds' ||
+        value === 'video_tokens')
+    ) {
+      mediaEditor.select(
+        value === 'output_seconds' ? mediaEditor.lastSeconds : value
+      )
+      return
+    }
+    mediaEditor.setActive(false)
     setPricingMode(value as PricingMode)
     setVideoPricingError('')
   }
@@ -473,7 +516,6 @@ export const ModelPricingEditorPanel = forwardRef<
 
   const validatePricingValues = useCallback(() => {
     if (timePricing && scheduleError(timePricing, true)) {
-      setShowSchedule(true)
       return false
     }
 
@@ -481,7 +523,9 @@ export const ModelPricingEditorPanel = forwardRef<
       const price =
         pricingMode === 'per-token' ? promptPrice : form.getValues('price')
       const invalid =
-        (baseCurrency === 'CNY' || editData?.currency === 'CNY') &&
+        (!!savedMedia ||
+          baseCurrency === 'CNY' ||
+          editData?.currency === 'CNY') &&
         (!validBasePrice(price) ||
           (pricingMode === 'per-token' &&
             laneConfigs.some(
@@ -493,7 +537,6 @@ export const ModelPricingEditorPanel = forwardRef<
             )))
       setPriceError(invalid)
       if (invalid) {
-        setShowSchedule(false)
         return false
       }
     }
@@ -542,6 +585,7 @@ export const ModelPricingEditorPanel = forwardRef<
   }, [
     baseCurrency,
     editData?.currency,
+    savedMedia,
     timePricing,
     form,
     laneEnabled,
@@ -597,6 +641,7 @@ export const ModelPricingEditorPanel = forwardRef<
         priceEdited ||
         pricingMode !== (editData.billingMode ?? 'per-token'),
       commitDraft: async () => {
+        if (mediaActive || choosingMode || staleTime) return null
         const isValid = await form.trigger()
         if (!isValid || !validatePricingValues()) return null
         return buildSubmitData(form.getValues())
@@ -605,6 +650,9 @@ export const ModelPricingEditorPanel = forwardRef<
     [
       form,
       validatePricingValues,
+      mediaActive,
+      choosingMode,
+      staleTime,
       buildSubmitData,
       editData,
       priceEdited,
@@ -612,205 +660,291 @@ export const ModelPricingEditorPanel = forwardRef<
     ]
   )
 
-  const showActions = Boolean(onSave)
+  if (!savedTime.success) {
+    return (
+      <p role='alert'>
+        {t('Time-based pricing')} · {t('Invalid JSON')}
+      </p>
+    )
+  }
+  const scheduleEditor = (
+    <>
+      <ScheduleEditor
+        key={timeDraft?.base ?? currentTime}
+        pricing
+        value={schedule}
+        onChange={(value) =>
+          setTimeDraft(
+            JSON.stringify(value) === currentTime
+              ? undefined
+              : { base: timeDraft?.base ?? currentTime, value }
+          )
+        }
+      />
+      {staleTime && (
+        <div role='alert' className='flex flex-wrap items-center gap-2 text-sm'>
+          <span className='text-destructive'>
+            {t('The saved schedule changed while you were editing.')}
+          </span>
+          <Button
+            type='button'
+            variant='outline'
+            onClick={() => setTimeDraft(undefined)}
+          >
+            {t('Use saved schedule')}
+          </Button>
+        </div>
+      )}
+    </>
+  )
 
   return (
     <div
       className={cn(
-        'bg-background flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border',
+        'bg-background @container/model-form flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border',
         className
       )}
     >
-      <div className='border-b p-4'>
-        <div className='flex flex-wrap items-start justify-between gap-3'>
-          <div className='min-w-0'>
-            <h3 className='truncate text-base font-medium'>
-              {isEditMode ? t('Edit model pricing') : t('Add model pricing')}
-            </h3>
-          </div>
-          {showCurrencySwitch && <PricingCurrencySwitch />}
-        </div>
-        {pricingMode !== 'tiered_expr' && (
-          <p className='text-muted-foreground mt-1 text-xs'>
-            {showConversion
-              ? t(
-                  'Converted from {{source}}. Editing a price saves this model in {{target}}.',
-                  { source: saveCurrency, target: effectiveCurrency }
-                )
-              : t('Prices will be saved in {{currency}}.', {
-                  currency: effectiveCurrency,
-                })}
-          </p>
-        )}
-      </div>
-
       <Form {...form}>
-        <form
-          onSubmit={(event) => event.preventDefault()}
-          className='flex min-h-0 flex-1 flex-col'
-          autoComplete='off'
+        <Tabs
+          value={mediaActive ? mediaEditor.tab : baseTab}
+          onValueChange={handleModeChange}
+          className='min-h-0 flex-1 gap-0'
         >
-          <div className='min-h-0 flex-1 overflow-y-auto p-4 pb-6'>
-            <div className='grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(220px,260px)]'>
-              <FieldGroup>
-                {warnings.length > 0 && (
-                  <Alert variant='destructive'>
-                    <AlertTriangle data-icon='inline-start' />
-                    <AlertDescription>
-                      <div className='flex flex-col gap-1'>
-                        {warnings.map((warning) => (
-                          <span key={warning}>{warning}</span>
-                        ))}
-                      </div>
-                    </AlertDescription>
-                  </Alert>
+          <header className='grid shrink-0 gap-3 border-b p-4'>
+            <h3 className='truncate pe-9 text-base font-medium'>
+              {editData?.name ?? t('Add model pricing')}
+            </h3>
+            {!isEditMode && (
+              <FormField
+                control={form.control}
+                name='name'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Model name')}</FormLabel>
+                    <FormControl>
+                      <Input placeholder={t('gpt-4')} {...field} />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
                 )}
+              />
+            )}
 
-                <FormField
-                  control={form.control}
-                  name='name'
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>{t('Model name')}</FormLabel>
-                      <FormControl>
-                        <Input
-                          placeholder={t('gpt-4')}
-                          {...field}
-                          disabled={isEditMode}
-                        />
-                      </FormControl>
-                      <FormDescription>
-                        {t(
-                          'The exact model identifier as used in API requests.'
-                        )}
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                <Tabs
-                  value={showSchedule ? 'time' : pricingMode}
-                  onValueChange={handleModeChange}
-                  className='gap-4'
-                >
-                  <TabsList className='flex h-auto w-full flex-wrap'>
-                    <TabsTrigger value='per-token'>
-                      {t('Per-token')}
-                    </TabsTrigger>
-                    <TabsTrigger value='per-request'>
-                      {t('Per-request')}
-                    </TabsTrigger>
-                    <TabsTrigger value='time'>
-                      {t('Time-based pricing')}
-                      {timePricing?.enabled ? ' ✓' : ''}
-                    </TabsTrigger>
-                    {editData?.billingMode === 'tiered_expr' && (
-                      <TabsTrigger value='tiered_expr'>
-                        {t('Expression')}
-                      </TabsTrigger>
-                    )}
-                    <TabsTrigger value='video_per_second'>
-                      {t('Video per-second')}
-                    </TabsTrigger>
-                  </TabsList>
-
-                  {!showSchedule &&
-                    (pricingMode === 'per-token' ||
-                      pricingMode === 'per-request') &&
-                    priceError && (
-                      <p role='alert' className='text-destructive text-sm'>
-                        {t('Enter valid prices in the selected currency.')}
+            <TabsList
+              aria-label={t('Billing mode')}
+              className='flex w-full flex-wrap group-data-horizontal/tabs:h-auto [&>button]:min-h-8'
+            >
+              <TabsTrigger value='per-token'>{t('Per-token')}</TabsTrigger>
+              <TabsTrigger value='per-request'>{t('Per-request')}</TabsTrigger>
+              {media && (
+                <>
+                  <TabsTrigger value='image'>{t('Per image')}</TabsTrigger>
+                  <TabsTrigger value='output_seconds'>
+                    {t('Video per-second')}
+                  </TabsTrigger>
+                  <TabsTrigger value='video_tokens'>
+                    {t('Video tokens')}
+                  </TabsTrigger>
+                </>
+              )}
+              {editData?.billingMode === 'tiered_expr' && (
+                <TabsTrigger value='tiered_expr'>{t('Expression')}</TabsTrigger>
+              )}
+              {(!media || editData?.billingMode === 'video_per_second') && (
+                <TabsTrigger value='video_per_second'>
+                  {media ? t('Legacy video rates') : t('Video per-second')}
+                </TabsTrigger>
+              )}
+            </TabsList>
+          </header>
+          {choosingMode && (
+            <p className='text-muted-foreground p-4 text-sm'>
+              {t('Choose a billing mode')}
+            </p>
+          )}
+          {mediaActive && (
+            <TabsContent
+              value={mediaEditor.tab}
+              className='flex min-h-0 flex-col'
+            >
+              <MediaPricingForm
+                key={mediaEditor.pricing.mode}
+                name={name}
+                editor={mediaEditor}
+                validateName={async () => {
+                  if (!name) {
+                    form.setError(
+                      'name',
+                      { message: t('Model name is required') },
+                      { shouldFocus: true }
+                    )
+                    return false
+                  }
+                  return form.trigger('name', { shouldFocus: true })
+                }}
+                schedule={schedule}
+                staleTime={staleTime}
+                timeChanged={timeChanged}
+                onReset={() => {
+                  mediaEditor.reset()
+                  setTimeDraft(undefined)
+                }}
+              >
+                {scheduleEditor}
+              </MediaPricingForm>
+            </TabsContent>
+          )}
+          {!mediaActive && !choosingMode && (
+            <form
+              onSubmit={(event) => event.preventDefault()}
+              className='flex min-h-0 flex-1 flex-col'
+              autoComplete='off'
+            >
+              <div className='min-h-0 flex-1 overflow-y-auto p-4 pb-6'>
+                <div className='grid items-start gap-4 @min-[800px]/model-form:grid-cols-[minmax(0,1fr)_minmax(200px,240px)]'>
+                  <FieldGroup>
+                    {pricingMode !== 'tiered_expr' && (
+                      <p className='text-muted-foreground mt-1 text-xs'>
+                        {showConversion
+                          ? t(
+                              'Converted from {{source}}. Editing a price saves this model in {{target}}.',
+                              {
+                                source: saveCurrency,
+                                target: effectiveCurrency,
+                              }
+                            )
+                          : t('Prices will be saved in {{currency}}.', {
+                              currency: effectiveCurrency,
+                            })}
                       </p>
                     )}
-                  <TabsContent value='per-token' className='pt-0'>
-                    <FieldGroup className='gap-5'>
-                      <Field>
-                        <FieldLabel>{t('Input price')}</FieldLabel>
-                        <PriceInput
-                          currency={currency}
-                          value={displayedInput}
-                          placeholder='3'
-                          onChange={handlePromptPriceChange}
+                    {warnings.length > 0 && (
+                      <Alert variant='destructive'>
+                        <AlertTriangle data-icon='inline-start' />
+                        <AlertDescription>
+                          <div className='flex flex-col gap-1'>
+                            {warnings.map((warning) => (
+                              <span key={warning}>{warning}</span>
+                            ))}
+                          </div>
+                        </AlertDescription>
+                      </Alert>
+                    )}
+
+                    {(pricingMode === 'per-token' ||
+                      pricingMode === 'per-request') &&
+                      priceError && (
+                        <p role='alert' className='text-destructive text-sm'>
+                          {t('Enter valid prices in the selected currency.')}
+                        </p>
+                      )}
+                    <TabsContent value='per-token' className='pt-0'>
+                      <FieldGroup className='gap-5'>
+                        <Field>
+                          <FieldLabel>{t('Input price')}</FieldLabel>
+                          <PriceInput
+                            currency={currency}
+                            value={displayedInput}
+                            placeholder='3'
+                            onChange={handlePromptPriceChange}
+                          />
+                          <FieldDescription>
+                            {t('{{currency}} per 1M tokens', { currency })}
+                          </FieldDescription>
+                        </Field>
+
+                        <div className='grid grid-cols-[repeat(auto-fit,minmax(min(100%,400px),1fr))] gap-3'>
+                          {laneConfigs.map((lane) => {
+                            const disabled =
+                              lane.key === 'audioOutput' &&
+                              (!laneEnabled.audioInput ||
+                                !hasValue(lanePrices.audioInput))
+                            return (
+                              <PriceLane
+                                currency={currency}
+                                key={lane.key}
+                                title={t(lane.titleKey)}
+                                description={t(lane.descriptionKey)}
+                                placeholder={lane.placeholder}
+                                value={displayedLanes[lane.key]}
+                                enabled={laneEnabled[lane.key]}
+                                disabled={disabled}
+                                onEnabledChange={(checked) =>
+                                  handleLaneToggle(lane.key, checked)
+                                }
+                                onChange={(value) =>
+                                  handleLanePriceChange(lane.key, value)
+                                }
+                              />
+                            )
+                          })}
+                        </div>
+                      </FieldGroup>
+                    </TabsContent>
+
+                    <TabsContent value='per-request' className='pt-0'>
+                      <FieldGroup className='gap-5'>
+                        <FormField
+                          control={form.control}
+                          name='price'
+                          render={({ field }) => (
+                            <FormItem className='contents'>
+                              <Field>
+                                <FieldLabel>{t('Fixed price')}</FieldLabel>
+                                <FormControl>
+                                  <InputGroup>
+                                    <InputGroupAddon>
+                                      {currency === 'CNY' ? '¥' : '$'}
+                                    </InputGroupAddon>
+                                    <InputGroupInput
+                                      inputMode='decimal'
+                                      placeholder='0.01'
+                                      {...field}
+                                      value={displayedFixed}
+                                      onChange={(event) => {
+                                        const value = event.target.value
+                                        if (numericDraftRegex.test(value)) {
+                                          beginPriceEdit()
+                                          field.onChange(value)
+                                        }
+                                      }}
+                                    />
+                                    <InputGroupAddon align='inline-end'>
+                                      {t('per request')}
+                                    </InputGroupAddon>
+                                  </InputGroup>
+                                </FormControl>
+                                <FieldDescription>
+                                  {t('{{currency}} per request', { currency })}
+                                </FieldDescription>
+                                <FormMessage />
+                              </Field>
+                            </FormItem>
+                          )}
                         />
-                        <FieldDescription>
-                          {t('{{currency}} per 1M tokens', { currency })}
-                        </FieldDescription>
-                      </Field>
+                      </FieldGroup>
+                    </TabsContent>
 
-                      <div className='grid gap-3 sm:grid-cols-[repeat(auto-fit,minmax(400px,1fr))]'>
-                        {laneConfigs.map((lane) => {
-                          const disabled =
-                            lane.key === 'audioOutput' &&
-                            (!laneEnabled.audioInput ||
-                              !hasValue(lanePrices.audioInput))
-                          return (
-                            <PriceLane
-                              currency={currency}
-                              key={lane.key}
-                              title={t(lane.titleKey)}
-                              description={t(lane.descriptionKey)}
-                              placeholder={lane.placeholder}
-                              value={displayedLanes[lane.key]}
-                              enabled={laneEnabled[lane.key]}
-                              disabled={disabled}
-                              onEnabledChange={(checked) =>
-                                handleLaneToggle(lane.key, checked)
-                              }
-                              onChange={(value) =>
-                                handleLanePriceChange(lane.key, value)
-                              }
-                            />
-                          )
-                        })}
-                      </div>
-                    </FieldGroup>
-                  </TabsContent>
-
-                  <TabsContent value='per-request' className='pt-0'>
-                    <FieldGroup className='gap-5'>
-                      <FormField
-                        control={form.control}
-                        name='price'
-                        render={({ field }) => (
-                          <FormItem className='contents'>
-                            <Field>
-                              <FieldLabel>{t('Fixed price')}</FieldLabel>
-                              <FormControl>
-                                <InputGroup>
-                                  <InputGroupAddon>
-                                    {currency === 'CNY' ? '¥' : '$'}
-                                  </InputGroupAddon>
-                                  <InputGroupInput
-                                    inputMode='decimal'
-                                    placeholder='0.01'
-                                    {...field}
-                                    value={displayedFixed}
-                                    onChange={(event) => {
-                                      const value = event.target.value
-                                      if (numericDraftRegex.test(value)) {
-                                        beginPriceEdit()
-                                        field.onChange(value)
-                                      }
-                                    }}
-                                  />
-                                  <InputGroupAddon align='inline-end'>
-                                    {t('per request')}
-                                  </InputGroupAddon>
-                                </InputGroup>
-                              </FormControl>
-                              <FieldDescription>
-                                {t('{{currency}} per request', { currency })}
-                              </FieldDescription>
-                              <FormMessage />
-                            </Field>
-                          </FormItem>
-                        )}
+                    {editData?.billingMode === 'tiered_expr' && (
+                      <TabsContent value='tiered_expr'>
+                        <pre className='break-all whitespace-pre-wrap'>
+                          {billingExpr} {requestRuleExpr}
+                        </pre>
+                      </TabsContent>
+                    )}
+                    <TabsContent value='video_per_second' className='pt-0'>
+                      <VideoPricingEditor
+                        modelName={watchedValues.name}
+                        draft={displayedVideo}
+                        errorMessage={videoPricingError}
+                        onChange={(next) => {
+                          setPriceEdited(true)
+                          setVideoPricingDraft(next)
+                          if (videoPricingError) setVideoPricingError('')
+                        }}
                       />
-                    </FieldGroup>
-                  </TabsContent>
-
-                  <TabsContent value='time'>
+                    </TabsContent>
                     {editData?.billingMode === 'tiered_expr' && (
                       <p className='text-muted-foreground text-sm'>
                         {t(
@@ -818,78 +952,72 @@ export const ModelPricingEditorPanel = forwardRef<
                         )}
                       </p>
                     )}
-                    <ScheduleEditor
-                      pricing
-                      value={timePricing}
-                      onChange={setTimePricing}
-                    />
-                  </TabsContent>
-                  {editData?.billingMode === 'tiered_expr' && (
-                    <TabsContent value='tiered_expr'>
-                      <pre className='break-all whitespace-pre-wrap'>
-                        {billingExpr} {requestRuleExpr}
-                      </pre>
-                    </TabsContent>
-                  )}
-                  <TabsContent value='video_per_second' className='pt-0'>
-                    <VideoPricingEditor
-                      modelName={watchedValues.name}
-                      draft={displayedVideo}
-                      errorMessage={videoPricingError}
-                      onChange={(next) => {
-                        setPriceEdited(true)
-                        setVideoPricingDraft(next)
-                        if (videoPricingError) setVideoPricingError('')
-                      }}
-                    />
-                  </TabsContent>
-                </Tabs>
-              </FieldGroup>
+                    {scheduleEditor}
+                  </FieldGroup>
 
-              <aside className='bg-muted/20 sticky top-0 rounded-lg border'>
-                <div className='border-b px-3 py-2'>
-                  <div className='text-sm font-medium'>{t('Preview')}</div>
-                </div>
-                <div className='divide-y'>
-                  {previewRows.map((row) => (
-                    <div key={row.key} className='grid gap-1 px-3 py-2.5'>
-                      <span className='text-muted-foreground text-xs'>
-                        {row.label}
-                      </span>
-                      <span
-                        className={cn(
-                          'min-w-0 text-sm',
-                          row.multiline
-                            ? 'font-mono text-xs leading-5 break-words whitespace-pre-wrap'
-                            : 'truncate'
-                        )}
-                      >
-                        {row.value}
-                      </span>
+                  <aside className='bg-muted/20 sticky top-0 rounded-lg border'>
+                    <div className='border-b px-3 py-2'>
+                      <div className='text-sm font-medium'>{t('Preview')}</div>
                     </div>
-                  ))}
+                    <div className='divide-y'>
+                      {previewRows.map((row) => (
+                        <div key={row.key} className='grid gap-1 px-3 py-2.5'>
+                          <span className='text-muted-foreground text-xs'>
+                            {row.label}
+                          </span>
+                          <span
+                            className={cn(
+                              'min-w-0 text-sm',
+                              row.multiline
+                                ? 'font-mono text-xs leading-5 break-words whitespace-pre-wrap'
+                                : 'truncate'
+                            )}
+                          >
+                            {row.value}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </aside>
                 </div>
-              </aside>
-            </div>
-          </div>
-          {showActions && (
-            <div className='bg-background/95 supports-[backdrop-filter]:bg-background/80 shrink-0 border-t p-3 backdrop-blur'>
-              <div className='flex flex-col-reverse gap-2 sm:flex-row sm:justify-end'>
-                {onSave && (
-                  <Button
-                    type='button'
-                    onClick={onSave}
-                    disabled={isSaving}
-                    className='w-full sm:w-auto'
-                  >
-                    <Save data-icon='inline-start' />
-                    {isSaving ? t('Saving...') : t('Save model prices')}
-                  </Button>
-                )}
               </div>
-            </div>
+              {onSave && (
+                <div className='bg-background/95 supports-[backdrop-filter]:bg-background/80 shrink-0 border-t p-3 backdrop-blur'>
+                  <div className='flex flex-col-reverse gap-2 sm:flex-row sm:justify-end'>
+                    <Button
+                      type='button'
+                      onClick={async () => {
+                        if (!savedMedia) return onSave()
+                        if ((await form.trigger()) && validatePricingValues()) {
+                          setConfirmBase(true)
+                        }
+                      }}
+                      disabled={isSaving || staleTime}
+                      className='w-full sm:w-auto'
+                    >
+                      <Save data-icon='inline-start' />
+                      {isSaving ? t('Saving...') : t('Save model prices')}
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </form>
           )}
-        </form>
+        </Tabs>
+        <ConfirmDialog
+          open={confirmBase}
+          onOpenChange={setConfirmBase}
+          title={t('Save model prices')}
+          desc={t(
+            'This removes the media rates for this model. Saved time-based pricing stays in effect.'
+          )}
+          confirmText={t('Save')}
+          isLoading={isSaving}
+          handleConfirm={async () => {
+            setConfirmBase(false)
+            await onSave?.()
+          }}
+        />
       </Form>
     </div>
   )

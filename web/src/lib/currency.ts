@@ -78,6 +78,8 @@ For commercial licensing, please contact support@quantumnous.com
  * 4. **Billing displays**: Use formatBillingCurrencyFromUSD() to avoid token display
  * 5. **Effective exchange rate**: When quotaDisplayType is 'USD', use rate of 1 regardless of config
  */
+import Decimal from 'decimal.js'
+
 import {
   useSystemConfigStore,
   DEFAULT_CURRENCY_CONFIG,
@@ -297,6 +299,30 @@ function adjustForMinimum(
   return value
 }
 
+// Display only. Quota, editable price strings and exported snapshots retain
+// their original precision. Avoid a negative zero on sub-fen refunds.
+export function roundCnyForDisplay(value: Decimal.Value): Decimal {
+  const rounded = new Decimal(value).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+  return rounded.isZero() ? rounded.abs() : rounded
+}
+
+export function formatCnyPrice(value: number | string): string {
+  const rounded = roundCnyForDisplay(value)
+  // A paid unit price must not look like an explicitly free rate.
+  if (rounded.isZero() && Number(value) > 0) return '<0.01'
+  return rounded.toFixed()
+}
+
+function displayAmountFromUSD(
+  amountUSD: number,
+  meta: Exclude<DisplayMeta, { kind: 'tokens' }>
+): number {
+  if (meta.kind === 'currency' && meta.currencyCode === 'CNY') {
+    return new Decimal(amountUSD).times(meta.exchangeRate).toNumber()
+  }
+  return amountUSD * meta.exchangeRate
+}
+
 function formatCurrencyValue(
   value: number,
   options: ResolvedCurrencyFormatOptions,
@@ -315,6 +341,19 @@ function formatCurrencyValue(
       options.digitsSmall,
       options.abbreviate
     )
+  }
+
+  if (meta.kind === 'currency' && meta.currencyCode === 'CNY') {
+    const rounded = roundCnyForDisplay(value)
+    const compact = options.compact && rounded.abs().gte(1000)
+    return new Intl.NumberFormat(options.locale, {
+      style: options.showSymbol ? 'currency' : 'decimal',
+      currency: 'CNY',
+      currencyDisplay: 'narrowSymbol',
+      notation: compact ? 'compact' : 'standard',
+      minimumFractionDigits: rounded.isZero() && value !== 0 ? 2 : 0,
+      maximumFractionDigits: 2,
+    }).format(rounded.toNumber())
   }
 
   const digits = getFractionDigits(
@@ -430,12 +469,11 @@ export function formatCurrencyFromUSD(
     )
   }
 
-  const value =
-    meta.kind === 'currency'
-      ? amountUSD * meta.exchangeRate
-      : amountUSD * meta.exchangeRate
-
-  return formatCurrencyValue(value, merged, meta)
+  return formatCurrencyValue(
+    displayAmountFromUSD(amountUSD, meta),
+    merged,
+    meta
+  )
 }
 
 /**
@@ -474,15 +512,10 @@ export function formatBillingCurrencyFromUSD(
 ): string {
   if (amountUSD == null || Number.isNaN(amountUSD)) return '-'
 
-  const { config } = getCurrencyDisplay()
-  const meta = getBillingDisplayMeta(config)
-  const merged = mergeOptions(options)
+  const meta = getBillingDisplayMeta(getConfig())
   const value =
-    meta.kind === 'currency' || meta.kind === 'custom'
-      ? amountUSD * meta.exchangeRate
-      : amountUSD
-
-  return formatCurrencyValue(value, merged, meta)
+    meta.kind === 'tokens' ? amountUSD : displayAmountFromUSD(amountUSD, meta)
+  return formatCurrencyValue(value, mergeOptions(options), meta)
 }
 
 /**
@@ -519,7 +552,13 @@ export function formatQuotaWithCurrency(
 ): string {
   if (quota == null || Number.isNaN(quota)) return '-'
 
-  const { config } = getCurrencyDisplay()
+  const { config, meta } = getCurrencyDisplay()
+  if (meta.kind === 'currency' && meta.currencyCode === 'CNY') {
+    const yuan = new Decimal(quota)
+      .times(meta.exchangeRate)
+      .div(config.quotaPerUnit)
+    return formatCurrencyValue(yuan.toNumber(), mergeOptions(options), meta)
+  }
   const amountUSD = quota / config.quotaPerUnit
   return formatCurrencyFromUSD(amountUSD, options)
 }

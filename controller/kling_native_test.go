@@ -469,16 +469,23 @@ func TestKlingLegacyAndFixedPriceRegression(t *testing.T) {
 
 	// Legacy /kling/v1/videos/text2video continues working for kling-v2-6 (flat ModelPrice = $0.50 = 250,000 quota).
 	recLeg := httptest.NewRecorder()
-	reqLeg := httptest.NewRequest(http.MethodPost, "/kling/v1/videos/text2video", strings.NewReader(`{"model_name":"kling-v2-6","prompt":"sunset","mode":"pro","duration":"5"}`))
+	const legacyPayload = `{"model_name":"kling-v2-6","prompt":"sunset","mode":"pro","duration":"5","cfg_scale":0,"sound":"on","watermark_info":{"enabled":false}}`
+	reqLeg := httptest.NewRequest(http.MethodPost, "/kling/v1/videos/text2video", strings.NewReader(legacyPayload))
 	reqLeg.Header.Set("Content-Type", "application/json")
 	engine.ServeHTTP(recLeg, reqLeg)
 	require.Equal(t, http.StatusOK, recLeg.Code, recLeg.Body.String())
 	assert.Equal(t, "/v1/videos/text2video", lastLegacyPath)
-	assert.Equal(t, "kling-v2-6", gjson.GetBytes(lastLegacyBody, "model_name").String())
-	assert.Equal(t, "pro", gjson.GetBytes(lastLegacyBody, "mode").String())
+	assert.JSONEq(t, legacyPayload, string(lastLegacyBody))
 	var legTask model.Task
 	require.NoError(t, db.Where("task_id = ?", gjson.GetBytes(recLeg.Body.Bytes(), "id").String()).First(&legTask).Error)
 	assert.Equal(t, 250_000, legTask.Quota)
+
+	conflict := httptest.NewRequest(http.MethodPost, "/kling/v1/videos/text2video", strings.NewReader(`{"model_name":"kling-v2-6","model":"kling-v3","prompt":"test"}`))
+	conflict.Header.Set("Content-Type", "application/json")
+	rejected := httptest.NewRecorder()
+	engine.ServeHTTP(rejected, conflict)
+	require.Equal(t, http.StatusBadRequest, rejected.Code)
+	assert.Contains(t, rejected.Body.String(), "model and model_name must agree")
 
 	// Legacy /kling/v1/videos/text2video rejects kling-4.0 before pre-consume.
 	recBad := httptest.NewRecorder()

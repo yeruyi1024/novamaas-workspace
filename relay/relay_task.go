@@ -185,6 +185,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	if adaptor == nil {
 		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("invalid api platform: %s", platform), "invalid_api_platform", http.StatusBadRequest)
 	}
+	info.MediaPricing = billing_setting.MediaPricingFor(info.OriginModelName)
 	adaptor.Init(info)
 	if taskErr := adaptor.ValidateRequestAndSetAction(c, info); taskErr != nil {
 		return nil, taskErr
@@ -211,7 +212,14 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// 4. 价格计算与计费估算
 	info.OriginModelName = modelName
 	info.VideoPerSecondBilling = nil
-	if billing_setting.GetBillingMode(modelName) == billing_setting.BillingModeVideoPerSecond {
+	if info.MediaPricing == nil && billing_setting.MediaPricingFor(modelName) != nil {
+		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("media model changed during submission"), "invalid_model", 400)
+	}
+	if info.MediaPricing != nil {
+		if _, ok := adaptor.(channel.MediaReservationAdaptor); !ok || info.MediaPricing.Mode == billing_setting.MediaImage {
+			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("unsupported video metering for channel"), "unsupported_media_pricing", 400)
+		}
+	} else if billing_setting.GetBillingMode(modelName) == billing_setting.BillingModeVideoPerSecond {
 		if taskErr := prepareVideoPerSecondBilling(c, info, adaptor, modelName); taskErr != nil {
 			return nil, taskErr
 		}
@@ -241,7 +249,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	}
 
 	// 7. 预扣费（首次预扣；若跨渠道/分组重试导致所需预扣额升高，追加补扣预留）
-	if !info.PriceData.FreeModel {
+	if info.MediaPricing == nil && !info.PriceData.FreeModel {
 		info.ForcePreConsume = true
 		if apiErr := service.ReserveAttempt(c, info, info.PriceData.Quota); apiErr != nil {
 			taskErr := service.TaskErrorFromAPIError(apiErr)
@@ -288,10 +296,35 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		}
 		return nil, taskErr
 	}
+	if info.MediaPricing != nil {
+		// Read the exact provider JSON after model mapping, conversion and overrides.
+		body, err := io.ReadAll(requestBody)
+		if err != nil {
+			return nil, service.TaskErrorWrapperLocal(err, "read_request_failed", 400)
+		}
+		usage, err := adaptor.(channel.MediaReservationAdaptor).MediaReservation(c, info, *info.MediaPricing, body)
+		if err != nil {
+			return nil, service.TaskErrorWrapperLocal(err, "invalid_media_usage", 400)
+		}
+		ratio, err := helper.ResolveSaleRatio(c, info, info.GetChannelID())
+		if err != nil {
+			return nil, service.TaskErrorWrapperLocal(err, "pricing_store_error", 503)
+		}
+		if err = helper.PrepareMediaPrice(info, *info.MediaPricing, ratio, usage); err != nil {
+			return nil, service.TaskErrorWrapperLocal(err, "invalid_media_price", 400)
+		}
+		if !info.PriceData.FreeModel {
+			if e := service.ReserveAttempt(c, info, info.PriceData.Quota); e != nil {
+				return nil, service.TaskErrorFromAPIError(e)
+			}
+		}
+		requestBody = bytes.NewReader(body)
+		info.MediaBilling.Status = "reserved"
+	}
 	// 9. 发送请求
 	lifecycle, hasLifecycle := adaptor.(channel.TaskSubmitLifecycle)
 	var preInsertedTask *model.Task
-	if hasLifecycle && model.DB != nil && platform != constant.TaskPlatformDashScope {
+	if model.DB != nil && (info.MediaBilling != nil || hasLifecycle && platform != constant.TaskPlatformDashScope) {
 		preInsertedTask = initPreSubmitTask(c, platform, info)
 		if err := model.DB.Create(preInsertedTask).Error; err != nil {
 			return nil, &dto.TaskError{
@@ -309,6 +342,35 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if info.TaskRelayInfo != nil {
 		info.RequestMetrics.UpstreamRequestMilliseconds += time.Since(upstreamStartedAt).Milliseconds()
+	}
+	if info.MediaBilling != nil {
+		result := &TaskSubmitResult{Platform: platform, Quota: info.PriceData.Quota, PreInsertedTask: preInsertedTask}
+		var taskErr *dto.TaskError
+		if hasLifecycle {
+			result.UpstreamTaskID, result.TaskData, result.InitialStatus, result.PendingReconcile, taskErr = lifecycle.HandleSubmitResult(c, resp, err, info)
+			result.WriteResponse = func() { lifecycle.WriteSubmitResponse(c, info, result.TaskData) }
+		} else if err != nil || resp == nil || resp.StatusCode != http.StatusOK {
+			code := http.StatusBadGateway
+			if resp != nil {
+				code = resp.StatusCode
+				if resp.Body != nil {
+					resp.Body.Close()
+				}
+			}
+			taskErr = service.TaskErrorWrapper(fmt.Errorf("media submission failed"), "media_submission_failed", code)
+		} else {
+			result.UpstreamTaskID, result.TaskData, taskErr = adaptor.DoResponse(c, resp, info)
+		}
+		if taskErr == nil && result.UpstreamTaskID != "" {
+			return result, nil
+		}
+		if taskErr != nil && !result.PendingReconcile && err == nil && resp != nil && (service.DefiniteMediaRejection(resp.StatusCode) || taskErr.LocalError && taskErr.Code == "task_failed") {
+			cleanupPreSubmitTask(preInsertedTask)
+			return nil, taskErr
+		}
+		info.MediaBilling.Status = "review"
+		result.PendingReconcile = true
+		return result, &dto.TaskError{Code: "submission_unknown", Message: "Submission status unknown. Do not retry automatically.", StatusCode: 502, SkipRetry: true, Data: map[string]any{"task_id": info.PublicTaskID}, Error: fmt.Errorf("unverified media submission")}
 	}
 	if hasLifecycle {
 		upstreamTaskID, taskData, initialStatus, pendingReconcile, taskErr := lifecycle.HandleSubmitResult(c, resp, err, info)
@@ -483,6 +545,7 @@ func prepareVideoPerSecondBilling(
 // BuildTaskBillingContext snapshots the billing context from RelayInfo onto a Task.
 func BuildTaskBillingContext(info *relaycommon.RelayInfo) *model.TaskBillingContext {
 	bc := &model.TaskBillingContext{
+		MediaBilling:    info.MediaBilling,
 		SaleSnapshot:    info.PriceData.GroupRatioInfo.SaleSnapshot,
 		CNYQuote:        info.CNYQuote,
 		ModelPrice:      info.PriceData.ModelPrice,
@@ -805,7 +868,7 @@ func aliLastFrame(task *model.Task) string {
 // 仅当渠道类型支持实时查询时触发；其他渠道或出错时返回 nil。
 // 当非 OpenAI Video API 时，还会构建自定义格式的响应体。
 func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
-	if task.Platform == constant.TaskPlatformDashScope {
+	if task.Platform == constant.TaskPlatformDashScope || task.IsDashScopeDraft() {
 		return nil
 	}
 	dashScope := task.UsesDashScopeVideo()

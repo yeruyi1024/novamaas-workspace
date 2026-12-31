@@ -227,7 +227,7 @@ function StatementContent(props: {
       <BillingRows
         rows={accountingSnapshot.days}
         total={accountingSnapshot.total}
-        symbol={snapshot.currency.symbol}
+        currency={snapshot.currency}
         roundingDifference={snapshot.rounding_difference}
       />
       <p className='text-muted-foreground text-sm'>

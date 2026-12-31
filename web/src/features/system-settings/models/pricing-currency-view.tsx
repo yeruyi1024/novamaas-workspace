@@ -58,10 +58,10 @@ export function PricingCurrencySwitch() {
   }
   return (
     <div className='flex flex-wrap items-center gap-x-3 gap-y-1 text-sm'>
-      <span className='font-medium'>{t('Pricing currency')}</span>
+      <span className='font-medium'>{t('Display currency')}</span>
       <div
         role='group'
-        aria-label={t('Pricing currency')}
+        aria-label={t('Display currency')}
         className='bg-muted inline-flex gap-1 rounded-lg p-0.5'
       >
         {(['CNY', 'USD'] as const).map((unit) => (

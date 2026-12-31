@@ -78,6 +78,9 @@ type AliVideoResponse struct {
 
 // AliVideoOutput 输出信息
 type AliVideoOutput struct {
+	ID                string `json:"id,omitempty"`
+	WatermarkVideoURL string `json:"watermark_video_url,omitempty"`
+
 	TaskID        string `json:"task_id"`
 	TaskStatus    string `json:"task_status"`
 	SubmitTime    string `json:"submit_time,omitempty"`
@@ -124,6 +127,9 @@ func (f *aliFlexFloat) UnmarshalJSON(data []byte) error {
 
 // AliUsage 使用统计
 type AliUsage struct {
+	ServedModel         string          `json:"served_model,omitempty"`
+	Model               string          `json:"model,omitempty"`
+	Audio               *bool           `json:"audio,omitempty"`
 	DynamicRange        string          `json:"dynamic_range,omitempty"`
 	Duration            aliFlexFloat    `json:"duration,omitempty"`
 	OutputVideoDuration aliFlexFloat    `json:"output_video_duration,omitempty"`
@@ -165,6 +171,8 @@ type TaskAdaptor struct {
 	ChannelType        int
 	apiKey             string
 	baseURL            string
+	kling              *klingRequest
+	draftSeconds       float64
 	wan3Request        *wan3VideoRequest
 	wan3Parsed         *wan3common.ParsedRequest
 	ossResourceResolve bool
@@ -181,6 +189,7 @@ func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
 	a.ChannelType = info.ChannelType
 	a.baseURL = info.ChannelBaseUrl
 	a.apiKey = info.ApiKey
+	a.kling = nil
 	a.wan3Request = nil
 	a.wan3Parsed = nil
 	a.ossResourceResolve = false
@@ -190,6 +199,9 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	a.wan3Request = nil
 	a.wan3Parsed = nil
 	a.ossResourceResolve = false
+	if err := a.tryKling(c, info); err != nil || a.kling != nil {
+		return err
+	}
 	var req relaycommon.TaskSubmitReq
 	if err := common.UnmarshalBodyReusable(c, &req); err != nil {
 		return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
@@ -203,7 +215,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	if err := helper.ModelMappedHelper(c, &mappedInfo, nil); err != nil {
 		return service.TaskErrorWrapperLocal(err, "model_mapping_failed", http.StatusBadRequest)
 	}
-	allowAutoDuration := billing_setting.GetBillingMode(mappedInfo.OriginModelName) == billing_setting.BillingModeVideoPerSecond
+	allowAutoDuration := info.MediaPricing != nil || billing_setting.GetBillingMode(mappedInfo.OriginModelName) == billing_setting.BillingModeVideoPerSecond
 	if !isAliWan3ProtocolModel(mappedInfo.UpstreamModelName) && !allowAutoDuration {
 		return relaycommon.ValidateMultipartDirect(c, info)
 	}
@@ -255,7 +267,9 @@ func (a *TaskAdaptor) BuildRequestHeader(c *gin.Context, req *http.Request, info
 func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayInfo) (io.Reader, error) {
 	a.ossResourceResolve = false
 	var aliReq any = a.wan3Request
-	if a.wan3Request == nil {
+	if a.kling != nil {
+		aliReq = a.kling
+	} else if a.wan3Request == nil {
 		taskReq, err := relaycommon.GetTaskRequest(c)
 		if err != nil {
 			return nil, errors.Wrap(err, "get_task_request_failed")
@@ -269,7 +283,7 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	if err != nil {
 		return nil, errors.Wrap(err, "marshal_ali_request_failed")
 	}
-	bodyBytes, snapshot, err := stageAliMedia(c, info, bodyBytes, a.wan3Request != nil)
+	bodyBytes, snapshot, err := stageAliMedia(c, info, bodyBytes, a.wan3Request != nil || a.kling != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -587,7 +601,7 @@ func (a *TaskAdaptor) EstimateVideoPerSecondBilling(
 	if a.wan3Parsed.DynamicRange == "hdr" {
 		sentResolution = "4K HDR"
 	}
-	if _, rateOK := snapshot.RateForResolution(sentResolution); !rateOK {
+	if _, rateOK := snapshot.RateForResolution(sentResolution); info.MediaPricing == nil && !rateOK {
 		return nil, service.TaskErrorWrapperLocal(
 			fmt.Errorf("video_per_second pricing is not configured for model %q at resolution %s", snapshot.ModelName, sentResolution),
 			"video_pricing_resolution_not_configured",
@@ -625,7 +639,7 @@ func (a *TaskAdaptor) EstimateVideoPerSecondBilling(
 		}
 	}
 
-	if !snapshot.HasPositiveInputVideoRate() {
+	if info.MediaPricing != nil && info.MediaPricing.Mode != billing_setting.MediaIO || info.MediaPricing == nil && !snapshot.HasPositiveInputVideoRate() {
 		est.InputDurationSource = "input_price_zero"
 		return est, nil
 	}
@@ -773,7 +787,8 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 	}
 
 	taskResult := relaycommon.TaskInfo{
-		Code: 0,
+		TaskID: aliResp.Output.TaskID,
+		Code:   0,
 	}
 
 	// 状态映射
@@ -788,6 +803,9 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 		taskResult.Url = aliResp.Output.VideoURL
 		taskResult.VideoUsage = extractAliVideoUsage(&aliResp)
 	case "FAILED", "CANCELED", "UNKNOWN":
+		if aliResp.Output.TaskStatus == "UNKNOWN" {
+			taskResult.TaskID = ""
+		}
 		taskResult.Status = model.TaskStatusFailure
 		if aliResp.Message != "" {
 			taskResult.Reason = aliResp.Message
@@ -830,6 +848,12 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 
 	// 设置视频URL（核心字段）
 	openAIResp.SetMetadata("url", aliResp.Output.VideoURL)
+	if task.PrivateData.Draft != nil {
+		openAIResp.SetMetadata("draft_id", task.TaskID)
+	}
+	if aliResp.Output.WatermarkVideoURL != "" {
+		openAIResp.SetMetadata("watermark_video_url", aliResp.Output.WatermarkVideoURL)
+	}
 	if usage := PublicVideoUsage(&aliResp); usage != nil {
 		openAIResp.SetDurationSeconds(usage.OutputVideoDuration)
 		if task.UsesDashScopeVideo() {
@@ -912,6 +936,18 @@ func extractAliVideoUsage(resp *AliVideoResponse) *relaycommon.TaskVideoUsage {
 	}
 	if resp.Usage != nil {
 		u := resp.Usage
+		vu.ServedModel = firstNonEmpty(u.ServedModel, u.Model)
+		vu.Audio = u.Audio
+		if u.DynamicRange == "hdr" || u.DynamicRange == "sdr" {
+			vu.HDR = common.GetPointer(u.DynamicRange == "hdr")
+		}
+		if u.Duration.Present {
+			vu.BilledSeconds = u.Duration.Value
+		}
+		invalidTotal := u.Duration.Present && !(u.Duration.Value > 0 && u.Duration.Value <= 2*relaycommon.MaxTaskDurationSeconds)
+		invalidOutput := u.OutputVideoDuration.Present && !(u.OutputVideoDuration.Value > 0 && u.OutputVideoDuration.Value <= relaycommon.MaxTaskDurationSeconds)
+		invalidInput := u.InputVideoDuration.Present && !(u.InputVideoDuration.Value >= 0 && u.InputVideoDuration.Value <= relaycommon.MaxTaskDurationSeconds)
+		vu.Unverified = u.VideoCount < 0 || u.VideoCount > 1 || invalidTotal || invalidOutput || invalidInput
 		if u.OutputVideoDuration.Present && u.OutputVideoDuration.Value > 0 {
 			vu.OutputVideoSeconds = u.OutputVideoDuration.Value
 			vu.HasOutputDuration = true
@@ -922,6 +958,7 @@ func extractAliVideoUsage(resp *AliVideoResponse) *relaycommon.TaskVideoUsage {
 				seconds -= u.InputVideoDuration.Value
 			}
 			if seconds > 0 && u.InputVideoDuration.Value >= 0 && seconds <= relaycommon.MaxTaskDurationSeconds {
+				vu.DerivedOutput = true
 				vu.OutputVideoSeconds = seconds
 				vu.HasOutputDuration = true
 			}
@@ -938,6 +975,20 @@ func extractAliVideoUsage(resp *AliVideoResponse) *relaycommon.TaskVideoUsage {
 			if res, ok := billing_setting.NormalizeVideoResolution(strconv.Itoa(int(u.SR))); ok {
 				vu.Resolution = res
 			}
+		}
+	}
+	if u := resp.Usage; u != nil {
+		if resp.Output.ID != "" && vu.Resolution == "480P" {
+			vu.Draft = &relaycommon.VideoDraft{ID: resp.Output.ID}
+		}
+		if u.SR != 0 && billing_setting.VideoSR(vu.Resolution) != int(u.SR) {
+			vu.Unverified = true
+		}
+		if u.DynamicRange != "" && vu.HDR == nil || u.DynamicRange == "hdr" && vu.Resolution != "4K" {
+			vu.Unverified = true
+		}
+		if vu.Resolution != "4K" && u.DynamicRange == "" {
+			vu.HDR = common.GetPointer(false)
 		}
 	}
 	if !vu.HasOutputDuration && !vu.HasInputDuration && vu.Resolution == "" && vu.RawOutputURL == "" {

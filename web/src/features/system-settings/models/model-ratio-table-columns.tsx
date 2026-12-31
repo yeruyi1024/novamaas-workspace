@@ -69,6 +69,7 @@ export function buildModelRatioColumns({
       ),
       cell: ({ row }) => (
         <Checkbox
+          disabled={!row.getCanSelect()}
           checked={row.getIsSelected()}
           onCheckedChange={(value) => row.toggleSelected(!!value)}
           aria-label={t('Select row')}
@@ -109,13 +110,19 @@ export function buildModelRatioColumns({
                 />
               )}
             </div>
-            {summary && (
-              <div
-                title={summary}
-                className='text-muted-foreground mt-0.5 max-w-[calc(100cqw-9rem)] truncate text-xs tabular-nums @min-[852px]/pricing:hidden'
-              >
-                {summary}
-              </div>
+            {row.original.billingMode === 'unset' ? (
+              <span className='text-muted-foreground text-xs @min-[472px]/pricing:hidden'>
+                {t('Not configured')}
+              </span>
+            ) : (
+              summary && (
+                <div
+                  title={summary}
+                  className='text-muted-foreground mt-0.5 max-w-[calc(100cqw-9rem)] truncate text-xs tabular-nums @min-[852px]/pricing:hidden'
+                >
+                  {summary}
+                </div>
+              )
             )}
           </>
         )
@@ -171,7 +178,11 @@ export function buildModelRatioColumns({
           menuLabel={t('Open menu')}
           onEdit={() => onEdit(row.original)}
           onDelete={() => onDelete(row.original.name)}
-          deleteDisabled={deleteDisabled}
+          deleteDisabled={
+            deleteDisabled ||
+            !!row.original.mediaPricing ||
+            row.original.billingMode === 'unset'
+          }
         />
       ),
       enableHiding: false,

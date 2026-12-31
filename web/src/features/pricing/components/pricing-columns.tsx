@@ -48,6 +48,7 @@ import {
   isVideoPerSecondModel,
 } from '../lib/video-price'
 import type { PricingModel, TokenUnit } from '../types'
+import { MediaRates } from './media-rates'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
 
 // ----------------------------------------------------------------------------
@@ -121,6 +122,9 @@ export function usePricingColumns(
       ),
       cell: ({ row }) => {
         const model = row.original
+        if (model.media_pricing) {
+          return <MediaRates pricing={model.media_pricing} />
+        }
         if (isVideoPerSecondModel(model)) {
           const primary = getPrimaryVideoPricingRow(
             model.video_pricing,
@@ -299,7 +303,7 @@ export function usePricingColumns(
       header: t('Cached'),
       cell: ({ row }) => {
         const model = row.original
-        if (isVideoPerSecondModel(model)) {
+        if (model.media_pricing || isVideoPerSecondModel(model)) {
           return <span className='text-muted-foreground/40'>-</span>
         }
         const dynamicSummary = getDynamicPricingSummary(model, {

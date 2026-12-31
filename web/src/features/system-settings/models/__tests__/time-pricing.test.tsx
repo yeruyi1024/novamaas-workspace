@@ -19,7 +19,7 @@ it('edits a time multiplier without changing the fixed request price or billing 
     </PricingCurrencyProvider>
   )
   expect(screen.queryByRole('tab', { name: 'Expression' })).toBeNull()
-  fireEvent.click(screen.getByRole('tab', { name: 'Time-based pricing' }))
+  expect(screen.queryByRole('tab', { name: 'Time-based pricing' })).toBeNull()
   fireEvent.click(
     await screen.findByRole('switch', { name: 'Time-based pricing' })
   )

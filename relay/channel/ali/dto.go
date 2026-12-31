@@ -69,10 +69,16 @@ type AliError struct {
 }
 
 type AliUsage struct {
-	InputTokens  int `json:"input_tokens"`
-	OutputTokens int `json:"output_tokens"`
-	TotalTokens  int `json:"total_tokens"`
-	ImageCount   int `json:"image_count,omitempty"`
+	InputImageCount  *int   `json:"input_image_count,omitempty"`
+	OutputImageCount *int   `json:"output_image_count,omitempty"`
+	InputImageType   string `json:"input_image_type,omitempty"`
+	OutputImageType  string `json:"output_image_type,omitempty"`
+	OutputWidth      *int   `json:"output_width,omitempty"`
+	OutputHeight     *int   `json:"output_height,omitempty"`
+	InputTokens      int    `json:"input_tokens"`
+	OutputTokens     int    `json:"output_tokens"`
+	TotalTokens      int    `json:"total_tokens"`
+	ImageCount       int    `json:"image_count,omitempty"`
 }
 
 type TaskResult struct {
@@ -171,6 +177,12 @@ type AliImageRequest struct {
 }
 
 type AliImageParameters struct {
+	ConsistentEdit   *bool  `json:"consistent_edit,omitempty"`
+	ForceRGBA        *bool  `json:"force_rgba,omitempty"`
+	EnableThinking   *bool  `json:"enable_thinking,omitempty"`
+	PromptExtendMode string `json:"prompt_extend_mode,omitempty"`
+	NegativePrompt   string `json:"negative_prompt,omitempty"`
+	ResponseFormat   string `json:"response_format,omitempty"`
 	Size             string `json:"size,omitempty"`
 	N                int    `json:"n,omitempty"`
 	Steps            string `json:"steps,omitempty"`

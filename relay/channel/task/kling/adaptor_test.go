@@ -707,3 +707,48 @@ func TestLegacyKlingPreservedAndBounded(t *testing.T) {
 		assert.Contains(t, taskErr.Message, "not supported on legacy /kling/v1/videos")
 	})
 }
+
+func TestKlingHostPreservesOfficialParameters(t *testing.T) {
+	for _, tc := range []struct{ model, endpoint, fields string }{
+		{"kling-4.0-flash", "text-to-video", `"prompt":"  sunset  ","settings":{"duration":20,"resolution":"720p","aspect_ratio":"16:9"},"options":{"watermark_info":{"enabled":false}}`},
+		{"kling-4.0", "image-to-video", `"contents":[{"type":"prompt","text":"move"},{"type":"middle_frame","id":"scene_1","url":"https://example.org/a.png"}],"settings":{"duration":6,"resolution":"1080p"}`},
+		{"kling-4.0", "omni-video", `"contents":[{"type":"prompt","text":"use @voice_1"},{"type":"voice","voice_id":"v1","id":"voice_1"}],"settings":{"audio":"native","dynamic_range":"hdr","resolution":"1080p"}`},
+	} {
+		t.Run(tc.endpoint, func(t *testing.T) {
+			info := newRelayInfo("https://relay.example", "sk-test", tc.model, tc.model)
+			a := TaskAdaptor{}
+			a.Init(info)
+			c, _ := newJSONContext(t, http.MethodPost, "/v1/video/generations", `{"model":"`+tc.model+`",`+tc.fields+"}", "")
+			require.Nil(t, a.ValidateRequestAndSetAction(c, info))
+			target, err := a.BuildRequestURL(info)
+			require.NoError(t, err)
+			assert.Equal(t, "https://relay.example/kling/"+tc.endpoint+"/"+tc.model, target)
+			body, err := a.BuildRequestBody(c, info)
+			require.NoError(t, err)
+			raw, err := io.ReadAll(body)
+			require.NoError(t, err)
+			assert.JSONEq(t, "{"+tc.fields+"}", string(raw))
+		})
+	}
+}
+
+func TestKlingHostRejectsConflictingOrUnsupportedFields(t *testing.T) {
+	for _, fields := range []string{
+		`"settings":{"duration":31}`,
+		`"settings":{"duration":3},"seconds":5`,
+		`"settings":{"resolution":"4k"},"metadata":{"settings":{"resolution":"720p"}}`,
+		`"settings":{"resolution":"720p","dynamic_range":"hdr"}`,
+		`"options":{"callback_url":"https://example.org/callback"}`,
+		`"contents":[{"type":"first_frame","url":"u"}],"image":"other"`,
+		`"contents":[{"type":"prompt","text":"different"}]`,
+		`"contents":[{"type":"voice","voice_id":"v1"},{"type":"base_video","url":"u"}],"settings":{"audio":"original"}`,
+	} {
+		c, _ := newJSONContext(t, http.MethodPost, "/v1/videos", `{"model":"kling-4.0","prompt":"test",`+fields+"}", "")
+		info := newRelayInfo("https://relay.example", "sk-test", "kling-4.0", "kling-4.0")
+		a := TaskAdaptor{}
+		a.Init(info)
+		e := a.ValidateRequestAndSetAction(c, info)
+		require.NotNil(t, e, fields)
+		assert.Equal(t, http.StatusBadRequest, e.StatusCode, fields)
+	}
+}

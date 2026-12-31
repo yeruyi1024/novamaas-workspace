@@ -17,13 +17,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
+import Decimal from 'decimal.js'
+
 import { splitBillingExprAndRequestRules } from '@/features/pricing/lib/billing-expr'
+import { getMediaUnits } from '@/features/pricing/lib/use-media-units'
 import {
   getPrimaryVideoPricingRow,
   getVideoPricingRows,
   hasValidVideoPricingConfig,
 } from '@/features/pricing/lib/video-price'
-import type { VideoPricingConfig } from '@/features/pricing/types'
+import type { MediaPricing, VideoPricingConfig } from '@/features/pricing/types'
+import { formatCnyPrice } from '@/lib/currency'
 import type { WeeklySchedule } from '@/lib/weekly-schedule'
 
 import { safeJsonParse } from '../utils/json-parser'
@@ -52,6 +56,7 @@ export type ModelPricingSnapshotInput = {
 }
 
 export type ModelPricingSnapshot = {
+  mediaPricing?: MediaPricing
   name: string
   currency?: PriceCurrency
   price?: string
@@ -83,6 +88,7 @@ export const hasPricingValue = (value?: string) =>
 
 export const isBasePricingUnset = (snapshot?: ModelPricingSnapshot) => {
   if (!snapshot) return true
+  if (snapshot.mediaPricing) return false
   if (snapshot.billingMode === 'tiered_expr') return false
   if (snapshot.billingMode === 'video_per_second') {
     return !hasValidVideoPricingConfig(snapshot.videoPricing)
@@ -104,6 +110,9 @@ const ratioToPrice = (ratio?: string, denominator?: string) => {
 }
 
 export const getModeLabel = (mode?: string) => {
+  if (mode === 'image') return 'Per image'
+  if (mode === 'video_tokens') return 'Video tokens'
+  if (mode === 'unset') return 'Not configured'
   if (mode === 'per-request') return 'Per-request'
   if (mode === 'tiered_expr') return 'Expression'
   if (mode === 'video_per_second') return 'Video per-second'
@@ -113,9 +122,15 @@ export const getModeLabel = (mode?: string) => {
 export const getModeVariant = (
   mode?: string
 ): 'warning' | 'info' | 'success' | 'purple' => {
-  if (mode === 'per-request') return 'warning'
+  if (mode === 'per-request' || mode === 'unset') return 'warning'
   if (mode === 'tiered_expr') return 'info'
-  if (mode === 'video_per_second') return 'purple'
+  if (
+    mode === 'video_per_second' ||
+    mode === 'image' ||
+    mode === 'video_tokens'
+  ) {
+    return 'purple'
+  }
   return 'success'
 }
 
@@ -132,13 +147,23 @@ const getExpressionSummary = (
 
 function priceDisplay(row: ModelPricingSnapshot, view?: PriceView) {
   const source =
+    row.mediaPricing?.currency ??
     (row.billingMode === 'video_per_second'
       ? row.videoPricing?.currency
-      : row.currency) ?? 'USD'
+      : row.currency) ??
+    'USD'
+  const cny = (view?.currency ?? source) === 'CNY'
   return {
-    unit: (view?.currency ?? source) === 'CNY' ? '¥' : '$',
-    amount: (value: number | string) =>
-      displayPrice(formatPricingNumber(value), source, view),
+    unit: cny ? '¥' : '$',
+    amount: (value: number | string) => {
+      const display = displayPrice(formatPricingNumber(value), source, view)
+      if (row.mediaPricing && !cny && source === 'CNY' && display) {
+        return new Decimal(display).toSignificantDigits(6).toFixed()
+      }
+      // Keep sub-fen unit prices inspectable in the operator's rate table.
+      if (!cny || !display || Number(display) < 0.005) return display
+      return formatCnyPrice(display)
+    },
   }
 }
 
@@ -148,6 +173,24 @@ export const getPriceSummary = (
   view?: PriceView
 ) => {
   const { unit, amount } = priceDisplay(row, view)
+  if (row.mediaPricing) {
+    const { mode, input, rates = [] } = row.mediaPricing
+    const first = rates[0]
+    const inputPrice = first?.input ?? input
+    const fields: string[] = []
+    if (inputPrice != null) {
+      fields.push(`${t('Input')} ${unit}${amount(inputPrice)}`)
+    }
+    if (first) {
+      const output = `${unit}${amount(first.price)}`
+      fields.push(inputPrice == null ? output : `${t('Output')} ${output}`)
+    }
+    fields.push(getMediaUnits(t)[mode])
+    if (first?.resolution) fields.push(first.resolution)
+    if (rates.length > 1) fields.push(`+${rates.length - 1}`)
+    return fields.join(' · ')
+  }
+  if (row.billingMode === 'unset') return '—'
   if (row.billingMode === 'video_per_second') {
     const primary = getPrimaryVideoPricingRow(row.videoPricing, row.name)
     if (!primary) return t('Unset price')
@@ -186,6 +229,9 @@ export const getPriceDetail = (
   t: (key: string) => string,
   view?: PriceView
 ) => {
+  if (row.mediaPricing || row.billingMode === 'unset') {
+    return row.timePricing?.enabled ? t('Time-based pricing') : ''
+  }
   const { unit, amount } = priceDisplay(row, view)
   if (row.billingMode === 'video_per_second') {
     const videoRows = getVideoPricingRows(row.videoPricing, row.name)

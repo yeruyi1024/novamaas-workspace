@@ -27,12 +27,13 @@ import {
 } from '@/components/ui/card'
 import { toIntlLocale } from '@/i18n/languages'
 
+import type { BillingCurrency } from '../types'
 import type { UsageAuditInputRecalculation } from '../usage-audit-api'
 import { UsageAuditMoney } from './usage-audit-cost-table'
 
 export function UsageAuditRecalculation(props: {
   value: UsageAuditInputRecalculation
-  symbol: string
+  currency: BillingCurrency
 }) {
   const { t, i18n } = useTranslation()
   const value = props.value
@@ -67,7 +68,7 @@ export function UsageAuditRecalculation(props: {
                 {value.unpriced_tokens > 0 ? (
                   t('Historical input price unavailable')
                 ) : (
-                  <UsageAuditMoney value={amount} symbol={props.symbol} />
+                  <UsageAuditMoney value={amount} currency={props.currency} />
                 )}
               </dd>
             </div>

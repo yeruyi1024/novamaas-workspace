@@ -39,7 +39,30 @@ export type VideoPricingConfig = {
   resolutions?: Record<string, VideoPerSecondRate>
 }
 
+export type MediaPricing = {
+  mode:
+    | 'image'
+    | 'io_seconds'
+    | 'output_seconds'
+    | 'billed_seconds'
+    | 'video_tokens'
+  currency: 'CNY' | 'USD'
+  input?: string
+  free_inputs?: number
+  rates?: Array<{
+    price: string
+    resolution?: string
+    input?: string
+    layer?: boolean
+    audio?: boolean
+    reference?: boolean
+    hdr?: boolean
+    hdr_extra?: string
+  }>
+}
+
 export type PricingModel = {
+  media_pricing?: MediaPricing
   id: number
   model_name: string
   description?: string

@@ -122,7 +122,8 @@ describe('Historical import consent', () => {
     fireEvent.click(screen.getByRole('checkbox'))
     fireEvent.click(confirm)
     expect(confirmBillingHistoryImport).not.toHaveBeenCalled()
-    expect(screen.getByRole('alertdialog')).toHaveTextContent('240.000000')
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('CNY 240.00.')
+    expect(review.snapshot?.total.amount).toBe('240.000000')
     fireEvent.click(
       screen.getByRole('button', { name: 'Import verified records' })
     )

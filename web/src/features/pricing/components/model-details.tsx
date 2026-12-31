@@ -85,6 +85,7 @@ import type {
   TokenUnit,
 } from '../types'
 import { DynamicPricingBreakdown } from './dynamic-pricing-breakdown'
+import { MediaRates } from './media-rates'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
 import { ModelDetailsApi } from './model-details-api'
 import { ModelDetailsPerformance } from './model-details-performance'
@@ -633,6 +634,9 @@ function PriceSection(props: {
     },
   ]
 
+  if (props.model.media_pricing) {
+    return <MediaRates pricing={props.model.media_pricing} />
+  }
   if (isVideoPerSecondModel(props.model)) {
     const videoRows = getVideoPricingRows(
       props.model.video_pricing,
@@ -666,7 +670,8 @@ function PriceSection(props: {
                   className:
                     'text-muted-foreground py-2 text-[10px] font-medium tracking-wider uppercase',
                   cellClassName: 'py-2.5 font-medium',
-                  cell: (row) => (row.isDefault ? t('Default') : row.resolution),
+                  cell: (row) =>
+                    row.isDefault ? t('Default') : row.resolution,
                 },
                 {
                   id: 'output',
@@ -977,6 +982,20 @@ function GroupPricingSection(props: {
     )
   }
 
+  if (props.model.media_pricing) {
+    return (
+      <section>
+        <SectionTitle>{t('Pricing by Group')}</SectionTitle>
+        <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
+        {availableGroups.map((group) => (
+          <p key={group}>
+            <GroupBadge group={group} size='sm' /> ×{' '}
+            {props.groupRatio[group] ?? 1}
+          </p>
+        ))}
+      </section>
+    )
+  }
   const thClass =
     'text-muted-foreground py-2 text-[10px] font-medium tracking-wider uppercase'
 

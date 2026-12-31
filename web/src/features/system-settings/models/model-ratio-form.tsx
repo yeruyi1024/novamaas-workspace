@@ -42,6 +42,7 @@ import {
   SettingsSwitchContent,
   SettingsSwitchItem,
 } from '../components/settings-form-layout'
+import type { ModelDraftGuard } from './media-pricing'
 import {
   ModelRatioVisualEditor,
   type ModelRatioVisualEditorHandle,
@@ -66,9 +67,10 @@ type ModelFormValues = {
 }
 
 type ModelRatioFormProps = {
+  guard: ModelDraftGuard
   form: UseFormReturn<ModelFormValues>
   savedValues: ModelFormValues
-  onSave: (values: ModelFormValues) => Promise<void>
+  onSave: (values: ModelFormValues, remainingMedia?: string) => Promise<boolean>
   onReset: () => void
   isSaving: boolean
   isResetting: boolean
@@ -183,6 +185,7 @@ function ModelJsonTextareaField(props: {
 }
 
 export const ModelRatioForm = memo(function ModelRatioForm({
+  guard,
   form,
   savedValues,
   onSave,
@@ -199,14 +202,11 @@ export const ModelRatioForm = memo(function ModelRatioForm({
   const enabledModelsQuery = useQuery({
     queryKey: ['enabled-models'],
     queryFn: getEnabledModels,
-    enabled: isUnsetVariant,
   })
 
-  const enabledModelsError = isUnsetVariant
-    ? enabledModelsQuery.isError ||
-      (enabledModelsQuery.data !== undefined &&
-        !enabledModelsQuery.data.success)
-    : false
+  const enabledModelsError =
+    enabledModelsQuery.isError ||
+    (enabledModelsQuery.data !== undefined && !enabledModelsQuery.data.success)
   const enabledModelsErrorMessage = enabledModelsQuery.data?.message
 
   useEffect(() => {
@@ -229,12 +229,18 @@ export const ModelRatioForm = memo(function ModelRatioForm({
   }, [])
 
   const handleSave = useCallback(async () => {
-    if (editMode === 'visual') {
-      const committed = await visualEditorRef.current?.commitOpenEditor()
-      if (committed === false) return
-    }
-
-    await form.handleSubmit(onSave)()
+    const committed =
+      editMode === 'visual'
+        ? await visualEditorRef.current?.commitOpenEditor()
+        : true
+    if (!committed) return
+    await form.handleSubmit(async (values) => {
+      if (committed === true) {
+        await onSave(values)
+      } else if (await onSave(values, committed.remainingMedia)) {
+        committed.onSaved()
+      }
+    })()
   }, [editMode, form, onSave])
 
   return (
@@ -264,7 +270,11 @@ export const ModelRatioForm = memo(function ModelRatioForm({
                 {isSaving ? t('Saving...') : t('Save model prices')}
               </Button>
             )}
-            <Button variant='outline' size='sm' onClick={toggleEditMode}>
+            <Button
+              variant='outline'
+              size='sm'
+              onClick={() => guard.navigate(toggleEditMode)}
+            >
               {editMode === 'visual' ? (
                 <>
                   <Code2 className='mr-2 h-4 w-4' />
@@ -285,6 +295,7 @@ export const ModelRatioForm = memo(function ModelRatioForm({
           <div className='space-y-6'>
             <ModelRatioVisualEditor
               ref={visualEditorRef}
+              guard={guard}
               savedModelPrice={savedValues.ModelPrice}
               savedModelCNYPrice={savedValues.ModelCNYPrice}
               savedModelRatio={savedValues.ModelRatio}
@@ -311,12 +322,8 @@ export const ModelRatioForm = memo(function ModelRatioForm({
               billingExpr={form.watch('BillingExpr')}
               videoPricing={form.watch('VideoPricing')}
               timePricing={form.watch('TimePricing')}
-              candidateModelNames={
-                isUnsetVariant ? enabledModelsQuery.data?.data : undefined
-              }
-              candidateModelsLoading={
-                isUnsetVariant && enabledModelsQuery.isLoading
-              }
+              candidateModelNames={enabledModelsQuery.data?.data}
+              candidateModelsLoading={enabledModelsQuery.isLoading}
               filterMode={isUnsetVariant ? 'unset' : 'all'}
               onSave={handleSave}
               isSaving={isSaving}
@@ -359,7 +366,9 @@ export const ModelRatioForm = memo(function ModelRatioForm({
             )}
           </div>
         ) : (
-          <SettingsForm onSubmit={form.handleSubmit(onSave)}>
+          <SettingsForm
+            onSubmit={form.handleSubmit((values) => onSave(values))}
+          >
             <div className='grid min-w-0 gap-x-5 gap-y-8 lg:grid-cols-2 2xl:grid-cols-3'>
               {modelJsonFields.map((config) => (
                 <ModelJsonTextareaField

@@ -40,18 +40,41 @@ import {
   ADMIN_PERMISSION_RESOURCES,
   hasPermission,
 } from '@/lib/admin-permissions'
+import { roundCnyForDisplay } from '@/lib/currency'
 import { useAuthStore } from '@/stores/auth-store'
 
-import type { BillingRow } from '../types'
+import type { BillingCurrency, BillingRow } from '../types'
 
 export function BillingRows(props: {
   rows: BillingRow[]
   total: BillingRow
-  symbol: string
+  currency: BillingCurrency
   roundingDifference?: string
   onSelectRow?: (row: BillingRow) => void
 }) {
   const { t } = useTranslation()
+  const cny = props.currency.code === 'CNY'
+  const amount = (value?: string) => {
+    if (!value) return '—'
+    const display = cny ? roundCnyForDisplay(value).toFixed(2) : value
+    return (
+      <span title={cny ? value : undefined}>
+        {props.currency.symbol} {display}
+      </span>
+    )
+  }
+  // Reconcile the displayed rows with the independently rounded statement
+  // total. Do not change any values on the statement or its export.
+  let difference = props.roundingDifference
+  if (cny && props.rows.length > 0) {
+    const delta = props.rows.reduce((remaining, row) => {
+      if (row.state === 'future' || row.state === 'outside_period') {
+        return remaining
+      }
+      return remaining.minus(roundCnyForDisplay(row.amount))
+    }, roundCnyForDisplay(props.total.amount))
+    difference = delta.isZero() ? undefined : delta.toFixed(2)
+  }
   const user = useAuthStore((state) => state.auth.user)
   const showFinancialAccounting =
     hasPermission(
@@ -138,21 +161,21 @@ export function BillingRows(props: {
             ) : (
               <>
                 <TableCell className='text-right tabular-nums'>
-                  {props.symbol} {row.charge}
+                  {amount(row.charge)}
                 </TableCell>
                 <TableCell className='text-right tabular-nums'>
-                  {props.symbol} {row.refund}
+                  {amount(row.refund)}
                 </TableCell>
                 <TableCell className='text-right font-medium tabular-nums'>
-                  {props.symbol} {row.amount}
+                  {amount(row.amount)}
                 </TableCell>
                 {showFinancialAccounting ? (
                   <>
                     <TableCell className='bg-amber-500/5 text-right text-amber-700 tabular-nums dark:text-amber-300'>
-                      {row.cost ? `${props.symbol} ${row.cost}` : '—'}
+                      {amount(row.cost)}
                     </TableCell>
                     <TableCell className='bg-emerald-500/5 text-right font-medium text-emerald-700 tabular-nums dark:text-emerald-300'>
-                      {row.profit ? `${props.symbol} ${row.profit}` : '—'}
+                      {amount(row.profit)}
                     </TableCell>
                   </>
                 ) : null}
@@ -168,23 +191,21 @@ export function BillingRows(props: {
         <TableRow>
           <TableCell>{t('Total')}</TableCell>
           <TableCell className='text-right tabular-nums'>
-            {props.symbol} {props.total.charge}
+            {amount(props.total.charge)}
           </TableCell>
           <TableCell className='text-right tabular-nums'>
-            {props.symbol} {props.total.refund}
+            {amount(props.total.refund)}
           </TableCell>
           <TableCell className='text-right tabular-nums'>
-            {props.symbol} {props.total.amount}
+            {amount(props.total.amount)}
           </TableCell>
           {showFinancialAccounting ? (
             <>
               <TableCell className='bg-amber-500/10 text-right text-amber-700 tabular-nums dark:text-amber-300'>
-                {props.total.cost ? `${props.symbol} ${props.total.cost}` : '—'}
+                {amount(props.total.cost)}
               </TableCell>
               <TableCell className='bg-emerald-500/10 text-right font-medium text-emerald-700 tabular-nums dark:text-emerald-300'>
-                {props.total.profit
-                  ? `${props.symbol} ${props.total.profit}`
-                  : '—'}
+                {amount(props.total.profit)}
               </TableCell>
             </>
           ) : null}
@@ -192,18 +213,17 @@ export function BillingRows(props: {
             {props.total.count}
           </TableCell>
         </TableRow>
-        {props.roundingDifference &&
-          props.roundingDifference !== '0.000000' && (
-            <TableRow>
-              <TableCell colSpan={3}>
-                {t('Display rounding difference')}
-              </TableCell>
-              <TableCell className='text-right tabular-nums'>
-                {props.symbol} {props.roundingDifference}
-              </TableCell>
-              <TableCell colSpan={showFinancialAccounting ? 3 : 1} />
-            </TableRow>
-          )}
+        {difference && difference !== '0.000000' && (
+          <TableRow>
+            <TableCell colSpan={3}>
+              {t('Display rounding difference')}
+            </TableCell>
+            <TableCell className='text-right tabular-nums'>
+              {amount(difference)}
+            </TableCell>
+            <TableCell colSpan={showFinancialAccounting ? 3 : 1} />
+          </TableRow>
+        )}
       </TableFooter>
     </Table>
   )

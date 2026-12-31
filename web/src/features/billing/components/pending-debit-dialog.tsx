@@ -28,6 +28,7 @@ import {
   DialogDescription,
   DialogHeader,
 } from '@/components/ui/dialog'
+import { roundCnyForDisplay } from '@/lib/currency'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { reviewedDebits, type ReviewedDebits } from '../api'
@@ -92,7 +93,9 @@ export function PendingDebitDialog({
             <div key={row.request_id} className='border-t pt-2 text-sm'>
               <p>
                 {row.supplier ? t('Supplier statement') : t('Usage log')} · CNY{' '}
-                {row.amount}
+                <span title={String(row.amount)}>
+                  {roundCnyForDisplay(row.amount).toFixed(2)}
+                </span>
               </p>
               <p className='break-all'>
                 {t('Request ID')}: {row.request_id}
@@ -109,7 +112,10 @@ export function PendingDebitDialog({
           {data && data.rows.some((row) => row.status === 'ready') && (
             <>
               <p className='font-semibold'>
-                {t('Total')}: CNY {data.total}
+                {t('Total')}: CNY{' '}
+                <span title={String(data.total)}>
+                  {roundCnyForDisplay(data.total).toFixed(2)}
+                </span>
               </p>
               <Button
                 disabled={preview.isFetching || apply.isPending}

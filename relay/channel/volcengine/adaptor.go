@@ -108,6 +108,38 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.ImageRequest) (any, error) {
 	switch info.RelayMode {
 	case constant.RelayModeImagesGenerations:
+		if info.MediaPricing != nil {
+			if request.N != nil && *request.N != 1 {
+				return nil, fmt.Errorf("use sequential_image_generation_options instead of n")
+			}
+			payload := map[string]any{"model": request.Model, "prompt": request.Prompt}
+			if request.Size != "" {
+				payload["size"] = request.Size
+			}
+			if request.Image != nil {
+				payload["image"] = request.Image
+			} else if request.Images != nil {
+				payload["image"] = request.Images
+			}
+			if request.Watermark != nil {
+				payload["watermark"] = request.Watermark
+			}
+			if request.Stream != nil {
+				payload["stream"] = request.Stream
+			}
+			if request.ResponseFormat != "" {
+				payload["response_format"] = request.ResponseFormat
+			}
+			if request.OutputFormat != nil {
+				payload["output_format"] = request.OutputFormat
+			}
+			for _, key := range []string{"seed", "sequential_image_generation", "sequential_image_generation_options", "layer_decomposition", "layer_decomposition_options", "optimize_prompt_options", "tools"} {
+				if raw, ok := request.Extra[key]; ok {
+					payload[key] = raw
+				}
+			}
+			return payload, nil
+		}
 		return request, nil
 	// 根据官方文档,并没有发现豆包生图支持表单请求:https://www.volcengine.com/docs/82379/1824121
 	//case constant.RelayModeImagesEdits:
@@ -346,6 +378,9 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 }
 
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
+	if info.MediaBilling != nil {
+		return seedreamResponse(c, resp, info)
+	}
 	if info.RelayFormat == types.RelayFormatClaude {
 		if _, ok := channelconstant.ChannelSpecialBases[info.ChannelBaseUrl]; ok {
 			adaptor := claude.Adaptor{}

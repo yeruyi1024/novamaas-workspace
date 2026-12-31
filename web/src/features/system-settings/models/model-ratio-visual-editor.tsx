@@ -17,15 +17,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
+import { useQueryClient } from '@tanstack/react-query'
 import type {
   ColumnFiltersState,
-  OnChangeFn,
   PaginationState,
   RowSelectionState,
   VisibilityState,
   SortingState,
 } from '@tanstack/react-table'
-import { Copy, Plus } from 'lucide-react'
+import { Copy, Plus, X } from 'lucide-react'
 import {
   useState,
   useMemo,
@@ -51,9 +51,17 @@ import { Button } from '@/components/ui/button'
 import { combineBillingExpr } from '@/features/pricing/lib/billing-expr'
 import type { VideoPricingConfig } from '@/features/pricing/types'
 import { useMediaQuery } from '@/hooks'
+import { cn } from '@/lib/utils'
 import type { WeeklySchedule } from '@/lib/weekly-schedule'
 
+import { useSystemOptions } from '../hooks/use-system-options'
 import { safeJsonParse } from '../utils/json-parser'
+import {
+  mediaKey,
+  readMediaOptions,
+  type ModelDraftGuard,
+  type MediaEditorContext,
+} from './media-pricing'
 import type { CNYPriceMap } from './model-currency'
 import type { PricingMode } from './model-pricing-core'
 import {
@@ -72,6 +80,7 @@ import { buildModelRatioColumns } from './model-ratio-table-columns'
 import { usePriceView } from './pricing-currency-context'
 
 type ModelRatioVisualEditorProps = {
+  guard: ModelDraftGuard
   savedModelPrice: string
   savedModelCNYPrice: string
   savedModelRatio: string
@@ -107,7 +116,9 @@ type ModelRatioVisualEditorProps = {
 }
 
 export type ModelRatioVisualEditorHandle = {
-  commitOpenEditor: () => Promise<boolean>
+  commitOpenEditor: () => Promise<
+    boolean | { remainingMedia: string; onSaved: () => void }
+  >
 }
 
 const STORAGE_KEY = 'model-ratio-column-visibility'
@@ -117,6 +128,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
   ModelRatioVisualEditorProps
 >(function ModelRatioVisualEditor(
   {
+    guard,
     savedModelPrice,
     savedModelCNYPrice,
     savedModelRatio,
@@ -153,8 +165,16 @@ const ModelRatioVisualEditorComponent = forwardRef<
   ref
 ) {
   const { t } = useTranslation()
+  const query = useSystemOptions()
+  const client = useQueryClient()
+  const mediaOptions = useMemo(
+    () =>
+      query.data?.success && query.data.data
+        ? readMediaOptions(query.data.data)
+        : undefined,
+    [query.data]
+  )
   const isMobile = useMediaQuery('(max-width: 767px)')
-  const [sheetOpen, setSheetOpen] = useState(false)
   const [editorOpen, setEditorOpen] = useState(false)
   const [editData, setEditData] = useState<ModelRatioData | null>(null)
   const [sorting, setSorting] = useState<SortingState>([])
@@ -242,7 +262,12 @@ const ModelRatioVisualEditorComponent = forwardRef<
     const modelNames =
       filterMode === 'unset'
         ? new Set(candidateModelNames ?? [])
-        : new Set([...savedByName.keys(), ...draftByName.keys()])
+        : new Set([
+            ...savedByName.keys(),
+            ...draftByName.keys(),
+            ...Object.keys(mediaOptions?.prices ?? {}),
+            ...(candidateModelNames ?? []),
+          ])
 
     return [...modelNames]
       .map((name) => {
@@ -250,11 +275,26 @@ const ModelRatioVisualEditorComponent = forwardRef<
         const draft = draftByName.get(name)
         const displayed = saved ??
           draft ?? { name, billingMode: 'per-token', hasConflict: false }
+        const mediaPricing =
+          mediaOptions && Object.hasOwn(mediaOptions.prices, name)
+            ? mediaOptions.prices[name]
+            : undefined
+        let effectiveMode = displayed.billingMode
+        if (mediaPricing) {
+          const { mode } = mediaPricing
+          effectiveMode =
+            mode === 'image' || mode === 'video_tokens'
+              ? mode
+              : 'video_per_second'
+        } else if (isBasePricingUnset(displayed)) effectiveMode = 'unset'
         const savedSignature = getSnapshotSignature(saved)
         const draftSignature = getSnapshotSignature(draft)
 
         return {
           ...displayed,
+          billingMode: effectiveMode,
+          hasConflict: !mediaPricing && displayed.hasConflict,
+          mediaPricing,
           saved,
           draft,
           isDraftChanged: savedSignature !== draftSignature,
@@ -262,11 +302,16 @@ const ModelRatioVisualEditorComponent = forwardRef<
           isDraftNew: Boolean(!saved && draft),
         }
       })
-      .filter((row) => !row.isDraftDeleted)
-      .filter((row) => filterMode !== 'unset' || isBasePricingUnset(row.saved))
+      .filter((row) => !row.isDraftDeleted || !!row.mediaPricing)
+      .filter(
+        (row) =>
+          filterMode !== 'unset' ||
+          (!row.mediaPricing && isBasePricingUnset(row.saved))
+      )
       .sort((a, b) => a.name.localeCompare(b.name))
   }, [
     candidateModelNames,
+    mediaOptions,
     filterMode,
     savedModelPrice,
     savedModelCNYPrice,
@@ -296,85 +341,80 @@ const ModelRatioVisualEditorComponent = forwardRef<
     timePricing,
   ])
 
-  const modeCounts = useMemo(
-    () =>
-      models.reduce(
-        (acc, model) => {
-          let mode: PricingMode = 'per-token'
-          if (model.billingMode === 'per-request') {
-            mode = 'per-request'
-          } else if (model.billingMode === 'tiered_expr') {
-            mode = 'tiered_expr'
-          } else if (model.billingMode === 'video_per_second') {
-            mode = 'video_per_second'
-          }
-          acc[mode] += 1
-          return acc
-        },
-        {
-          'per-token': 0,
-          'per-request': 0,
-          tiered_expr: 0,
-          video_per_second: 0,
-        } as Record<PricingMode, number>
-      ),
-    [models]
-  )
+  const modeCounts = useMemo(() => {
+    const counts: Record<string, number> = {}
+    for (const model of models) {
+      const mode = model.billingMode ?? 'per-token'
+      counts[mode] = (counts[mode] ?? 0) + 1
+    }
+    return counts
+  }, [models])
+
+  function closeEditor() {
+    setEditorOpen(false)
+    setEditData(null)
+  }
+
+  const media: MediaEditorContext | undefined = mediaOptions && {
+    options: mediaOptions,
+    guard,
+    onSaved: async (name, next) => {
+      await client.invalidateQueries({ queryKey: ['system-options'] })
+      if (!next || filterMode === 'unset') {
+        closeEditor()
+      } else {
+        setEditData({ ...editData, name })
+      }
+    },
+  }
 
   const handleEdit = useCallback(
     (model: ModelRow) => {
-      const editableModel = model.draft ?? model.saved ?? model
-      let editBillingMode: PricingMode = 'per-token'
-      if (editableModel.billingMode === 'video_per_second') {
-        editBillingMode = 'video_per_second'
-      } else if (editableModel.billingMode === 'tiered_expr') {
-        editBillingMode = 'tiered_expr'
-      } else if (editableModel.price && editableModel.price !== '') {
-        editBillingMode = 'per-request'
+      if (editorOpen && editData?.name === model.name) {
+        return
       }
-      setEditData({
-        name: editableModel.name,
-        price: editableModel.price,
-        ratio: editableModel.ratio,
-        cacheRatio: editableModel.cacheRatio,
-        createCacheRatio: editableModel.createCacheRatio,
-        completionRatio: editableModel.completionRatio,
-        imageRatio: editableModel.imageRatio,
-        audioRatio: editableModel.audioRatio,
-        audioCompletionRatio: editableModel.audioCompletionRatio,
-        billingMode: editBillingMode,
-        billingExpr: editableModel.billingExpr,
-        requestRuleExpr: editableModel.requestRuleExpr,
-        videoPricing: editableModel.videoPricing,
-        timePricing: editableModel.timePricing,
-        currency: editableModel.currency,
+      guard.navigate(() => {
+        const editableModel = model.draft ?? model.saved ?? model
+        let editBillingMode: PricingMode = 'per-token'
+        if (
+          editableModel.billingMode === 'video_per_second' &&
+          editableModel.videoPricing
+        ) {
+          editBillingMode = 'video_per_second'
+        } else if (editableModel.billingMode === 'tiered_expr') {
+          editBillingMode = 'tiered_expr'
+        } else if (editableModel.price && editableModel.price !== '') {
+          editBillingMode = 'per-request'
+        }
+        setEditData({
+          name: editableModel.name,
+          price: editableModel.price,
+          ratio: editableModel.ratio,
+          cacheRatio: editableModel.cacheRatio,
+          createCacheRatio: editableModel.createCacheRatio,
+          completionRatio: editableModel.completionRatio,
+          imageRatio: editableModel.imageRatio,
+          audioRatio: editableModel.audioRatio,
+          audioCompletionRatio: editableModel.audioCompletionRatio,
+          billingMode: editBillingMode,
+          billingExpr: editableModel.billingExpr,
+          requestRuleExpr: editableModel.requestRuleExpr,
+          videoPricing: editableModel.videoPricing,
+          timePricing: editableModel.timePricing,
+          currency: editableModel.currency,
+        })
+        setEditorOpen(true)
       })
-      setEditorOpen(true)
-      if (isMobile) setSheetOpen(true)
     },
-    [isMobile]
+    [guard, editorOpen, editData?.name]
   )
 
   const handleAdd = useCallback(() => {
-    setEditData(null)
-    setEditorOpen(true)
-    if (isMobile) setSheetOpen(true)
-  }, [isMobile])
-
-  const handleGlobalFilterChange = useCallback<OnChangeFn<string>>(
-    (updater) => {
-      setGlobalFilter((previous) => {
-        const next = typeof updater === 'function' ? updater(previous) : updater
-        if (next !== previous) {
-          setEditData(null)
-          setEditorOpen(false)
-          setSheetOpen(false)
-        }
-        return next
-      })
-    },
-    []
-  )
+    guard.navigate(() => {
+      setEditData(null)
+      setEditorOpen(true)
+    })
+  }, [guard])
 
   const handleDelete = useCallback(
     (name: string) => {
@@ -477,7 +517,6 @@ const ModelRatioVisualEditorComponent = forwardRef<
       if (editData?.name === name) {
         setEditData(null)
         setEditorOpen(false)
-        setSheetOpen(false)
       }
     },
     [
@@ -531,10 +570,10 @@ const ModelRatioVisualEditorComponent = forwardRef<
     columnVisibility,
     pagination,
     rowSelection,
-    enableRowSelection: true,
+    enableRowSelection: (row) => !row.original.mediaPricing,
     onSortingChange: setSorting,
     onColumnFiltersChange: setColumnFilters,
-    onGlobalFilterChange: handleGlobalFilterChange,
+    onGlobalFilterChange: setGlobalFilter,
     onColumnVisibilityChange: setColumnVisibility,
     onPaginationChange: setPagination,
     onRowSelectionChange: setRowSelection,
@@ -760,6 +799,18 @@ const ModelRatioVisualEditorComponent = forwardRef<
         if (!editorOpen || !editorPanelRef.current) return true
         const data = await editorPanelRef.current.commitDraft()
         if (!data) return false
+        if (mediaOptions && Object.hasOwn(mediaOptions.prices, data.name)) {
+          persistPricingData(data)
+          const remaining = { ...mediaOptions.prices }
+          delete remaining[data.name]
+          return {
+            remainingMedia: JSON.stringify(remaining),
+            onSaved: () => {
+              guard.onDirtyChange(false)
+              closeEditor()
+            },
+          }
+        }
         if (!editorPanelRef.current.hasPriceEdits() && editData) {
           // Saving a schedule must not rewrite the underlying prices or normalize
           // legacy video aliases simply because a converted preview was open.
@@ -786,7 +837,15 @@ const ModelRatioVisualEditorComponent = forwardRef<
         return true
       },
     }),
-    [editorOpen, persistPricingData, editData, onChange, timePricing]
+    [
+      editorOpen,
+      persistPricingData,
+      editData,
+      onChange,
+      timePricing,
+      mediaOptions,
+      guard,
+    ]
   )
 
   const hasRows = table.getRowModel().rows.length > 0
@@ -800,9 +859,26 @@ const ModelRatioVisualEditorComponent = forwardRef<
       : t('No models with unset prices')
   }
 
+  if (query.isPending || candidateModelsLoading) return <p>{t('Loading...')}</p>
+  if (
+    !mediaOptions &&
+    query.data?.data?.some((item) => item.key === mediaKey)
+  ) {
+    return (
+      <p role='alert'>
+        {t('Media rates')} · {t('Invalid JSON')}
+      </p>
+    )
+  }
   return (
     <div className='flex flex-col gap-4'>
-      <div className='grid h-[clamp(720px,calc(100vh-12rem),900px)] min-h-0 gap-4 md:grid-cols-[minmax(300px,0.72fr)_minmax(520px,1.28fr)] xl:grid-cols-[minmax(320px,0.68fr)_minmax(640px,1.32fr)]'>
+      <div
+        className={cn(
+          'grid h-[clamp(480px,calc(100dvh-13rem),900px)] min-h-0 grid-cols-1 gap-4',
+          editorOpen &&
+            'md:grid-cols-[minmax(270px,0.72fr)_minmax(0,1.28fr)] xl:grid-cols-[minmax(320px,0.68fr)_minmax(0,1.32fr)]'
+        )}
+      >
         <div className='flex min-h-0 min-w-0 flex-col gap-3'>
           <DataTableToolbar
             table={table}
@@ -814,12 +890,27 @@ const ModelRatioVisualEditorComponent = forwardRef<
                 title: t('Mode'),
                 options: [
                   {
-                    label: 'Per-token',
+                    label: t('Per image'),
+                    value: 'image',
+                    count: modeCounts.image ?? 0,
+                  },
+                  {
+                    label: t('Video tokens'),
+                    value: 'video_tokens',
+                    count: modeCounts.video_tokens ?? 0,
+                  },
+                  {
+                    label: t('Not configured'),
+                    value: 'unset',
+                    count: modeCounts.unset ?? 0,
+                  },
+                  {
+                    label: t('Per-token'),
                     value: 'per-token',
                     count: modeCounts['per-token'],
                   },
                   {
-                    label: 'Per-request',
+                    label: t('Per-request'),
                     value: 'per-request',
                     count: modeCounts['per-request'],
                   },
@@ -855,24 +946,30 @@ const ModelRatioVisualEditorComponent = forwardRef<
               table={table}
               containerClassName='@container/pricing min-h-0 flex-1 rounded-md'
               tableContainerClassName='h-full'
-              tableClassName='min-w-[852px] table-fixed'
+              tableClassName='table-fixed'
               tableHeaderClassName='[&_tr]:border-b-0'
               splitHeaderScrollClassName='h-full'
               bodyContainerClassName='[scrollbar-gutter:stable]'
               splitHeader
-              pinnedColumns={[
-                {
-                  columnId: 'actions',
-                  side: 'right',
-                },
-              ]}
+              getColumnClassName={(id) => {
+                if (id === 'priceSummary') {
+                  return 'hidden @min-[852px]/pricing:table-cell'
+                }
+                if (id === 'billingMode') {
+                  return 'hidden @min-[472px]/pricing:table-cell'
+                }
+              }}
               colgroup={
                 <colgroup>
                   <col className='w-9' />
-                  <col className='w-[300px]' />
-                  <col className='w-[120px]' />
-                  <col className='w-[300px]' />
-                  <col className='w-auto' />
+                  <col />
+                  {table.getColumn('billingMode')?.getIsVisible() && (
+                    <col className='hidden w-32 @min-[472px]/pricing:table-column' />
+                  )}
+                  {table.getColumn('priceSummary')?.getIsVisible() && (
+                    <col className='hidden w-[42%] @min-[852px]/pricing:table-column' />
+                  )}
+                  <col className='w-24' />
                 </colgroup>
               }
               renderRow={(row, { getCellClassName }) => (
@@ -903,38 +1000,36 @@ const ModelRatioVisualEditorComponent = forwardRef<
           {hasRows && <DataTablePagination table={table} />}
         </div>
 
-        <div className='hidden min-h-0 min-w-0 md:block'>
-          {editorOpen && !isMobile ? (
+        {editorOpen && !isMobile && (
+          <div className='relative min-h-0 min-w-0'>
             <ModelPricingEditorPanel
+              key={editData?.name}
+              media={media}
               ref={editorPanelRef}
               editData={editData}
               onSave={onSave}
               isSaving={isSaving}
               className='h-full min-h-0'
             />
-          ) : (
-            <div className='bg-card text-muted-foreground flex h-full min-h-0 flex-col items-center justify-center gap-3 rounded-xl border border-dashed p-6 text-center'>
-              <div className='text-foreground text-base font-medium'>
-                {t('Select a model to edit pricing')}
-              </div>
-              <p className='max-w-sm text-sm'>
-                {t(
-                  'Use the full-width table to scan prices, then select a row to edit it here.'
-                )}
-              </p>
-              {filterMode !== 'unset' && (
-                <Button variant='outline' onClick={handleAdd}>
-                  <Plus data-icon='inline-start' />
-                  {t('Add model')}
-                </Button>
-              )}
-            </div>
-          )}
-        </div>
+            <Button
+              variant='ghost'
+              size='icon-sm'
+              className='absolute end-3 top-3'
+              aria-label={t('Close')}
+              onClick={() => guard.navigate(closeEditor)}
+            >
+              <X />
+            </Button>
+          </div>
+        )}
       </div>
 
       <DataTableBulkActions table={table} entityName={t('model')}>
-        <Button size='sm' disabled={!editData} onClick={handleBatchCopy}>
+        <Button
+          size='sm'
+          disabled={!editData || !!mediaOptions?.prices[editData.name]}
+          onClick={handleBatchCopy}
+        >
           <Copy data-icon='inline-start' />
           {editData
             ? t('Copy {{name}} pricing', { name: editData.name })
@@ -944,9 +1039,13 @@ const ModelRatioVisualEditorComponent = forwardRef<
 
       {isMobile && (
         <ModelPricingSheet
+          key={editData?.name}
+          media={media}
           ref={editorPanelRef}
-          open={sheetOpen}
-          onOpenChange={setSheetOpen}
+          open={editorOpen}
+          onOpenChange={(open) => {
+            if (!open) guard.navigate(closeEditor)
+          }}
           editData={editData}
           onSave={onSave}
           isSaving={isSaving}
@@ -961,6 +1060,7 @@ export const ModelRatioVisualEditor = memo(
   // Custom equality check - only re-render if JSON props actually changed
   (prevProps, nextProps) => {
     return (
+      prevProps.guard === nextProps.guard &&
       prevProps.savedModelPrice === nextProps.savedModelPrice &&
       prevProps.savedModelCNYPrice === nextProps.savedModelCNYPrice &&
       prevProps.savedModelRatio === nextProps.savedModelRatio &&
@@ -972,6 +1072,8 @@ export const ModelRatioVisualEditor = memo(
       prevProps.savedAudioCompletionRatio ===
         nextProps.savedAudioCompletionRatio &&
       prevProps.savedBillingMode === nextProps.savedBillingMode &&
+      prevProps.savedVideoPricing === nextProps.savedVideoPricing &&
+      prevProps.videoPricing === nextProps.videoPricing &&
       prevProps.savedTimePricing === nextProps.savedTimePricing &&
       prevProps.timePricing === nextProps.timePricing &&
       prevProps.savedBillingExpr === nextProps.savedBillingExpr &&

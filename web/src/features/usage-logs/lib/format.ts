@@ -23,6 +23,7 @@ import {
   parseTiersFromExpr,
   type ParsedTier,
 } from '@/features/pricing/lib/billing-expr'
+import { formatCnyPrice } from '@/lib/currency'
 
 import type { UsageLog } from '../data/schema'
 import type { LogOtherData } from '../types'
@@ -39,7 +40,9 @@ export function formatVideoLogRate(
     : video
   const price = rate?.output_price_per_second ?? other.model_price
   if (price == null || price < 0) return '—'
-  return rate?.currency === 'CNY' ? `¥${price}` : formatUSD(price)
+  return rate?.currency === 'CNY'
+    ? `¥${formatCnyPrice(price)}`
+    : formatUSD(price)
 }
 
 export function getVideoPricingMultiplier(other: LogOtherData): number {
