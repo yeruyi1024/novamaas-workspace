@@ -85,6 +85,10 @@ func buildAgentPrices(public []model.Pricing, vendors map[int]string, dynamic ma
 
 func agentMediaPrice(p model.Pricing) agentPrice {
 	var row agentPrice
+	if p.MediaPricing != nil {
+		row.BillingUnit = p.MediaPricing.Mode
+		return row
+	}
 	// Only advertise a single unit price when one rate describes the call.
 	var usd *float64
 	if v := p.VideoPricing; v != nil {

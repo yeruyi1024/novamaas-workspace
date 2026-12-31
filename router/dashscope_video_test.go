@@ -297,3 +297,53 @@ func TestDashScopePrimeHDR(t *testing.T) {
 		})
 	}
 }
+
+func TestDashScopeSharedChannelResolutionOverride(t *testing.T) {
+	var posts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.Equal(t, "happywan-prime", gjson.GetBytes(raw, "model").String())
+		assert.Equal(t, "720P", gjson.GetBytes(raw, "parameters.resolution").String())
+		assert.False(t, gjson.GetBytes(raw, "metadata").Exists())
+		fmt.Fprintf(w, `{"output":{"task_id":"vendor-%d","task_status":"PENDING"}}`, posts.Add(1))
+	}))
+	defer server.Close()
+	engine := dashScopeTestRouter(t, server.URL)
+	const alias = "happywan-prime-720p"
+	require.NoError(t, model.DB.Model(&model.Ability{}).Where("model = ?", "happywan").Update("model", alias).Error)
+	settings := config.GlobalConfig.Get("billing_setting").(*billing_setting.BillingSetting)
+	settings.BillingMode[alias] = billing_setting.BillingModeVideoPerSecond
+	settings.VideoPricing[alias] = settings.VideoPricing["happywan"]
+	const resolution = `{"path":"metadata.parameters.resolution","mode":"set","value":"720P","conditions":[{"path":"model","mode":"full","value":"happywan-prime-720p"}]}`
+	const native = `{"model":"happywan-prime-720p","input":{"prompt":"lake"},"parameters":{"duration":5}}`
+	for _, tc := range []struct {
+		name, path, body, extra string
+		want                    int
+	}{
+		{"native alias", constant.DashScopeVideoPath, native, "", 200},
+		{"both override paths", constant.DashScopeVideoPath, native, `,{"path":"parameters.resolution","mode":"set","value":"720P"}`, 200},
+		{"generic video", "/v1/videos", `{"model":"happywan-prime-720p","prompt":"lake","seconds":"5"}`, "", 200},
+		{"reject client metadata", constant.DashScopeVideoPath, `{"model":"happywan-prime-720p","input":{"prompt":"lake"},"metadata":{"parameters":{"resolution":"720P"}}}`, "", 400},
+		{"reject unexpected override", constant.DashScopeVideoPath, native, `,{"path":"metadata.parameters.duration","mode":"set","value":12}`, 400},
+		{"reject conflicting tier", constant.DashScopeVideoPath, `{"model":"happywan-prime-720p","input":{"prompt":"lake"},"parameters":{"duration":5,"resolution":"1080P"}}`, "", 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, model.DB.Model(&model.Channel{}).Where("type = ?", constant.ChannelTypeAli).Updates(map[string]any{
+				"model_mapping":  `{"happywan-prime-720p":"happywan-prime"}`,
+				"param_override": `{"operations":[` + resolution + tc.extra + `]}`,
+			}).Error)
+			before := posts.Load()
+			submitMediaTask(t, engine, tc.path, tc.body, tc.want)
+			if tc.want != 200 {
+				assert.Equal(t, before, posts.Load())
+				return
+			}
+			require.Equal(t, before+1, posts.Load())
+			var task model.Task
+			require.NoError(t, model.DB.Last(&task).Error)
+			assert.Equal(t, alias, task.Properties.OriginModelName)
+			assert.Equal(t, 250000, task.Quota)
+		})
+	}
+}

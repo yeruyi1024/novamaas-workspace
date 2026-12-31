@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -135,6 +136,12 @@ func AgentMediaSubmit(c *gin.Context) {
 		task.Properties.RequestID = s.RequestID
 		task.Properties.OriginModelName = common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
 		task.PrivateData.TokenId = c.GetInt("token_id")
+		if pricing := billing_setting.MediaPricingFor(task.Properties.OriginModelName); pricing != nil {
+			at := time.Unix(task.SubmitTime, 0)
+			quote := helper.MediaQuote(*pricing, billing_setting.MatchTimePrice(task.Properties.OriginModelName, at))
+			quote.Status = "queued"
+			task.PrivateData.BillingContext = &model.TaskBillingContext{OriginModelName: task.Properties.OriginModelName, MediaBilling: quote}
+		}
 	}
 	created, err := s.Reserve(task)
 	if err != nil {
@@ -213,6 +220,14 @@ func agentTaskView(t *model.Task, kind string) gin.H {
 			}
 		} else {
 			results = append(results, gin.H{"index": 0, "role": "video", "content_path": "/api/agent/v1/videos/" + t.TaskID + "/content"})
+		}
+	}
+	if bc := t.PrivateData.BillingContext; bc != nil && bc.MediaBilling != nil {
+		switch bc.MediaBilling.Status {
+		case "review":
+			metadata["billing_status"] = "reconciling"
+		case "refunded":
+			metadata["billing_status"] = "refunded"
 		}
 	}
 	metadata["results"] = results

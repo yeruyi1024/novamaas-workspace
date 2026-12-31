@@ -26,6 +26,9 @@ type NativeAdaptor struct{ TaskAdaptor }
 var _ channel.TaskSubmitLifecycle = (*NativeAdaptor)(nil)
 
 func (a *NativeAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *taskdto.TaskError {
+	if info.MediaPricing != nil && info.MediaPricing.Mode == billing_setting.MediaBilled {
+		return a.validateKling(c, info)
+	}
 	bad := func(reason string) *taskdto.TaskError {
 		return service.TaskErrorWrapperLocal(fmt.Errorf("%s", reason), "invalid_request", 400)
 	}
@@ -35,7 +38,7 @@ func (a *NativeAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relayc
 	}
 	happy := wan3common.IsHappyWanModel(parsed.UpstreamModel)
 	wan30 := wan3common.IsWan30Model(parsed.UpstreamModel)
-	perSecond := billing_setting.GetBillingMode(parsed.OriginModel) == billing_setting.BillingModeVideoPerSecond
+	perSecond := info.MediaPricing != nil || billing_setting.GetBillingMode(parsed.OriginModel) == billing_setting.BillingModeVideoPerSecond
 	// Distribution already enforces the group and token's model access. For
 	// other names require a video tariff, not just any Ali channel capability.
 	if !happy && !wan30 && !perSecond {
@@ -248,6 +251,9 @@ func (a *NativeAdaptor) SanitizeTaskData(publicID string, raw []byte) []byte {
 		}
 		if v.Usage != nil {
 			usage := make(map[string]any)
+			if v.Usage.Audio != nil {
+				usage["audio"] = *v.Usage.Audio
+			}
 			for _, k := range []string{"duration", "input_video_duration", "output_video_duration", "fps", "SR", "video_count", "ratio", "served_model", "output_format", "dynamic_range", "model"} {
 				field := gjson.GetBytes(raw, "usage."+k)
 				if field.Type == gjson.String || field.Type == gjson.Number {

@@ -185,6 +185,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	if adaptor == nil {
 		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("invalid api platform: %s", platform), "invalid_api_platform", http.StatusBadRequest)
 	}
+	info.MediaPricing = billing_setting.MediaPricingFor(info.OriginModelName)
 	adaptor.Init(info)
 	if taskErr := adaptor.ValidateRequestAndSetAction(c, info); taskErr != nil {
 		return nil, taskErr
@@ -211,7 +212,9 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// 4. 价格计算与计费估算
 	info.OriginModelName = modelName
 	info.VideoPerSecondBilling = nil
-	info.MediaPricing = billing_setting.MediaPricingFor(modelName)
+	if info.MediaPricing == nil && billing_setting.MediaPricingFor(modelName) != nil {
+		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("media model changed during submission"), "invalid_model", 400)
+	}
 	if info.MediaPricing != nil {
 		if _, ok := adaptor.(channel.MediaReservationAdaptor); !ok || info.MediaPricing.Mode == billing_setting.MediaImage {
 			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("unsupported video metering for channel"), "unsupported_media_pricing", 400)
@@ -361,7 +364,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		if taskErr == nil && result.UpstreamTaskID != "" {
 			return result, nil
 		}
-		if !result.PendingReconcile && err == nil && resp != nil && service.DefiniteMediaRejection(resp.StatusCode) {
+		if taskErr != nil && !result.PendingReconcile && err == nil && resp != nil && (service.DefiniteMediaRejection(resp.StatusCode) || taskErr.LocalError && taskErr.Code == "task_failed") {
 			cleanupPreSubmitTask(preInsertedTask)
 			return nil, taskErr
 		}

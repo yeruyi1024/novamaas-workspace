@@ -47,6 +47,53 @@ func oaiImage2AliImageRequest(info *relaycommon.RelayInfo, request dto.ImageRequ
 		}
 	}
 
+	if qwenImage3(request.Model) {
+		v := &imageRequest.Parameters
+		if raw, ok := request.Extra["parameters"]; ok {
+			var fields map[string]any
+			if err := common.Unmarshal(raw, &fields); err != nil {
+				return nil, err
+			}
+			if _, ok := fields["n"]; ok && v.N == 0 {
+				return nil, fmt.Errorf("invalid parameters.n")
+			}
+		}
+		if v.N == 0 {
+			v.N = int(lo.FromPtrOr(request.N, uint(1)))
+		}
+		if v.Size == "" {
+			v.Size = strings.ReplaceAll(request.Size, "x", "*")
+		}
+		if v.Size == "auto" {
+			v.Size = ""
+		}
+		if v.ResponseFormat == "" {
+			v.ResponseFormat = request.ResponseFormat
+		}
+		imageRequest.ResponseFormat = ""
+		if v.Watermark == nil {
+			v.Watermark = request.Watermark
+		}
+		if err := applyQwenOptions(request, v); err != nil {
+			return nil, err
+		}
+		if imageRequest.Input == nil {
+			raw := request.Image
+			if len(raw) == 0 {
+				raw = request.Images
+			}
+			images, err := relaycommon.ImageReferences(raw)
+			if err != nil {
+				return nil, err
+			}
+			parts := make([]AliMediaContent, 0, len(images)+1)
+			for _, image := range images {
+				parts = append(parts, AliMediaContent{Image: image})
+			}
+			parts = append(parts, AliMediaContent{Text: request.Prompt})
+			imageRequest.Input = AliImageInput{Messages: []AliMessage{{Role: "user", Content: parts}}}
+		}
+	}
 	if strings.Contains(request.Model, "z-image") {
 		// z-image 开启prompt_extend后，按2倍计费
 		if imageRequest.Parameters.PromptExtendValue() {
@@ -188,6 +235,21 @@ func oaiFormEdit2AliImageEdit(c *gin.Context, info *relaycommon.RelayInfo, reque
 	imageRequest.Parameters = AliImageParameters{
 		N:         int(lo.FromPtrOr(request.N, uint(1))),
 		Watermark: request.Watermark,
+	}
+	if qwenImage3(request.Model) {
+		imageRequest.Parameters.Size = strings.ReplaceAll(request.Size, "x", "*")
+		imageRequest.Parameters.ResponseFormat = c.PostForm("response_format")
+		imageRequest.ResponseFormat = ""
+		if c.PostForm("n") == "0" {
+			return nil, fmt.Errorf("invalid n")
+		}
+		for key, dest := range map[string]any{"consistent_edit": &imageRequest.Parameters.ConsistentEdit, "force_rgba": &imageRequest.Parameters.ForceRGBA, "seed": &imageRequest.Parameters.Seed, "prompt_extend": &imageRequest.Parameters.PromptExtend, "enable_thinking": &imageRequest.Parameters.EnableThinking} {
+			if raw := c.PostForm(key); raw != "" {
+				if err := common.UnmarshalJsonStr(raw, dest); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	return &imageRequest, nil
 }
@@ -332,8 +394,18 @@ func aliImageHandler(a *Adaptor, c *gin.Context, resp *http.Response, info *rela
 		logger.LogDebug(c, "ali_async_image_result: %s", originRespBody)
 	}
 
-	imageResponses := responseAli2OpenAIImage(c, aliResponse, originRespBody, info, responseFormat)
-	if aliResponse.Usage.ImageCount != 0 {
+	imageResponses := &dto.ImageResponse{Created: info.StartTime.Unix()}
+	if info.MediaBilling == nil {
+		imageResponses = responseAli2OpenAIImage(c, aliResponse, originRespBody, info, responseFormat)
+	}
+	if info.MediaBilling != nil {
+		imageResponses.Metadata = nil
+		imageResponses.Data = qwenOutputs(aliResponse.Output)
+		info.MediaBilling.Actual, err = qwenImageUsage(aliResponse.Usage, info.MediaBilling.Reserved, imageResponses.Data)
+		if err != nil {
+			return types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway), nil
+		}
+	} else if aliResponse.Usage.ImageCount != 0 {
 		info.PriceData.AddOtherRatio("n", float64(aliResponse.Usage.ImageCount))
 	} else if len(imageResponses.Data) != 0 {
 		info.PriceData.AddOtherRatio("n", float64(len(imageResponses.Data)))

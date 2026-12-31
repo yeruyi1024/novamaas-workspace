@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
+	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
@@ -237,7 +238,8 @@ func ParseRequestWithOptions(c *gin.Context, info *relaycommon.RelayInfo, opts P
 	} else {
 		mappedInfo.ChannelMeta = &relaycommon.ChannelMeta{}
 	}
-	alias := c.Request.URL.Path == constant.DashScopeVideoPath && info.OriginModelName != "" && info.OriginModelName != initialReq.Model
+	native := c.Request.URL.Path == constant.DashScopeVideoPath
+	alias := native && info.OriginModelName != "" && info.OriginModelName != initialReq.Model
 	if alias {
 		_, base, _, ok := billing_setting.InferResolutionFromModelName(info.OriginModelName)
 		if !ok || base != initialReq.Model {
@@ -265,12 +267,15 @@ func ParseRequestWithOptions(c *gin.Context, info *relaycommon.RelayInfo, opts P
 			return nil, service.TaskErrorWrapperLocal(err, "invalid_model", 400)
 		}
 	}
-	if c.Request.URL.Path == constant.DashScopeVideoPath {
+	if native {
 		if _, base, _, ok := billing_setting.InferResolutionFromModelName(mappedInfo.UpstreamModelName); ok {
 			mappedInfo.UpstreamModelName = base
 		}
 	}
 	if len(mappedInfo.ParamOverride) > 0 {
+		if native && gjson.GetBytes(body, "metadata").Exists() {
+			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("Unsupported top-level field: metadata"), "invalid_request", http.StatusBadRequest)
+		}
 		body, err = relaycommon.ApplyParamOverrideWithRelayInfo(body, &mappedInfo)
 		if err != nil {
 			if overrideErr, ok := relaycommon.AsParamOverrideReturnError(err); ok {
@@ -279,9 +284,23 @@ func ParseRequestWithOptions(c *gin.Context, info *relaycommon.RelayInfo, opts P
 			return nil, service.TaskErrorWrapperLocal(err, "invalid_parameter_override", http.StatusBadRequest)
 		}
 		info.ParamOverrideAudit = mappedInfo.ParamOverrideAudit
+
+		// Shared channels may inject the compatibility endpoint's resolution field.
+		// Native requests already enforce the alias tier. Drop only its exact duplicate.
+		if native {
+			tier, _, _, tiered := billing_setting.InferResolutionFromModelName(initialReq.Model)
+			meta := gjson.GetBytes(body, "metadata")
+			params := meta.Get("parameters")
+			if tiered && len(meta.Map()) == 1 && len(params.Map()) == 1 && strings.EqualFold(params.Get("resolution").String(), tier) {
+				body, err = sjson.DeleteBytes(body, "metadata")
+				if err != nil {
+					return nil, service.TaskErrorWrapperLocal(err, "invalid_parameter_override", http.StatusBadRequest)
+				}
+			}
+		}
 	}
 	parsed, parseErr := ParseBodyWithOptions(body, mappedInfo.OriginModelName, mappedInfo.UpstreamModelName, opts)
-	if parseErr == nil && parsed.Resolution == "4K" && billing_setting.GetBillingMode(parsed.OriginModel) != billing_setting.BillingModeVideoPerSecond {
+	if parseErr == nil && parsed.Resolution == "4K" && info.MediaPricing == nil && billing_setting.GetBillingMode(parsed.OriginModel) != billing_setting.BillingModeVideoPerSecond {
 		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("4K requires per-second video pricing"), "invalid_request", 400)
 	}
 	return parsed, parseErr

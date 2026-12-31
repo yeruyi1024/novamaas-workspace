@@ -92,7 +92,7 @@ func dashScopeRoutingModel(c *gin.Context, name, res string) string {
 		return name
 	}
 	alias := name + "-" + strings.ToLower(tier)
-	if billing_setting.GetBillingMode(alias) != billing_setting.BillingModeVideoPerSecond {
+	if billing_setting.GetBillingMode(alias) != billing_setting.BillingModeVideoPerSecond && billing_setting.MediaPricingFor(alias) == nil {
 		return name
 	}
 	group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)

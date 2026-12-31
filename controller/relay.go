@@ -199,6 +199,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	relayInfo.SetEstimatePromptTokens(tokens)
 	relayInfo.MediaPricing = billing_setting.MediaPricingFor(relayInfo.OriginModelName)
+	if queued, ok := c.Get(agentImageBillingTask); ok {
+		task := queued.(*model.Task)
+		if bc := task.PrivateData.BillingContext; bc != nil && bc.MediaBilling != nil && bc.MediaBilling.Status == "queued" {
+			relayInfo.MediaBilling = bc.MediaBilling
+			relayInfo.MediaPricing = &bc.MediaBilling.Pricing
+			relayInfo.PricingTime = time.Unix(task.SubmitTime, 0)
+			relayInfo.TimePrice = &billing_setting.TimePrice{Multiplier: bc.MediaBilling.Time}
+		}
+	}
 	if relayInfo.MediaPricing != nil && (relayFormat != types.RelayFormatOpenAIImage || relayInfo.MediaPricing.Mode != billing_setting.MediaImage) {
 		newAPIError = types.NewErrorWithStatusCode(errors.New("unsupported media pricing for this endpoint"), types.ErrorCodeModelPriceError, 400, types.ErrOptionWithSkipRetry())
 		return
@@ -212,6 +221,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		// order owns settlement and release, including provider rejection.
 		if relayInfo.MediaBilling != nil && relayInfo.MediaBilling.Status == "dispatched" {
 			service.RecordUncertainMediaImage(c, relayInfo)
+			if queued, ok := c.Get(agentImageBillingTask); ok {
+				task := queued.(*model.Task)
+				task.Quota = relayInfo.FinalPreConsumedQuota
+				task.PrivateData.BillingContext = relay.BuildTaskBillingContext(relayInfo)
+			}
 			return
 		}
 		if hyImage {
@@ -302,6 +316,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			relayInfo.LastError = nil
 			if raw, ok := c.Get(agentImageBillingTask); ok {
 				task := raw.(*model.Task)
+				if relayInfo.MediaBilling != nil {
+					task.Quota = relayInfo.PriceData.Quota
+				}
 				task.Group = relayInfo.UsingGroup
 				task.ChannelId = channel.Id
 				task.PrivateData.BillingSource = relayInfo.BillingSource

@@ -2,13 +2,15 @@ package service
 
 import (
 	"context"
+	"testing"
+
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	b "github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"testing"
 )
 
 func TestMediaTaskUsesFrozenQuoteAndSingleDelta(t *testing.T) {
@@ -45,4 +47,27 @@ func TestMediaTaskUsesFrozenQuoteAndSingleDelta(t *testing.T) {
 			assertVideoSettlementBalance(t, db, task, 1100000-tc.target, tc.entries)
 		})
 	}
+}
+
+func TestTimedOutMediaTaskDoesNotReleaseUnknownReservation(t *testing.T) {
+	db := setupVideoBillingSettlementDB(t)
+	require.NoError(t, db.AutoMigrate(&model.AssetWebhookEndpoint{}, &model.AssetWebhookDelivery{}))
+	old := constant.TaskTimeoutMinutes
+	constant.TaskTimeoutMinutes = 1
+	t.Cleanup(func() { constant.TaskTimeoutMinutes = old })
+	task := newVideoSettlementTask(t, db, 100000, model.VideoPerSecondBillingContext{})
+	task.Status = model.TaskStatusQueued
+	task.SubmitTime = common.GetTimestamp() - 3600
+	task.Progress = "5%"
+	bc := task.PrivateData.BillingContext
+	bc.VideoBilling = nil
+	bc.MediaBilling = &relaycommon.MediaBilling{Status: "reserved"}
+	require.NoError(t, db.Create(task).Error)
+	sweepTimedOutTasks(t.Context())
+	var saved model.Task
+	require.NoError(t, db.First(&saved, task.ID).Error)
+	assert.EqualValues(t, model.TaskStatusUnknown, saved.Status)
+	assert.Equal(t, "review", saved.PrivateData.BillingContext.MediaBilling.Status)
+	assert.Equal(t, 100000, saved.Quota)
+	assertVideoSettlementBalance(t, db, task, 1000000, 0)
 }

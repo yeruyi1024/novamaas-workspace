@@ -543,8 +543,16 @@ curl --fail-with-body --request GET 'https://gateway.ai.shilijia.xyz/v1/video/ge
 - 全能参考 / 参考视频：`POST /omni-video/kling-4.0`（或 `/kling/omni-video/kling-4.0`）
 - 任务查询：`GET /tasks?task_ids={task_id}`（或 `/kling/tasks?task_ids={task_id}`）
 
+查询时将网关返回的任务 ID 传给 `task_ids`。网关校验任务归属，未开放按 `external_task_ids` 查询。官方字段可对照[文生视频](https://klingai.com/document-api/api/video/4-0/text-to-video)、[图生视频](https://klingai.com/document-api/api/video/4-0/image-to-video)、[全能参考](https://klingai.com/document-api/api/video/4-0/video-omni)和 [Flash 全能参考](https://klingai.com/document-api/api/video/4-0-flash/video-omni)。
+
+上述创建路径也可使用 `kling-4.0-flash`。原生请求从路径识别公开模型名，校验通过后保留原始 JSON，模型映射作用于发往上游的路径。旧版 `/kling/v1/videos/text2video` 和 `/kling/v1/videos/image2video` 保留厂商字段以及显式的 `0`、`false`。同时传入 `model` 与 `model_name` 时两者须一致。
+
+使用 `/v1/videos` 或 `/v1/video/generations` 时，在可灵请求体顶层增加 `model` 即可。可直接传入 `contents`、`settings`、`options`，也可以沿用 `metadata` 中的写法。同一个对象只放在一处。显式 `contents` 不与 `image`、`images`、`input_reference` 混用。通用入口按素材选择文生、图生或全能参考接口，仍通过已配置的 Kling 渠道派发。
+
 > [!NOTE]
-> `settings.duration` 仅支持 `3`–`30` 秒整数（可省略，由上游决定时长）；`options.callback_url` 与 `options.external_task_id` 由网关拒绝（返回 400），请通过任务查询接口轮询。`/v1/videos` 传入 `size`（`WIDTHxHEIGHT`）时自动按短边映射 `720p`/`1080p`，文生/全能参考自动取最接近的官方比例（`16:9`、`9:16`、`1:1`、`21:9`、`4:3`、`3:4`），图生视频不下发 `aspect_ratio`。
+> 标准版支持 720p、1080p、4k，HDR 仅限 1080p 和 4k。Flash 支持 720p、3–20 秒。全能参考的 `settings.audio=original` 需要 `feature_video` 或 `base_video`，不能同时引用音色。水印使用 `options.watermark_info.enabled`。启用多媒体计费后，网关暂不接收 `element`，因为无法据此核验素材是图片还是视频。
+>
+> 标准版 `settings.duration` 仅支持 `3`–`30` 秒整数（可省略，由上游决定时长）；`options.callback_url` 与 `options.external_task_id` 由网关拒绝（返回 400），请通过任务查询接口轮询。`/v1/videos` 传入 `size`（`WIDTHxHEIGHT`）时自动映射 `720p`/`1080p`/`4k`，文生/全能参考自动取最接近的官方比例（`16:9`、`9:16`、`1:1`、`21:9`、`4:3`、`3:4`），图生视频不下发 `aspect_ratio`。
 
 ```bash
 # 1. 原生全能参考视频提交（omni-video）
@@ -553,7 +561,7 @@ curl --fail-with-body --request POST 'https://gateway.ai.shilijia.xyz/omni-video
   --header 'Content-Type: application/json' \
   --data-raw '{
   "contents": [
-    { "type": "prompt", "text": "保持 <<<video_1>>> 的运镜风格，将主体放在雨夜霓虹街头" },
+    { "type": "prompt", "text": "保持 @video_1 的运镜风格，将主体放在雨夜霓虹街头" },
     { "type": "feature_video", "url": "https://example.com/ref.mp4", "id": "video_1" }
   ],
   "settings": {

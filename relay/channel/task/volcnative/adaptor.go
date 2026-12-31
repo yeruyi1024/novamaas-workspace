@@ -73,7 +73,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 			return taskError(fmt.Errorf("duration is outside the supported bounds"), "invalid_request", http.StatusBadRequest)
 		}
 	}
-	if seedancepricing.IsSeedance25(model.String()) {
+	if info.MediaPricing == nil && seedancepricing.IsSeedance25(model.String()) {
 		resolution := "720p"
 		if value := gjson.GetBytes(body, "resolution"); value.Exists() {
 			if value.Type != gjson.String {

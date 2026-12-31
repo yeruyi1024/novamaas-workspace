@@ -2,6 +2,7 @@ package kling
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -173,7 +174,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 					http.StatusBadRequest,
 				)
 			}
-			return a.validateKling4HostProtocol(c, info, reqMap, uploadedFileBase64)
+			return a.validateKling4HostProtocol(c, info, reqMap, uploadedFileBase64, upstreamModel)
 		}
 	}
 
@@ -243,6 +244,33 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 			return bytes.NewReader(a.kling4.rawBody), nil
 		}
 		data, err := common.Marshal(a.kling4.builtBody)
+		if err != nil {
+			return nil, err
+		}
+		return bytes.NewReader(data), nil
+	}
+
+	// KlingRequestConvert wrapped the provider object for routing. Reuse
+	// its raw fields so optional zeroes, extensions and large IDs survive.
+	if c.GetBool(constant.ContextKeyKlingLegacyV1Route) {
+		var envelope struct {
+			Metadata map[string]json.RawMessage `json:"metadata"`
+		}
+		if err := common.UnmarshalBodyReusable(c, &envelope); err != nil {
+			return nil, err
+		}
+		if info.IsModelMapped {
+			mapped, err := common.Marshal(info.UpstreamModelName)
+			if err != nil {
+				return nil, err
+			}
+			for _, key := range []string{"model_name", "model"} {
+				if _, exists := envelope.Metadata[key]; exists {
+					envelope.Metadata[key] = mapped
+				}
+			}
+		}
+		data, err := common.Marshal(envelope.Metadata)
 		if err != nil {
 			return nil, err
 		}

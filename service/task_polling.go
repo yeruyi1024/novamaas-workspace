@@ -158,6 +158,13 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 		nullTaskIds := make([]int64, 0)
 		for _, task := range tasks {
 			upstreamID := task.GetUpstreamTaskID()
+			if bc := task.PrivateData.BillingContext; bc != nil && bc.MediaBilling != nil {
+				// An intent is persisted before POST. Never poll its placeholder as
+				// though it were a provider task ID.
+				if task.Status == model.TaskStatusNotStart && upstreamID == task.TaskID {
+					continue
+				}
+			}
 			if upstreamID == "" {
 				// 统计失败的未完成任务
 				nullTaskIds = append(nullTaskIds, task.ID)
@@ -237,6 +244,9 @@ func updateSunoTasks(ctx context.Context, channelId int, taskIds []string, taskM
 		var failedIDs []int64
 		for _, upstreamID := range taskIds {
 			if t, ok := taskM[upstreamID]; ok {
+				if bc := t.PrivateData.BillingContext; bc != nil && bc.MediaBilling != nil {
+					continue
+				}
 				failedIDs = append(failedIDs, t.ID)
 			}
 		}
@@ -503,6 +513,9 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	if task == nil {
 		logger.LogError(ctx, fmt.Sprintf("Task %s not found in taskM", taskId))
 		return fmt.Errorf("task %s not found", taskId)
+	}
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.MediaBilling != nil && task.ChannelId != ch.Id {
+		return fmt.Errorf("unverified media task channel")
 	}
 	if ch.Type == constant.ChannelTypeBGWHCM && task.Status == model.TaskStatusNotStart &&
 		task.SubmitTime > 0 && time.Now().Unix()-task.SubmitTime < 30 {
@@ -773,7 +786,14 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		settleTaskBillingOnCompleteWithChannel(ctx, ch, adaptor, task, taskResult)
 	}
 	if shouldRefund {
-		RefundTaskQuota(ctx, task, task.FailReason)
+		refunded := RefundTaskQuota(ctx, task, task.FailReason)
+		if bc := task.PrivateData.BillingContext; bc != nil && bc.MediaBilling != nil {
+			bc.MediaBilling.Status = "review"
+			if refunded {
+				bc.MediaBilling.Status = "refunded"
+			}
+			persistTaskPrivateData(ctx, task)
+		}
 	}
 	if terminalStatePersisted {
 		storageService.ScheduleTaskCleanup(task.TaskID, common.GetTimestamp())
@@ -849,7 +869,7 @@ func settleTaskBillingOnCompleteWithChannel(ctx context.Context, ch *model.Chann
 		return
 	}
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.MediaBilling != nil {
-		settleMediaTask(ctx, task, taskResult)
+		settleMediaTask(ctx, ch, task, taskResult)
 		return
 	}
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.VideoBilling != nil {

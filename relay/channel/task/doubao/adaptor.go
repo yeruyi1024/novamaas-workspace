@@ -47,6 +47,7 @@ type MediaURL struct {
 }
 
 type requestPayload struct {
+	OmniReferenceTaskType string         `json:"omni_reference_task_type,omitempty"`
 	Model                 string         `json:"model"`
 	Content               []ContentItem  `json:"content,omitempty"`
 	CallbackURL           string         `json:"callback_url,omitempty"`
@@ -128,6 +129,12 @@ func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
 
 // ValidateRequestAndSetAction parses body, validates fields and sets default action.
 func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) (taskErr *taskdto.TaskError) {
+	if info.MediaPricing != nil {
+		if err := seedanceRequest(c, info); err != nil {
+			return service.TaskErrorWrapperLocal(err, "invalid_request", 400)
+		}
+		return nil
+	}
 	// Accept only POST /v1/video/generations as "generate" action.
 	if taskErr := relaycommon.ValidateBasicTaskRequest(c, info, constant.TaskActionGenerate); taskErr != nil {
 		return taskErr
@@ -372,6 +379,9 @@ func (a *TaskAdaptor) convertToRequestPayload(req *relaycommon.TaskSubmitReq) (*
 		r.Duration = lo.ToPtr(dto.IntValue(sec))
 	}
 
+	if req.Prompt == "" {
+		return &r, nil
+	}
 	r.Content = lo.Reject(r.Content, func(c ContentItem, _ int) bool { return c.Type == "text" })
 	r.Content = append(r.Content, ContentItem{
 		Type: "text",
@@ -388,7 +398,8 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 	}
 
 	taskResult := relaycommon.TaskInfo{
-		Code: 0,
+		TaskID: resTask.ID,
+		Code:   0,
 	}
 
 	// Map Doubao status to internal status
@@ -404,6 +415,7 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 		taskResult.Progress = "100%"
 		taskResult.Url = resTask.Content.VideoURL
 		// 解析 usage 信息用于按倍率计费
+		taskResult.VideoUsage = &relaycommon.TaskVideoUsage{Resolution: strings.ToUpper(resTask.Resolution), ServedModel: resTask.Model}
 		taskResult.CompletionTokens = resTask.Usage.CompletionTokens
 		taskResult.TotalTokens = resTask.Usage.TotalTokens
 	case "failed":

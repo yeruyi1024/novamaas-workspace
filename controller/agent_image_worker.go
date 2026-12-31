@@ -157,6 +157,11 @@ func RunAgentImage(id string) {
 				return
 			}
 			task.Quota = order.Actual
+		} else if bc := task.PrivateData.BillingContext; bc != nil && bc.MediaBilling != nil {
+			// The shared relay stores the exact target even if consume logging failed.
+			if bc.MediaBilling.Status != "settled" {
+				bc.MediaBilling.Status = "review"
+			}
 		} else if logs, err := model.AgentEffectiveLogs(ctx, task.UserId, []string{job.RequestID}); err == nil {
 			for _, log := range logs {
 				if log.Type == model.LogTypeConsume {

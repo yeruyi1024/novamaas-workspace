@@ -13,6 +13,7 @@ import (
 // MediaUsage contains normalized evidence, never URLs or client-supplied prices.
 // Images has one entry per distinct successful output, empty tier for flat pricing.
 type MediaUsage struct {
+	FileSeconds   float64  `json:"file_seconds,omitempty"`
 	Inputs        *int     `json:"inputs,omitempty"`
 	Images        []string `json:"images,omitempty"`
 	Layer         bool     `json:"layer,omitempty"`

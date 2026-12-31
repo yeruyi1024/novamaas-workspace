@@ -31,6 +31,7 @@ const (
 	ChannelName = "kling"
 
 	kling4ModelName      = "kling-4.0"
+	kling4FlashModelName = "kling-4.0-flash"
 	kling4MinSeconds     = 3
 	kling4MaxSeconds     = 30
 	kling4MaxUploadBytes = 10 * 1024 * 1024
@@ -43,7 +44,7 @@ var ModelList = []string{
 	"kling-v2-5-turbo",
 	"kling-v2-6",
 	"kling-v3",
-	kling4ModelName,
+	kling4ModelName, kling4FlashModelName,
 }
 
 type aspectRatioSpec struct {
@@ -74,8 +75,9 @@ type kling4SubmissionState struct {
 	endpoint    string
 	rawBody     []byte
 	builtBody   map[string]any
-	resolution  string // "720p" or "1080p"
-	duration    *int   // nil when omitted (Kling chooses duration)
+	resolution  string
+	hdr         bool
+	duration    *int // nil when omitted (Kling chooses duration)
 	videoInputs []kling4VideoInput
 }
 
@@ -113,13 +115,16 @@ func (f *klingFlexFloat) UnmarshalJSON(data []byte) error {
 }
 
 type kling4Output struct {
-	Type     string         `json:"type"`
-	URL      string         `json:"url"`
-	Duration klingFlexFloat `json:"duration"`
+	Resolution   string         `json:"resolution"`
+	DynamicRange string         `json:"dynamic_range"`
+	Type         string         `json:"type"`
+	URL          string         `json:"url"`
+	Duration     klingFlexFloat `json:"duration"`
 }
 
 type kling4Usage struct {
-	InputDuration klingFlexFloat `json:"input_duration"`
+	OutputDuration klingFlexFloat `json:"output_duration"`
+	InputDuration  klingFlexFloat `json:"input_duration"`
 }
 
 type kling4TaskEntry struct {
@@ -140,7 +145,8 @@ type kling4Envelope struct {
 }
 
 func isKling4Model(modelName string) bool {
-	return strings.EqualFold(strings.TrimSpace(modelName), kling4ModelName)
+	name := strings.ToLower(strings.TrimSpace(modelName))
+	return name == kling4ModelName || name == kling4FlashModelName
 }
 
 func kling4ActionForEndpoint(endpoint string) string {
@@ -165,7 +171,7 @@ func isKling4VideoInputType(t string) bool {
 
 func isKling4OmniContentType(t string) bool {
 	switch strings.TrimSpace(t) {
-	case "refer_image", "feature_video", "base_video", "element":
+	case "refer_image", "feature_video", "base_video", "element", "voice":
 		return true
 	default:
 		return false
@@ -318,13 +324,15 @@ func nearestKling4AspectRatio(width, height float64) string {
 }
 
 func kling4NormalizedResolution(raw string) string {
-	if strings.EqualFold(strings.TrimSpace(raw), "720p") {
-		return "720p"
+	switch res := strings.ToLower(strings.TrimSpace(raw)); res {
+	case "720p", "1080p", "4k":
+		return res
+	default:
+		return ""
 	}
-	return "1080p"
 }
 
-func inspectKling4Body(endpoint string, body map[string]any) (*kling4SubmissionState, error) {
+func inspectKling4Body(endpoint string, body map[string]any, modelName string) (*kling4SubmissionState, error) {
 	if body == nil {
 		return nil, fmt.Errorf("request body must be a JSON object")
 	}
@@ -348,10 +356,21 @@ func inspectKling4Body(endpoint string, body map[string]any) (*kling4SubmissionS
 		resolution: "1080p",
 	}
 
+	flash := strings.EqualFold(modelName, kling4FlashModelName)
+	var originalAudio bool
+	if flash {
+		state.resolution = "720p"
+	}
 	if settingsRaw, exists := body["settings"]; exists && settingsRaw != nil {
 		settingsMap, ok := settingsRaw.(map[string]any)
 		if !ok {
 			return nil, fmt.Errorf("settings must be an object")
+		}
+		if audio, ok := settingsMap["audio"].(string); ok {
+			if audio != "native" && audio != "original" {
+				return nil, fmt.Errorf("settings.audio must be native or original")
+			}
+			originalAudio = audio == "original"
 		}
 		if resRaw, hasRes := settingsMap["resolution"]; hasRes && resRaw != nil {
 			resStr, ok := resRaw.(string)
@@ -359,6 +378,18 @@ func inspectKling4Body(endpoint string, body map[string]any) (*kling4SubmissionS
 				return nil, fmt.Errorf("settings.resolution must be a string")
 			}
 			state.resolution = kling4NormalizedResolution(resStr)
+			if state.resolution == "" {
+				return nil, fmt.Errorf("unsupported settings.resolution")
+			}
+		}
+		if raw, ok := settingsMap["dynamic_range"]; ok {
+			if raw != "sdr" && raw != "hdr" {
+				return nil, fmt.Errorf("invalid settings.dynamic_range")
+			}
+			state.hdr = raw == "hdr"
+			if state.hdr && state.resolution == "720p" {
+				return nil, fmt.Errorf("HDR requires 1080p or 4k")
+			}
 		}
 		if arRaw, hasAR := settingsMap["aspect_ratio"]; hasAR && arRaw != nil {
 			if _, ok := arRaw.(string); !ok {
@@ -374,7 +405,11 @@ func inspectKling4Body(endpoint string, body map[string]any) (*kling4SubmissionS
 		}
 	}
 
+	if flash && (state.resolution != "720p" || state.duration != nil && *state.duration > 20) {
+		return nil, fmt.Errorf("Kling 4.0 Flash requires 720p and at most 20s")
+	}
 	var contents []any
+	var images, voices, videos, elements, baseVideos int
 	if contentsRaw, exists := body["contents"]; exists && contentsRaw != nil {
 		arr, ok := contentsRaw.([]any)
 		if !ok {
@@ -387,16 +422,39 @@ func inspectKling4Body(endpoint string, body map[string]any) (*kling4SubmissionS
 				return nil, fmt.Errorf("contents[%d] must be an object", i)
 			}
 			itemType, _ := obj["type"].(string)
+			itemType = strings.TrimSpace(itemType)
+			if flash && (itemType == "middle_frame" || itemType == "last_frame" || itemType == "voice") {
+				return nil, fmt.Errorf("unsupported Flash content type %q", itemType)
+			}
+			switch itemType {
+			case "first_frame", "middle_frame", "last_frame", "refer_image":
+				images++
+			case "voice":
+				voices++
+			case "element":
+				elements++
+			case "feature_video", "base_video":
+				videos++
+				if itemType == "base_video" {
+					baseVideos++
+				}
+			}
 			if isKling4VideoInputType(itemType) {
 				u, _ := obj["url"].(string)
 				state.videoInputs = append(state.videoInputs, kling4VideoInput{
-					Type: strings.TrimSpace(itemType),
+					Type: itemType,
 					URL:  strings.TrimSpace(u),
 				})
 			}
 		}
 	}
 
+	if originalAudio && (videos == 0 || voices != 0) {
+		return nil, fmt.Errorf("settings.audio=original requires a video and cannot be combined with voice")
+	}
+	if images > 10 || videos > 5 || baseVideos > 1 || voices > 3 || elements > 7 || images+videos+voices+elements > 15 {
+		return nil, fmt.Errorf("too many Kling reference materials")
+	}
 	switch endpoint {
 	case constant.Kling4EndpointTextToVideo:
 		prompt, _ := body["prompt"].(string)
@@ -454,7 +512,7 @@ func (a *TaskAdaptor) validateKling4Native(c *gin.Context, info *relaycommon.Rel
 	if err := common.Unmarshal(rawBody, &parsed); err != nil {
 		return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
 	}
-	state, err := inspectKling4Body(endpoint, parsed)
+	state, err := inspectKling4Body(endpoint, parsed, upstreamModel)
 	if err != nil {
 		return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
 	}
@@ -561,10 +619,32 @@ func extractMetadataObject(raw any) (map[string]any, error) {
 	}
 }
 
-func (a *TaskAdaptor) validateKling4HostProtocol(c *gin.Context, info *relaycommon.RelayInfo, reqMap map[string]any, uploadedFileBase64 string) *taskdto.TaskError {
+func (a *TaskAdaptor) validateKling4HostProtocol(c *gin.Context, info *relaycommon.RelayInfo, reqMap map[string]any, uploadedFileBase64, upstreamModel string) *taskdto.TaskError {
 	metadata, err := extractMetadataObject(reqMap["metadata"])
 	if err != nil {
 		return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
+	}
+
+	// Accept Kling JSON directly alongside the public model name. Normalize
+	// into the same path as existing metadata clients before choosing an
+	// endpoint, so validation, outbound fields and metering see one body.
+	for _, key := range []string{"contents", "settings", "options"} {
+		value, exists := reqMap[key]
+		if !exists {
+			continue
+		}
+		if _, duplicate := metadata[key]; duplicate {
+			return service.TaskErrorWrapperLocal(fmt.Errorf("use either %s or metadata.%s", key, key), "invalid_request", http.StatusBadRequest)
+		}
+		if raw, ok := value.(string); ok && c.ContentType() == "multipart/form-data" {
+			if err := common.UnmarshalJsonStr(raw, &value); err != nil {
+				return service.TaskErrorWrapperLocal(fmt.Errorf("invalid JSON for %s", key), "invalid_request", http.StatusBadRequest)
+			}
+		}
+		if value == nil {
+			return service.TaskErrorWrapperLocal(fmt.Errorf("%s cannot be null", key), "invalid_request", http.StatusBadRequest)
+		}
+		metadata[key] = value
 	}
 
 	// Validate every supplied duration field strictly before building the body
@@ -593,7 +673,9 @@ func (a *TaskAdaptor) validateKling4HostProtocol(c *gin.Context, info *relaycomm
 	}
 
 	prompt, _ := reqMap["prompt"].(string)
-	prompt = strings.TrimSpace(prompt)
+	if strings.TrimSpace(prompt) == "" {
+		prompt = ""
+	}
 
 	var images []string
 	if rawImages, ok := reqMap["images"].([]any); ok {
@@ -641,6 +723,9 @@ func (a *TaskAdaptor) validateKling4HostProtocol(c *gin.Context, info *relaycomm
 		if !ok {
 			return service.TaskErrorWrapperLocal(fmt.Errorf("metadata.contents must be an array"), "invalid_request", http.StatusBadRequest)
 		}
+		if _, official := reqMap["contents"]; official && (firstFrame != "" || lastFrame != "") {
+			return service.TaskErrorWrapperLocal(fmt.Errorf("use either contents or image fields"), "invalid_request", http.StatusBadRequest)
+		}
 		hasExplicitContents = true
 		explicitContents = make([]any, len(arr))
 		copy(explicitContents, arr)
@@ -650,17 +735,18 @@ func (a *TaskAdaptor) validateKling4HostProtocol(c *gin.Context, info *relaycomm
 				return service.TaskErrorWrapperLocal(fmt.Errorf("metadata.contents[%d] must be an object", i), "invalid_request", http.StatusBadRequest)
 			}
 			itemType, _ := obj["type"].(string)
+			itemType = strings.TrimSpace(itemType)
 			if isKling4OmniContentType(itemType) {
 				hasOmniContent = true
 			}
-			if itemType == "first_frame" || itemType == "last_frame" {
+			if itemType == "first_frame" || itemType == "middle_frame" || itemType == "last_frame" {
 				hasFrameContent = true
 			}
 		}
 	}
 
 	endpoint := constant.Kling4EndpointTextToVideo
-	if hasOmniContent {
+	if hasOmniContent || hasExplicitContents && !hasFrameContent {
 		endpoint = constant.Kling4EndpointOmniVideo
 	} else if firstFrame != "" || lastFrame != "" || hasFrameContent {
 		endpoint = constant.Kling4EndpointImageToVideo
@@ -678,7 +764,9 @@ func (a *TaskAdaptor) validateKling4HostProtocol(c *gin.Context, info *relaycomm
 			if err != nil {
 				return service.TaskErrorWrapperLocal(err, "invalid_size", http.StatusBadRequest)
 			}
-			if math.Min(w, h) < 900 {
+			if math.Min(w, h) >= 2160 || w*h >= 3840*2160 {
+				settings["resolution"] = "4k"
+			} else if math.Min(w, h) < 900 {
 				settings["resolution"] = "720p"
 			} else {
 				settings["resolution"] = "1080p"
@@ -687,6 +775,14 @@ func (a *TaskAdaptor) validateKling4HostProtocol(c *gin.Context, info *relaycomm
 			if endpoint != constant.Kling4EndpointImageToVideo {
 				settings["aspect_ratio"] = nearestKling4AspectRatio(w, h)
 			}
+		}
+	}
+	for _, k := range []string{"resolution", "dynamic_range", "audio"} {
+		if val, ok := reqMap[k]; ok {
+			settings[k] = val
+		}
+		if val, ok := metadata[k]; ok {
+			settings[k] = val
 		}
 	}
 	if derivedDuration != nil {
@@ -698,7 +794,11 @@ func (a *TaskAdaptor) validateKling4HostProtocol(c *gin.Context, info *relaycomm
 		if !ok {
 			return service.TaskErrorWrapperLocal(fmt.Errorf("metadata.settings must be an object"), "invalid_request", http.StatusBadRequest)
 		}
+		_, official := reqMap["settings"]
 		for k, v := range metaSettings {
+			if _, exists := settings[k]; official && exists {
+				return service.TaskErrorWrapperLocal(fmt.Errorf("settings.%s conflicts with another parameter", k), "invalid_request", http.StatusBadRequest)
+			}
 			if k == "duration" {
 				if v == nil {
 					delete(settings, k)
@@ -721,6 +821,9 @@ func (a *TaskAdaptor) validateKling4HostProtocol(c *gin.Context, info *relaycomm
 			hasPromptItem := false
 			for _, item := range explicitContents {
 				if obj, ok := item.(map[string]any); ok && obj["type"] == "prompt" {
+					if _, official := reqMap["contents"]; official && obj["text"] != prompt {
+						return service.TaskErrorWrapperLocal(fmt.Errorf("prompt conflicts with contents prompt"), "invalid_request", http.StatusBadRequest)
+					}
 					hasPromptItem = true
 					break
 				}
@@ -754,14 +857,14 @@ func (a *TaskAdaptor) validateKling4HostProtocol(c *gin.Context, info *relaycomm
 
 	for k, v := range metadata {
 		switch k {
-		case "mode", "duration", "image", "image_tail", "model", "model_name", "vendorBody", "settings", "contents":
+		case "resolution", "dynamic_range", "audio", "mode", "duration", "image", "image_tail", "model", "model_name", "vendorBody", "settings", "contents":
 			continue
 		default:
 			body[k] = v
 		}
 	}
 
-	state, err := inspectKling4Body(endpoint, body)
+	state, err := inspectKling4Body(endpoint, body, upstreamModel)
 	if err != nil {
 		return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
 	}
@@ -796,6 +899,9 @@ func (a *TaskAdaptor) EstimateVideoPerSecondBilling(
 			"invalid_resolution",
 			http.StatusBadRequest,
 		)
+	}
+	if a.kling4.hdr && sentResolution == "4K" {
+		sentResolution = "4K HDR"
 	}
 	if _, rateOK := snapshot.RateForResolution(sentResolution); !rateOK {
 		return nil, service.TaskErrorWrapperLocal(
@@ -960,6 +1066,16 @@ func parseKling4TaskResult(upstreamTaskID string, respBody []byte) (*relaycommon
 		if video, ok := firstKling4Video(entry.Outputs); ok {
 			taskInfo.Url = strings.TrimSpace(video.URL)
 			vu.RawOutputURL = taskInfo.Url
+			if video.Resolution != "" {
+				vu.Resolution = strings.ToUpper(kling4NormalizedResolution(video.Resolution))
+				vu.Unverified = vu.Resolution == ""
+			}
+			if video.DynamicRange != "" {
+				vu.HDR = common.GetPointer(video.DynamicRange == "hdr")
+				if video.DynamicRange != "hdr" && video.DynamicRange != "sdr" {
+					vu.Unverified = true
+				}
+			}
 			if video.Duration.Present && !math.IsNaN(video.Duration.Value) && !math.IsInf(video.Duration.Value, 0) && video.Duration.Value > 0 {
 				vu.OutputVideoSeconds = math.Min(video.Duration.Value, float64(relaycommon.MaxTaskDurationSeconds))
 				vu.HasOutputDuration = true
@@ -970,6 +1086,21 @@ func parseKling4TaskResult(upstreamTaskID string, respBody []byte) (*relaycommon
 			entry.Usage.InputDuration.Value >= 0 {
 			vu.InputVideoSeconds = math.Min(entry.Usage.InputDuration.Value, float64(relaycommon.MaxTaskDurationSeconds))
 			vu.HasInputDuration = true
+		}
+		// File duration and billed output duration can differ. Keep the old
+		// physical fields intact for historical video_per_second orders.
+		if entry.Usage != nil && entry.Usage.OutputDuration.Present {
+			output := entry.Usage.OutputDuration.Value
+			input := entry.Usage.InputDuration.Value
+			if !(output >= kling4MinSeconds && output <= kling4MaxSeconds && input >= 0 && input <= kling4MaxSeconds) {
+				vu.Unverified = true
+			} else {
+				vu.BillableOutputSeconds = output
+				vu.BilledSeconds = output
+				if input > 0 {
+					vu.BilledSeconds += math.Max(input, output)
+				}
+			}
 		}
 		if vu.HasOutputDuration || vu.HasInputDuration || vu.RawOutputURL != "" {
 			taskInfo.VideoUsage = vu
@@ -1153,4 +1284,40 @@ func BuildKling4NativeTaskResponse(tasks []*model.Task, fallbackRequestID string
 
 func patchKling4CreateResponse(responseBody []byte, publicTaskID string) ([]byte, error) {
 	return sjson.SetBytes(responseBody, "data.id", publicTaskID)
+}
+
+// MediaReservation uses the official 4.0 duration cap for all reference
+// videos combined. Never interpret provider credits or list_price as seconds.
+func (a *TaskAdaptor) MediaReservation(_ *gin.Context, info *relaycommon.RelayInfo, p billing_setting.MediaPricing, body []byte) (relaycommon.MediaUsage, error) {
+	var empty relaycommon.MediaUsage
+	if a.kling4 == nil || !isKling4Model(info.UpstreamModelName) || p.Mode != billing_setting.MediaBilled {
+		return empty, fmt.Errorf("direct Kling 4.0 requires billable seconds")
+	}
+	var raw map[string]any
+	if err := common.Unmarshal(body, &raw); err != nil {
+		return empty, err
+	}
+	sent, err := inspectKling4Body(a.kling4.endpoint, raw, info.UpstreamModelName)
+	if err != nil {
+		return empty, err
+	}
+	for _, item := range sent.videoInputs {
+		if item.Type == "element" || item.URL == "" {
+			return empty, fmt.Errorf("cannot verify reference video type")
+		}
+	}
+	limit := kling4MaxSeconds
+	if strings.EqualFold(info.UpstreamModelName, kling4FlashModelName) {
+		limit = 20
+	}
+	out := limit
+	if sent.duration != nil {
+		out = *sent.duration
+	}
+	reference := len(sent.videoInputs) > 0
+	seconds := out
+	if reference {
+		seconds += limit
+	}
+	return relaycommon.MediaUsage{Resolution: strings.ToUpper(sent.resolution), Reference: &reference, HDR: &sent.hdr, Audio: common.GetPointer(true), OutputSeconds: float64(out), BilledSeconds: float64(seconds)}, nil
 }

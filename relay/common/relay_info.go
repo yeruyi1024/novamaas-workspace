@@ -971,10 +971,13 @@ func (t *TaskSubmitReq) UnmarshalMetadata(v any) error {
 }
 
 type TaskVideoUsage struct {
-	HDR           *bool   `json:"hdr,omitempty"`
-	Audio         *bool   `json:"audio,omitempty"`
-	BilledSeconds float64 `json:"billed_seconds,omitempty"`
-	ServedModel   string  `json:"served_model,omitempty"`
+	BillableOutputSeconds float64 `json:"billable_output_seconds,omitempty"`
+	DerivedOutput         bool    `json:"-"`
+	Unverified            bool    `json:"-"`
+	HDR                   *bool   `json:"hdr,omitempty"`
+	Audio                 *bool   `json:"audio,omitempty"`
+	BilledSeconds         float64 `json:"billed_seconds,omitempty"`
+	ServedModel           string  `json:"served_model,omitempty"`
 	// Carry the completed video probe through the terminal status update to settlement.
 	OutputProbe        *common.VideoProbeInfo `json:"-"`
 	OutputProbeErr     error                  `json:"-"`

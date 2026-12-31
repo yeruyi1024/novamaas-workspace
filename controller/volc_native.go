@@ -15,11 +15,13 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
+	"github.com/QuantumNous/new-api/relay/channel/volcengine"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	storageService "github.com/QuantumNous/new-api/service/storage"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
@@ -75,12 +77,25 @@ func RelayVolcNativeImage(c *gin.Context) {
 		return
 	}
 
-	priceData, err := helper.ModelPriceHelperPerCall(c, info)
+	if pricing := billing_setting.MediaPricingFor(info.OriginModelName); pricing != nil {
+		usage, e := volcengine.SeedreamReservation(info.UpstreamModelName, *pricing, body)
+		if e != nil {
+			respondVolcNativeError(c, 400, "invalid_request", e.Error())
+			return
+		}
+		ratio, e := helper.ResolveSaleRatio(c, info, info.GetChannelID())
+		if e == nil {
+			e = helper.PrepareMediaPrice(info, *pricing, ratio, usage)
+		}
+		err = e
+	} else {
+		info.PriceData, err = helper.ModelPriceHelperPerCall(c, info)
+	}
 	if err != nil {
 		respondVolcNativeError(c, http.StatusBadRequest, "model_price_error", err.Error())
 		return
 	}
-	info.PriceData = priceData
+	priceData := info.PriceData
 	if !priceData.FreeModel {
 		info.ForcePreConsume = true
 		if billingErr := service.PreConsumeBilling(c, priceData.Quota, info); billingErr != nil {
@@ -91,6 +106,10 @@ func RelayVolcNativeImage(c *gin.Context) {
 
 	succeeded := false
 	defer func() {
+		if info.MediaBilling != nil && info.MediaBilling.Status == "dispatched" {
+			service.RecordUncertainMediaImage(c, info)
+			return
+		}
 		if !succeeded && info.Billing != nil {
 			info.Billing.Refund(c)
 		}
@@ -114,6 +133,9 @@ func RelayVolcNativeImage(c *gin.Context) {
 		respondVolcNativeError(c, http.StatusInternalServerError, "http_client_failed", "failed to initialise upstream client")
 		return
 	}
+	if info.MediaBilling != nil {
+		info.MediaBilling.Status = "dispatched"
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		respondVolcNativeError(c, http.StatusBadGateway, "upstream_request_failed", "upstream request failed")
@@ -131,8 +153,18 @@ func RelayVolcNativeImage(c *gin.Context) {
 		contentType = "application/json"
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		if info.MediaBilling != nil && service.DefiniteMediaRejection(resp.StatusCode) {
+			info.MediaBilling.Status = "rejected"
+		}
 		c.Data(resp.StatusCode, contentType, responseBody)
 		return
+	}
+	if info.MediaBilling != nil {
+		info.MediaBilling.Actual, err = volcengine.SeedreamUsage(info.UpstreamModelName, info.MediaBilling.Reserved, responseBody)
+		if err != nil {
+			respondVolcNativeError(c, 502, "unverified_usage", err.Error())
+			return
+		}
 	}
 	if info.IsModelMapped {
 		responseBody, err = helper.RestoreOriginalModelInJSONBody(responseBody, info.OriginModelName)
@@ -142,11 +174,18 @@ func RelayVolcNativeImage(c *gin.Context) {
 		}
 	}
 
-	if err := service.SettleBilling(c, info, priceData.Quota); err != nil {
+	if info.MediaBilling != nil {
+		err = service.SettleMediaImage(c, info)
+	} else {
+		err = service.SettleBilling(c, info, priceData.Quota)
+		if err == nil {
+			service.LogTaskConsumption(c, info)
+		}
+	}
+	if err != nil {
 		respondVolcNativeError(c, http.StatusInternalServerError, "billing_settlement_failed", "failed to settle usage")
 		return
 	}
-	service.LogTaskConsumption(c, info)
 	succeeded = true
 	c.Data(resp.StatusCode, contentType, responseBody)
 }

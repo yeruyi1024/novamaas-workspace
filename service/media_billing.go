@@ -3,11 +3,14 @@ package service
 import (
 	"context"
 	"fmt"
+	"math"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	b "github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -35,7 +38,7 @@ func SettleMediaImage(c *gin.Context, info *relaycommon.RelayInfo) error {
 	return nil
 }
 
-func settleMediaTask(ctx context.Context, task *model.Task, result *relaycommon.TaskInfo) {
+func settleMediaTask(ctx context.Context, ch *model.Channel, task *model.Task, result *relaycommon.TaskInfo) {
 	s := task.PrivateData.BillingContext.MediaBilling
 	if s.Status == "settled" {
 		return
@@ -47,9 +50,45 @@ func settleMediaTask(ctx context.Context, task *model.Task, result *relaycommon.
 		return
 	}
 	v := result.VideoUsage
+	if ch != nil && ch.Type == constant.ChannelTypeKling {
+		if v.BillableOutputSeconds == 0 || !v.HasOutputDuration || s.Reserved.Reference != nil && *s.Reserved.Reference && !v.HasInputDuration {
+			logger.LogError(ctx, "missing Kling billing evidence: "+task.TaskID)
+			return
+		}
+		// Official task queries need not echo settings. Verify resolution from
+		// the delivered file. Dynamic range is controlled by the submitted settings.
+		if v.Resolution == "" {
+			if probe, err := probeDeliveredTaskVideo(ctx, ch, task, result); err == nil {
+				v.Resolution, _ = b.ResolutionFromDimensions(probe.Width, probe.Height)
+			}
+		}
+		if v.HDR == nil {
+			v.HDR = s.Reserved.HDR
+		}
+
+	}
+	if v.Unverified || s.Reserved.Resolution != "" && v.Resolution == "" || v.Resolution == "4K" && s.Reserved.HDR != nil && v.HDR == nil {
+		logger.LogError(ctx, "unverified video specifications: "+task.TaskID)
+		return
+	}
+	if s.Pricing.Mode == b.MediaTokens && (v.Resolution == "" || result.TotalTokens != 0 && result.TotalTokens != result.CompletionTokens) {
+		logger.LogError(ctx, "unverified video token usage: "+task.TaskID)
+		return
+	}
 	u := relaycommon.MediaUsage{Resolution: v.Resolution, Reference: s.Reserved.Reference, HDR: v.HDR, Audio: v.Audio, ServedModel: v.ServedModel, BilledSeconds: v.BilledSeconds, Tokens: result.CompletionTokens}
-	if v.HasOutputDuration {
+	if v.DerivedOutput && s.Pricing.Mode != b.MediaBilled && u.Reference != nil && *u.Reference && !v.HasInputDuration {
+		logger.LogError(ctx, "cannot derive output duration without input duration: "+task.TaskID)
+		return
+	}
+	if u.Audio == nil {
+		u.Audio = s.Reserved.Audio
+	}
+	if v.HasOutputDuration && !(s.Pricing.Mode == b.MediaBilled && v.DerivedOutput) {
 		u.OutputSeconds = v.OutputVideoSeconds
+	}
+	if v.BillableOutputSeconds > 0 {
+		u.FileSeconds = u.OutputSeconds
+		u.OutputSeconds = v.BillableOutputSeconds
 	}
 	if v.HasInputDuration {
 		u.InputSeconds = &v.InputVideoSeconds
@@ -60,6 +99,27 @@ func settleMediaTask(ctx context.Context, task *model.Task, result *relaycommon.
 			return
 		}
 		u.InputSeconds = common.GetPointer(0.0)
+	}
+	if u.Reference != nil && *u.Reference && s.Pricing.Mode == b.MediaIO && (!v.HasInputDuration || v.InputVideoSeconds <= 0) {
+		logger.LogError(ctx, "missing physical input duration: "+task.TaskID)
+		return
+	}
+	if s.Pricing.Mode == b.MediaBilled && u.Reference != nil && *u.Reference && u.InputSeconds != nil && *u.InputSeconds <= 0 {
+		logger.LogError(ctx, "conflicting reference video usage: "+task.TaskID)
+		return
+	}
+	if u.BilledSeconds > 0 && u.OutputSeconds > 0 && u.InputSeconds != nil {
+		physical := *u.InputSeconds + u.OutputSeconds
+		if s.Pricing.Mode == b.MediaBilled && *u.InputSeconds > 0 {
+			physical = max(*u.InputSeconds, u.OutputSeconds) + u.OutputSeconds
+		}
+		if math.Abs(physical-u.BilledSeconds) > 0.000001 {
+			logger.LogError(ctx, "conflicting video durations: "+task.TaskID)
+			return
+		}
+	}
+	if s.Pricing.Mode != b.MediaBilled {
+		u.BilledSeconds = 0
 	}
 	s.Actual = &u
 	quota, clamp, err := s.Quota(u)
